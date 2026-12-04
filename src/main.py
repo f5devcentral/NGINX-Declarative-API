@@ -20,6 +20,10 @@ import NcgConfig
 from NcgRedis import NcgRedis
 from AppLogger import AppLogger, get_logger
 
+cfg = NcgConfig.NcgConfig(configFile="../etc/config.yaml")
+is_debug = cfg.config.get('log', {}).get('level') == 'DEBUG'
+redis = NcgRedis(host=cfg.config['redis']['host'], port=cfg.config['redis']['port'])
+
 import V5_5_CreateConfig
 import V5_5_NginxConfigDeclaration
 import v5_5.Asynchronous
@@ -38,10 +42,6 @@ warnings.filterwarnings(
     message="Pydantic serializer warnings:",
     category=UserWarning
 )
-
-cfg = NcgConfig.NcgConfig(configFile="../etc/config.yaml")
-is_debug = cfg.config.get('log', {}).get('level') == 'DEBUG'
-redis = NcgRedis(host=cfg.config['redis']['host'], port=cfg.config['redis']['port'])
 
 
 def parse_bool(val) -> bool:

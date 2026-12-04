@@ -31,10 +31,10 @@ def buildDevPortal(openapischema: str) -> Tuple[int, Any]:
     logger = get_logger()
 
     try:
-        host = NcgConfig.config['devportal']['host']
-        port = NcgConfig.config['devportal']['port']
-        uri = NcgConfig.config['devportal']['uri']
-        timeout = NcgConfig.config['devportal']['timeout']
+        host = NcgConfig.config['devportal']['redocly']['host']
+        port = NcgConfig.config['devportal']['redocly']['port']
+        uri = NcgConfig.config['devportal']['redocly']['uri']
+        timeout = NcgConfig.config['devportal']['redocly']['timeout']
         url = f"http://{host}:{port}{uri}"
 
         logger.debug(f"POST {url}");

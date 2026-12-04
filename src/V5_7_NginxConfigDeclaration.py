@@ -1078,18 +1078,25 @@ class DevPortal_Backstage(BaseModel, extra="forbid"):
 
         return self
 
+
+class DevPortal_Readme(BaseModel, extra="forbid"):
+    api_key: str = ""
+    branch: Optional[str] = ""
+    unique_id: str = ""
+
       
 class DeveloperPortal(BaseModel, extra="forbid"):
     enabled: Optional[bool] = False
     type: str = ""
     redocly: Optional[DevPortal_Redocly] = None
     backstage: Optional[DevPortal_Backstage] = None
+    readme: Optional[DevPortal_Readme] = None
 
     @model_validator(mode='after')
     def check_type(self) -> 'DeveloperPortal':
-        _enabled, _type, _redocly, _backstage = self.enabled, self.type, self.redocly, self.backstage
+        _enabled, _type, _redocly, _backstage, _readme = self.enabled, self.type, self.redocly, self.backstage, self.readme
 
-        valid = ['redocly', 'backstage']
+        valid = ['redocly', 'backstage', 'readme']
 
         if _enabled == True and _type not in valid:
             raise ValueError(f"Invalid developer portal type [{_type}] must be one of {str(valid)}")
@@ -1100,6 +1107,9 @@ class DeveloperPortal(BaseModel, extra="forbid"):
             isError = True
 
         if _type == 'backstage' and not _backstage:
+            isError = True
+
+        if _type == 'readme' and not _readme:
             isError = True
 
         if isError:

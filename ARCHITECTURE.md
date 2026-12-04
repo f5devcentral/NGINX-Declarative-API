@@ -76,7 +76,7 @@ flowchart LR
 | **Config Builder & Template Engine** | Resolves external artifacts, parses OpenAPI/Swagger specs, renders NGINX/WAF configuration files and `njs` modules via Jinja2, and packages staged config bundles. |
 | **Redis Store & Queue (`src/NcgRedis.py`)** | Stores active declarations, submission job statuses, autosync artifact metadata/timestamps, and serialized asynchronous `PATCH` queues. |
 | **Source of Truth (`SOT`)** | External HTTP(S) or Git endpoints hosting OpenAPI/Swagger schemas, F5 WAF for NGINX policies, TLS certificates/keys/chains, snippets, and custom `njs` scripts. |
-| **Developer Portal Service (`src/v5_7/DevPortal.py`)** | Builds Redocly developer portal HTML bundles or Backstage catalog YAML manifests from referenced OpenAPI specs. |
+| **Developer Portal Service (`src/v5_7/DevPortalRedocly.py`)** | Builds Redocly developer portal HTML bundles or Backstage catalog YAML manifests from referenced OpenAPI specs. |
 | **3rd-Party Integrations** | Instruments API Gateways with external visibility/telemetry providers such as Moesif. |
 | **Output Publishers (`NIMOutput` / `NGINXOneOutput`)** | Deploy staged configurations and auxiliary files (`njs`, TLS certs, MIME types) to NGINX Instance Manager instance groups or NGINX One Console config sync groups, where NGINX Agent applies them to NGINX Plus. |
 
