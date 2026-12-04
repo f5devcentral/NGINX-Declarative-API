@@ -7,12 +7,12 @@
 # Main variables
 main:
   banner: "NGINX Declarative API"
-  version: "5.7.2"
+  version: "5.7.3"
   url: "https://github.com/f5devcentral/NGINX-Declarative-API"
 
 log:
   # Supported loglevels: DEBUG, INFO, WARNING, ERROR, CRITICAL
-  level: INFO
+  level: DEBUG
 
   # Log to standard output
   stdout: true
@@ -72,12 +72,21 @@ redis:
   host: "redis"
   port: 6379
 
-# Redocly devportal helper
+# Developer portal
 devportal:
-  host: "devportal"
-  port: 5000
-  uri: "/v1/devportal"
-  timeout: 5
+
+  # Redocly integration
+  redocly:
+    #host: "devportal"
+    #port: 5000
+    host: "127.0.0.1"
+    port: 5001
+    uri: "/v1/devportal"
+    timeout: 5
+
+  # readme.com integration
+  readme:
+    api_base_url: "https://api.readme.com/v2"
 
 # Staged configuration directories
 nms:
