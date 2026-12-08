@@ -7,10 +7,6 @@
 
 It publishes staged configurations to both [F5 NGINX Instance Manager](https://docs.f5.com/nginx-instance-manager/) (instance groups) and [F5 NGINX One Console](https://docs.f5.com/nginx-one-console/) (config sync groups).
 
-<p align="center">
-  <img src="docs/architecture.png" alt="NGINX Declarative API Architecture" width="100%">
-</p>
-
 ## Table of Contents
 
 - [Why NGINX Declarative API](#why-nginx-declarative-api)
@@ -138,6 +134,10 @@ Configure HTTP and Layer 4 (`stream`) upstreams, active health checks, cookie-ba
 - **Architecture Diagrams:** Control-plane flows, **GitOps Autosync Mode**, and **Concurrent Access / Queueing Mode** sequence diagrams are documented in [ARCHITECTURE.md](/ARCHITECTURE.md).
 - **Natural-Language Automation (MCP Server):** [contrib/mcp](/contrib/mcp) provides a Model Context Protocol server enabling LLM clients (such as Claude Desktop or Claude Code) to create, update, inspect, delete, and monitor NGINX declarations in plain language. See the [MCP Server README](/contrib/mcp/README.md).
 - **Web UI:** Included in [`webui/`](/webui) for visual declaration editing and management.
+
+<p align="center">
+  <img src="docs/architecture.png" alt="NGINX Declarative API Architecture" width="100%">
+</p>
 
 ---
 
