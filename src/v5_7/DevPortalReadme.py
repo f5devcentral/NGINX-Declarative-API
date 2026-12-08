@@ -781,10 +781,6 @@ def createDevPortal(locationDeclaration: dict, openApiSchema: dict) -> Tuple[int
 
     readme_parms = locationDeclaration['apigateway']['developer_portal']['readme']
 
-    print(f"Status is [{status}] reply is [{reply}]")
-    print(f"OpenAPI schema is [{openApiSchema}]")
-    print(f"LocationDeclaration is [{readme_parms}]")
-
     result = publish_openapi_to_readme(
         openapi_schema=openApiSchema,
         api_key = readme_parms["api_key"],

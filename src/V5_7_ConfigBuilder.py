@@ -1230,7 +1230,6 @@ def _process_backstage_developer_portal(ctx: ConfigBuildContext, loc, openapi_sc
 
 def _process_readme_developer_portal(ctx: ConfigBuildContext, loc, openapi_schema_json):
     status, reply = v5_7.DevPortalReadme.createDevPortal(locationDeclaration=loc, openApiSchema=openapi_schema_json)
-    print(f"Status is [{status}]")
 
     if status != 200:
         return {"status_code": 412,
