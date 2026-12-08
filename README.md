@@ -7,6 +7,10 @@
 
 It publishes staged configurations to both [F5 NGINX Instance Manager](https://docs.f5.com/nginx-instance-manager/) (instance groups) and [F5 NGINX One Console](https://docs.f5.com/nginx-one-console/) (config sync groups).
 
+<p align="center">
+  <img src="docs/architecture.png" alt="NGINX Declarative API Architecture" width="100%">
+</p>
+
 ## Table of Contents
 
 - [Why NGINX Declarative API](#why-nginx-declarative-api)

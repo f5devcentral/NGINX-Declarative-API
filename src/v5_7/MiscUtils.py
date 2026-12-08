@@ -85,7 +85,7 @@ def yaml_to_json(document: str) -> str:
     Returns:
         str: Output JSON string.
     """
-    return json.dumps(yaml.load(document, Loader=yaml.BaseLoader))
+    return json.dumps(yaml.safe_load(document), default=str)
 
 
 def json_to_yaml(document: str) -> str:
