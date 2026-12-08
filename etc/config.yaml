@@ -12,7 +12,7 @@ main:
 
 log:
   # Supported loglevels: DEBUG, INFO, WARNING, ERROR, CRITICAL
-  level: DEBUG
+  level: INFO
 
   # Log to standard output
   stdout: true

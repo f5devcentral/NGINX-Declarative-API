@@ -157,7 +157,7 @@ OpenAPI and Swagger definitions can be referenced directly to provision NGINX Pl
 | **Per-URI client authentication** | Static JWT key, JWT JWKS URL, Bearer | Static JWT key, JWT JWKS URL, Bearer | Static JWT key, JWT JWKS URL, Bearer | Supports selective path enforcement |
 | **Per-URI client authorization** | JWT claims | JWT claims | JWT claims | Regex-capable claim validation |
 | **Per-URI caching** | ✅ | ✅ | ✅ | Selective path caching |
-| **Developer portal** | Redocly, Backstage | Redocly, Backstage | Redocly, Backstage | Built-in portal / manifest generation |
+| **Developer portal** | Redocly, Backstage | Redocly, Backstage | Redocly, Backstage, Readme | Developer portal generation |
 | **API visibility** | Moesif | Moesif | Moesif | Telemetry and analytics integration |
 
 ### Request Body Schema Validation
