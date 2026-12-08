@@ -5,7 +5,7 @@ API **v5.7** targets:
 - [F5 NGINX Instance Manager](https://docs.f5.com/nginx-instance-manager/) `2.22+`
 - [F5 NGINX One Console](https://docs.f5.com/nginx-one-console/)
 - [F5 NGINX Plus](https://docs.f5.com/nginx/) `R37+`
-- [F5 WAF for NGINX](https://docs.f5.com/waf/) with precompiled [policy bundles](https://docs.f5.com/nginx-app-protect-waf/configure/compiler/)
+- [F5 WAF for NGINX](https://docs.f5.com/waf/) with precompiled [policy bundles](https://docs.f5.com/waf/configure/compiler/)
 
 The full JSON Schema is served live at `GET /v5.7/schema` (and `/docs` for Swagger UI). Ready-to-run API Gateway, WAF, and GitOps examples are available in the [Postman collection](/contrib/postman).
 
