@@ -77,10 +77,8 @@ devportal:
 
   # Redocly integration
   redocly:
-    #host: "devportal"
-    #port: 5000
-    host: "127.0.0.1"
-    port: 5001
+    host: "devportal"
+    port: 5000
     uri: "/v1/devportal"
     timeout: 5
 
