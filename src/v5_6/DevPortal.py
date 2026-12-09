@@ -16,9 +16,18 @@ from V5_6_NginxConfigDeclaration import *
 
 def buildDevPortal(openapischema):
     try:
-        response = requests.post(f"http://{NcgConfig.config['devportal']['host']}:"
-                                 f"{NcgConfig.config['devportal']['port']}{NcgConfig.config['devportal']['uri']}",
-                                 headers={'Content-Type': 'application/json'}, data=openapischema)
+        devportal_cfg = NcgConfig.config.get('devportal', {})
+        redocly_cfg = devportal_cfg.get('redocly', devportal_cfg)
+        host = redocly_cfg['host']
+        port = redocly_cfg['port']
+        uri = redocly_cfg['uri']
+        timeout = redocly_cfg.get('timeout', 5)
+        response = requests.post(
+            f"http://{host}:{port}{uri}",
+            headers={'Content-Type': 'application/json'},
+            data=openapischema,
+            timeout=timeout,
+        )
     except Exception as e:
         return 400, ""
 
