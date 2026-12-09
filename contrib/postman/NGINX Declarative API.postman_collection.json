@@ -1,11 +1,11 @@
 {
 	"info": {
-		"_postman_id": "4fabbf80-71d9-468c-87d6-85a78319d72e",
+		"_postman_id": "4932a20f-a3ad-4bb1-969e-b49cff648dcc",
 		"name": "NGINX Declarative API",
 		"description": "# NGINX Declarative API (v5.7) — Postman Collection\n\nComprehensive Postman collection and built-in environment variables demonstrating all capabilities and use cases of the **NGINX Declarative API v5.7** across both supported control planes:\n\n1. **NGINX Instance Manager (**`output.type: \"nms\"`**)**\n    \n2. **F5 Distributed Cloud / NGINX One Console (**`output.type: \"nginxone\"`**)**\n    \n\n## Supported Endpoints (`v5.7`)\n\n- `GET /v5.7/schema` — Retrieve the OpenAPI / JSON Schema for v5.7 configuration declarations\n    \n- `POST /v5.7/config` — Create and deploy a full NGINX configuration declaration\n    \n- `PATCH /v5.7/config/{configUid}` — Apply incremental CRUD updates to an active declaration\n    \n- `GET /v5.7/config/{configUid}` — Retrieve the stored configuration declaration\n    \n- `GET /v5.7/config/{configUid}/status` — Retrieve the latest deployment status of a declaration\n    \n- `GET /v5.7/config/{configUid}/submission/{submissionUid}` — Retrieve the status of a specific asynchronous submission\n    \n- `DELETE /v5.7/config/{configUid}` — Delete a stored declaration and stop any background GitOps autosync worker",
 		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
 		"_exporter_id": "1667416",
-		"_collection_link": "https://orange-rocket-1353.postman.co/workspace/NGINX-Declarative-API~8ba6e9c1-a04b-4484-8193-bbb142560553/collection/1667416-4fabbf80-71d9-468c-87d6-85a78319d72e?action=share&source=collection_link&creator=1667416"
+		"_collection_link": "https://orange-rocket-1353.postman.co/workspace/NGINX-Declarative-API~8ba6e9c1-a04b-4484-8193-bbb142560553/collection/1667416-4932a20f-a3ad-4bb1-969e-b49cff648dcc?action=share&source=collection_link&creator=1667416"
 	},
 	"item": [
 		{
@@ -12426,6 +12426,59 @@
 											"response": []
 										},
 										{
+											"name": "Open-Meteo API Gateway RateLimit + JWT AuthN/AuthZ + readme",
+											"event": [
+												{
+													"listen": "test",
+													"script": {
+														"exec": [
+															"pm.test('Status code is 200 OK', function () {",
+															"    pm.response.to.have.status(200);",
+															"});",
+															"const respData = pm.response.json();",
+															"pm.test('Response contains status and configUid', function () {",
+															"    pm.expect(respData).to.be.an('object');",
+															"    pm.expect(respData).to.have.property('configUid').that.is.a('string').and.is.not.empty;",
+															"});",
+															"if (respData && respData.configUid) {",
+															"    pm.collectionVariables.set('configUid', respData.configUid);",
+															"}"
+														],
+														"type": "text/javascript",
+														"packages": {},
+														"requests": {}
+													}
+												}
+											],
+											"request": {
+												"method": "POST",
+												"header": [],
+												"body": {
+													"mode": "raw",
+													"raw": "{\n    \"output\": {\n        \"type\": \"nms\",\n        \"nms\": {\n            \"url\": \"{{nim_host}}\",\n            \"username\": \"{{nim_username}}\",\n            \"password\": \"{{nim_password}}\",\n            \"instancegroup\": \"{{nim_instancegroup}}\",\n            \"synctime\": 0,\n            \"modules\": []\n        },\n        \"license\": {\n            \"endpoint\": \"{{nginx_reporting_server}}\",\n            \"token\": \"{{nginx_license_token}}\",\n            \"ssl_verify\": false,\n            \"grace_period\": false\n        }\n    },\n    \"declaration\": {\n        \"http\": {\n            \"servers\": [\n                {\n                    \"name\": \"Open Meteo\",\n                    \"names\": [\n                        \"apigw.nginx.lab\"\n                    ],\n                    \"resolver\": \"Google\",\n                    \"listen\": {\n                        \"address\": \"0.0.0.0:443\",\n                        \"http2\": true,\n                        \"tls\": {\n                            \"certificate\": \"test_cert\",\n                            \"key\": \"test_key\",\n                            \"ciphers\": \"DEFAULT\",\n                            \"protocols\": [\n                                \"TLSv1.2\",\n                                \"TLSv1.3\"\n                            ]\n                        }\n                    },\n                    \"log\": {\n                        \"access\": {\n                            \"destination\": \"/var/log/nginx/server-access.log\"\n                        },\n                        \"error\": {\n                            \"destination\": \"/var/log/nginx/server-error.log\"\n                        }\n                    },\n                    \"locations\": [\n                        {\n                            \"uri\": \"/open-meteo\",\n                            \"urimatch\": \"prefix\",\n                            \"apigateway\": {\n                                \"openapi_schema\": {\n                                    \"content\": \"https://raw.githubusercontent.com/open-meteo/open-meteo/refs/heads/main/openapi/forecast.yml\"\n                                },\n                                \"api_gateway\": {\n                                    \"enabled\": true,\n                                    \"strip_uri\": true,\n                                    \"server_url\": \"https://api.open-meteo.com\",\n                                    \"enforce_methods\": true,\n                                    \"enforce_bodies\": true,\n                                    \"enforce_parameters\": true,\n                                    \"enforce_response_codes\": true\n                                },\n                                \"developer_portal\": {\n                                    \"enabled\": true,\n                                    \"type\": \"readme\",\n                                    \"readme\": {\n                                        \"api_key\": \"{{readme_devportal_api_key}}\",\n                                        \"branch\": \"{{readme_devportal_branch}}\",\n                                        \"unique_id\": \"{{readme_devportal_unique_id}}\"\n                                    }\n                                },\n                                \"authentication\": {\n                                    \"client\": [\n                                        {\n                                            \"profile\": \"JWT Authentication\"\n                                        }\n                                    ],\n                                    \"enforceOnPaths\": true,\n                                    \"paths\": [\n                                        \"/v1/forecast\"\n                                    ]\n                                },\n                                \"authorization\": [\n                                    {\n                                        \"profile\": \"JWT role based authorization\",\n                                        \"enforceOnPaths\": true,\n                                        \"paths\": [\n                                            \"/v1/forecast\"\n                                        ]\n                                    }\n                                ],\n                                \"rate_limit\": [\n                                    {\n                                        \"profile\": \"apigw_ratelimit\",\n                                        \"httpcode\": 429,\n                                        \"burst\": 0,\n                                        \"delay\": 0,\n                                        \"enforceOnPaths\": true,\n                                        \"paths\": [\n                                            \"/v1/forecast\"\n                                        ]\n                                    }\n                                ]\n                            },\n                            \"log\": {\n                                \"access\": {\n                                    \"destination\": \"/var/log/nginx/apigw-access.log\"\n                                },\n                                \"error\": {\n                                    \"destination\": \"/var/log/nginx/apigw-error.log\"\n                                }\n                            }\n                        }\n                    ]\n                }\n            ],\n            \"rate_limit\": [\n                {\n                    \"name\": \"apigw_ratelimit\",\n                    \"key\": \"$binary_remote_addr\",\n                    \"size\": \"10m\",\n                    \"rate\": \"2r/s\"\n                }\n            ],\n            \"nginx_plus_api\": {\n                \"write\": false,\n                \"listen\": \"127.0.0.1:8080\",\n                \"allow_acl\": \"0.0.0.0/0\"\n            }\n        },\n        \"resolvers\": [\n            {\n                \"name\": \"Google\",\n                \"address\": \"8.8.8.8\",\n                \"ipv4\": true,\n                \"ipv6\": false,\n                \"timeout\": \"30s\"\n            }\n        ],\n        \"certificates\": [\n            {\n                \"type\": \"certificate\",\n                \"name\": \"test_cert\",\n                \"contents\": {\n                    \"content\": \"{{github_gitops_root}}/{{ngc_api_version}}/testcert.crt\"\n                }\n            },\n            {\n                \"type\": \"key\",\n                \"name\": \"test_key\",\n                \"contents\": {\n                    \"content\": \"{{github_gitops_root}}/{{ngc_api_version}}/testcert.key\"\n                }\n            }\n        ],\n        \"authentication\": {\n            \"client\": [\n                {\n                    \"name\": \"JWT Authentication\",\n                    \"type\": \"jwt\",\n                    \"jwt\": {\n                        \"realm\": \"API Authentication\",\n                        \"key\": \"{\\\"keys\\\": [{\\\"k\\\":\\\"ZmFudGFzdGljand0\\\",\\\"kty\\\":\\\"oct\\\",\\\"kid\\\":\\\"0001\\\"}]}\",\n                        \"cachetime\": 5\n                    }\n                }\n            ]\n        },\n        \"authorization\": [\n            {\n                \"name\": \"JWT role based authorization\",\n                \"type\": \"jwt\",\n                \"jwt\": {\n                    \"claims\": [\n                        {\n                            \"name\": \"roles\",\n                            \"value\": [\n                                \"~(devops)\"\n                            ],\n                            \"errorcode\": 403\n                        }\n                    ]\n                }\n            }\n        ]\n    }\n}",
+													"options": {
+														"raw": {
+															"language": "json"
+														}
+													}
+												},
+												"url": {
+													"raw": "http://{{ncg_host}}:{{ncg_port}}/{{ngc_api_version}}/config",
+													"protocol": "http",
+													"host": [
+														"{{ncg_host}}"
+													],
+													"port": "{{ncg_port}}",
+													"path": [
+														"{{ngc_api_version}}",
+														"config"
+													]
+												},
+												"description": "Submits a v5.7 NGINX configuration declaration (`POST /v5.7/config`) for **Open-Meteo API Gateway RateLimit + JWT AuthN/AuthZ + redocly - YAML OpenAPI schema** and stores the returned `configUid` in collection variables."
+											},
+											"response": []
+										},
+										{
 											"name": "Open-Meteo API Gateway RateLimit + JWT AuthN/AuthZ + redocly + WAF - YAML OpenAPI schema",
 											"event": [
 												{
@@ -21516,6 +21569,21 @@
 			"key": "jwt_token_devops_guest",
 			"value": "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiIsImtpZCI6IjAwMDEiLCJpc3MiOiJCYXNoIEpXVCBHZW5lcmF0b3IiLCJpYXQiOjE3MDk3NjQ3NTMsImV4cCI6MTcwOTc2NDc1NH0.eyJuYW1lIjoiQm9iIERldk9wcyIsInN1YiI6IkpXVCBzdWIgY2xhaW0iLCJpc3MiOiJKV1QgaXNzIGNsYWltIiwicm9sZXMiOlsiZGV2b3BzIiwiZ3Vlc3QiXX0.3ES7aVquklWqlZ4OWzt8rBz5px4kKZRgvifFVNomCsU",
 			"description": "Sample HS256 JWT Bearer token with dual roles=['devops', 'guest'] claims."
+		},
+		{
+			"key": "readme_devportal_api_key",
+			"value": "",
+			"description": "readme.com developer portal API key"
+		},
+		{
+			"key": "readme_devportal_branch",
+			"value": "",
+			"description": "readme.com developer portal branch (in semver-compliant format)"
+		},
+		{
+			"key": "readme_devportal_unique_id",
+			"value": "",
+			"description": "readme.com developer portal unique ID"
 		}
 	]
 }
