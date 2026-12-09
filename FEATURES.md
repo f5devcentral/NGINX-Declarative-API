@@ -240,7 +240,8 @@ Declaration path: `.declaration.http.servers[].locations[].apigateway`
 | Integration | Category | API v5.5 | API v5.6 | API v5.7 | Notes |
 | --- | --- | :---: | :---: | :---: | --- |
 | **Redocly** | Developer Portal | ✅ | ✅ | ✅ | Static developer portal served directly by NGINX Plus |
-| **Backstage.io** | Developer Portal | ✅ | ✅ | ✅ | Generates Backstage catalog YAML entity files |
+| **Backstage.io** | Developer Portal | ✅ | ✅ | ✅ | Generates [Backstage](https://backstage.io/) developer portal |
+| **Readme** | Developer Portal | ✅ | ✅ | ✅ | Generates [Readme](https://readme.com) developer portal |
 | **Moesif** | API Visibility | ✅ | ✅ | ✅ | Telemetry integration — see [Moesif NGINX/OpenResty docs](https://www.moesif.com/docs/server-integration/nginx-openresty/) |
 
 ---
