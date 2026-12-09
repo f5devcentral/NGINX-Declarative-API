@@ -135,6 +135,10 @@ Configure HTTP and Layer 4 (`stream`) upstreams, active health checks, cookie-ba
 - **Natural-Language Automation (MCP Server):** [contrib/mcp](/contrib/mcp) provides a Model Context Protocol server enabling LLM clients (such as Claude Desktop or Claude Code) to create, update, inspect, delete, and monitor NGINX declarations in plain language. See the [MCP Server README](/contrib/mcp/README.md).
 - **Web UI:** Included in [`webui/`](/webui) for visual declaration editing and management.
 
+<p align="center">
+  <img src="docs/architecture.png" alt="NGINX Declarative API Architecture" width="100%">
+</p>
+
 ---
 
 ## Documentation and Examples

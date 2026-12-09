@@ -22,7 +22,8 @@ import re
 from urllib.parse import urlparse
 
 import v5_7.APIGateway
-import v5_7.DevPortal
+import v5_7.DevPortalRedocly
+import v5_7.DevPortalReadme
 import v5_7.GitOps
 import v5_7.MiscUtils
 import v5_7.NGINXOneOutput
@@ -1197,12 +1198,15 @@ def _process_developer_portal(ctx: ConfigBuildContext, loc, openapi_schema_json)
         return _process_redocly_developer_portal(ctx, loc)
     elif portal_type == 'backstage':
         _process_backstage_developer_portal(ctx, loc, openapi_schema_json)
+    elif portal_type == 'readme':
+        return _process_readme_developer_portal(ctx, loc, openapi_schema_json)
+
     return None
 
 
 def _process_redocly_developer_portal(ctx: ConfigBuildContext, loc):
     auth_profiles = (ctx.d.get('declaration') or {}).get('authentication')
-    status, dev_portal_html = v5_7.DevPortal.createDevPortal(locationDeclaration=loc, authProfiles=auth_profiles)
+    status, dev_portal_html = v5_7.DevPortalRedocly.createDevPortal(locationDeclaration=loc, authProfiles=auth_profiles)
     if status != 200:
         return {"status_code": 412,
                 "message": {"status_code": status,
@@ -1223,6 +1227,15 @@ def _process_backstage_developer_portal(ctx: ConfigBuildContext, loc, openapi_sc
         ncgconfig=NcgConfig.config)
     ctx.extraOutputManifests.append(manifest)
 
+
+def _process_readme_developer_portal(ctx: ConfigBuildContext, loc, openapi_schema_json):
+    status, reply = v5_7.DevPortalReadme.createDevPortal(locationDeclaration=loc, openApiSchema=openapi_schema_json)
+
+    if status != 200:
+        return {"status_code": 412,
+                "message": {"status_code": status,
+                            "message": {"code": status,
+                                       "content": reply}}}
 
 # ---------------------------------------------------------------------------
 # Layer4 / stream

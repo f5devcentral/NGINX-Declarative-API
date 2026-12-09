@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 import V5_7_CreateConfig
 
 import v5_7.APIGateway
-import v5_7.DevPortal
+import v5_7.DevPortalRedocly
 import v5_7.DeclarationPatcher
 import v5_7.GitOps
 import v5_7.MiscUtils
