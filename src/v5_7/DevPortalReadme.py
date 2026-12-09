@@ -15,7 +15,16 @@ from AppLogger import get_logger
 from V5_7_NginxConfigDeclaration import *
 
 
-README_API_BASE_URL = NcgConfig.config['devportal']['readme']['api_base_url']
+DEFAULT_README_API_BASE_URL = "https://api.readme.com/v2"
+
+
+def _get_readme_api_base_url() -> str:
+    return (
+        NcgConfig.config.get("devportal", {})
+        .get("readme", {})
+        .get("api_base_url", DEFAULT_README_API_BASE_URL)
+        .rstrip("/")
+    )
 
 # Official SemVer 2.0.0 regular expression (https://semver.org/)
 SEMVER_REGEX = re.compile(
@@ -190,9 +199,10 @@ def publish_openapi_to_readme(
         "Accept": "application/json",
     }
 
+    readme_api_base_url = _get_readme_api_base_url()
     encoded_branch = quote(target_branch, safe="")
     encoded_id = quote(readme_filename, safe="")
-    collection_url = f"{README_API_BASE_URL}/branches/{encoded_branch}/apis"
+    collection_url = f"{readme_api_base_url}/branches/{encoded_branch}/apis"
     item_url = f"{collection_url}/{encoded_id}"
 
     try:
@@ -250,7 +260,7 @@ def publish_openapi_to_readme(
             if wait_for_completion:
                 resource_uri = result_data.get("uri")
                 poll_url = (
-                    f"{README_API_BASE_URL}{resource_uri}"
+                    f"{readme_api_base_url}{resource_uri}"
                     if resource_uri and resource_uri.startswith("/")
                     else item_url
                 )
@@ -342,7 +352,8 @@ def _ensure_branch_exists(
     """
     logger = get_logger()
 
-    branch_url = f"{README_API_BASE_URL}/branches/{encoded_branch}"
+    readme_api_base_url = _get_readme_api_base_url()
+    branch_url = f"{readme_api_base_url}/branches/{encoded_branch}"
     logger.debug(f"GET {branch_url}")
     get_resp = session.get(branch_url, timeout=30)
 
@@ -373,7 +384,7 @@ def _ensure_branch_exists(
             raise_on_error,
         )
 
-    stable_url = f"{README_API_BASE_URL}/branches/stable"
+    stable_url = f"{readme_api_base_url}/branches/stable"
     if rename_default_version:
         logger.debug(f"PATCH {stable_url} {session.headers} {json.dumps({"name": target_branch})}")
         patch_resp = session.patch(
@@ -408,9 +419,9 @@ def _ensure_branch_exists(
     if set_as_default:
         create_payload["release_stage"] = "default"
 
-    logger.debug(f"POST {README_API_BASE_URL}/branches {session.headers} {create_payload}")
+    logger.debug(f"POST {readme_api_base_url}/branches {session.headers} {create_payload}")
     create_resp = session.post(
-        f"{README_API_BASE_URL}/branches",
+        f"{readme_api_base_url}/branches",
         json=create_payload,
         timeout=30,
     )
@@ -445,8 +456,9 @@ def _resolve_portal_urls(
     """Build the public ReadMe portal base reference URL and endpoint page URLs."""
     logger = get_logger()
 
-    logger.debug(f"GET {README_API_BASE_URL}/projects/me")
-    proj_resp = session.get(f"{README_API_BASE_URL}/projects/me", timeout=30)
+    readme_api_base_url = _get_readme_api_base_url()
+    logger.debug(f"GET {readme_api_base_url}/projects/me")
+    proj_resp = session.get(f"{readme_api_base_url}/projects/me", timeout=30)
     if not proj_resp.ok:
         return None, []
     proj_data = proj_resp.json().get("data", {})
@@ -459,9 +471,9 @@ def _resolve_portal_urls(
         return None, []
     base_url = base_url.rstrip("/")
 
-    logger.debug(f"GET {README_API_BASE_URL}/branches/{encoded_branch}")
+    logger.debug(f"GET {readme_api_base_url}/branches/{encoded_branch}")
     branch_resp = session.get(
-        f"{README_API_BASE_URL}/branches/{encoded_branch}", timeout=30
+        f"{readme_api_base_url}/branches/{encoded_branch}", timeout=30
     )
     version_prefix = ""
     if branch_resp.ok:
@@ -479,9 +491,9 @@ def _resolve_portal_urls(
     api_title = (schema.get("info") or {}).get("title", "")
     expected_slugs = _expected_schema_slugs(schema)
 
-    logger.debug(f"GET {README_API_BASE_URL}/branches/{encoded_branch}/categories/reference")
+    logger.debug(f"GET {readme_api_base_url}/branches/{encoded_branch}/categories/reference")
     cats_resp = session.get(
-        f"{README_API_BASE_URL}/branches/{encoded_branch}/categories/reference",
+        f"{readme_api_base_url}/branches/{encoded_branch}/categories/reference",
         timeout=30,
     )
     slugs: list[str] = []
@@ -502,9 +514,9 @@ def _resolve_portal_urls(
                 if not cat_uri:
                     continue
                 safe_uri = quote(cat_uri, safe="/%")
-                logger.debug(f"GET {README_API_BASE_URL}{safe_uri}/pages")
+                logger.debug(f"GET {readme_api_base_url}{safe_uri}/pages")
                 pages_resp = session.get(
-                    f"{README_API_BASE_URL}{safe_uri}/pages", timeout=30
+                    f"{readme_api_base_url}{safe_uri}/pages", timeout=30
                 )
                 if pages_resp.ok:
                     group_slugs.extend(_collect_slugs(pages_resp.json().get("data", [])))
@@ -765,27 +777,27 @@ def _fail(
     }
 
 
-def createDevPortal(locationDeclaration: dict, openApiSchema: dict) -> Tuple[int, dict]:
+def createDevPortal(locationDeclaration: dict, openApiSchema: str) -> Tuple[int, dict]:
     """
     Builds the API Gateway Developer Portal through readme.com
 
     Args:
         locationDeclaration (dict): Location declaration dictionary.
-        authProfiles (Authentication, optional): Authentication profiles object.
+        openApiSchema (str): OpenAPI schema content string.
 
     Returns:
-        Tuple[int, str]: Status code and base64-encoded Developer Portal HTML string.
+        Tuple[int, dict]: Status code and ReadMe publishing response payload.
     """
-    status = 200
-    reply = {"dummy":True}
-
     readme_parms = locationDeclaration['apigateway']['developer_portal']['readme']
+
+    branch = (readme_parms.get("branch") or "").strip() or None
+    unique_id = (readme_parms.get("unique_id") or "").strip() or None
 
     result = publish_openapi_to_readme(
         openapi_schema=openApiSchema,
-        api_key = readme_parms["api_key"],
-        branch = readme_parms["branch"],
-        unique_id = readme_parms["unique_id"]
+        api_key=readme_parms["api_key"],
+        branch=branch,
+        unique_id=unique_id,
     )
 
     if not 'ok' in result or not 'status_code' in result:
