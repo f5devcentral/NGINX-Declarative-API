@@ -1,0 +1,287 @@
+"""Design system, Dark/Light CSS tokens, and reusable UI widgets for NiceGUI."""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Callable
+
+from nicegui import ui
+
+APP_CUSTOM_CSS = """
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
+
+:root {
+  --nd-accent: #00a94f;
+  --nd-accent-hover: #009142;
+  --nd-accent-soft: rgba(0, 169, 79, 0.12);
+  --nd-bg: #f4f6f9;
+  --nd-surface: #ffffff;
+  --nd-surface-alt: #f8fafc;
+  --nd-border: #e2e8f0;
+  --nd-text: #0f172a;
+  --nd-muted: #64748b;
+  --nd-header-bg: rgba(255, 255, 255, 0.92);
+  --nd-sidebar-bg: #ffffff;
+}
+
+body.body--dark {
+  --nd-accent: #10b981;
+  --nd-accent-hover: #059669;
+  --nd-accent-soft: rgba(16, 185, 129, 0.15);
+  --nd-bg: #0b0f17;
+  --nd-surface: #111827;
+  --nd-surface-alt: #172033;
+  --nd-border: rgba(148, 163, 184, 0.16);
+  --nd-text: #f1f5f9;
+  --nd-muted: #94a3b8;
+  --nd-header-bg: rgba(15, 23, 42, 0.90);
+  --nd-sidebar-bg: #0f172a;
+}
+
+body {
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif !important;
+  background-color: var(--nd-bg) !important;
+  color: var(--nd-text) !important;
+}
+
+.font-mono, code, pre, .nicegui-codemirror {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace !important;
+}
+
+.nd-header {
+  background: var(--nd-header-bg) !important;
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--nd-border) !important;
+  color: var(--nd-text) !important;
+}
+
+.nd-sidebar {
+  background: var(--nd-sidebar-bg) !important;
+  border-right: 1px solid var(--nd-border) !important;
+}
+
+.nd-card {
+  background: var(--nd-surface) !important;
+  border: 1px solid var(--nd-border) !important;
+  border-radius: 12px !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04) !important;
+}
+
+.nd-subcard {
+  background: var(--nd-surface-alt) !important;
+  border: 1px solid var(--nd-border) !important;
+  border-radius: 10px !important;
+}
+
+.nd-muted {
+  color: var(--nd-muted) !important;
+}
+
+.nd-section-label {
+  font-size: 0.69rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--nd-muted);
+  padding: 0.5rem 0.75rem 0.25rem 0.75rem;
+}
+
+.nd-nav-btn {
+  width: 100%;
+  border-radius: 8px !important;
+  justify-content: flex-start !important;
+  font-weight: 500 !important;
+  font-size: 0.86rem !important;
+  text-transform: none !important;
+  padding: 6px 10px !important;
+  color: var(--nd-muted) !important;
+  transition: all 0.14s ease;
+}
+
+.nd-nav-btn:hover {
+  background: var(--nd-accent-soft) !important;
+  color: var(--nd-text) !important;
+}
+
+.nd-nav-btn-active {
+  background: var(--nd-accent-soft) !important;
+  color: var(--nd-accent) !important;
+  font-weight: 600 !important;
+  box-shadow: inset 3px 0 0 var(--nd-accent);
+}
+
+.nd-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 9999px;
+  font-size: 0.76rem;
+  font-weight: 500;
+  background: var(--nd-surface-alt);
+  border: 1px solid var(--nd-border);
+  color: var(--nd-text);
+}
+
+.nd-code-box {
+  border: 1px solid var(--nd-border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.q-field__control {
+  border-radius: 8px !important;
+}
+"""
+
+
+def inject_theme() -> None:
+    """Configure Quasar brand colors and inject Dark/Light CSS tokens."""
+    ui.colors(
+        primary="#00a94f",
+        secondary="#0ea5e9",
+        accent="#10b981",
+        positive="#10b981",
+        negative="#ef4444",
+        warning="#f59e0b",
+        info="#3b82f6",
+    )
+    ui.add_head_html(f"<style>{APP_CUSTOM_CSS}</style>")
+
+
+def cm_theme(is_dark: bool) -> str:
+    """Return matching CodeMirror theme name for current dark/light mode."""
+    return "githubDark" if is_dark else "githubLight"
+
+
+def copy_to_clipboard(text: str, label: str = "Copied to clipboard") -> None:
+    """Copy *text* to browser clipboard and display a sleek toast."""
+    ui.clipboard.write(text)
+    ui.notify(label, type="positive", position="bottom-right", timeout=1800)
+
+
+def download_json_file(filename: str, payload: dict[str, Any]) -> None:
+    """Trigger browser download of formatted JSON."""
+    raw = json.dumps(payload, indent=2).encode("utf-8")
+    ui.download(raw, filename=filename, media_type="application/json")
+
+
+def page_title_bar(
+    title: str,
+    subtitle: str,
+    icon: str,
+    badge_text: str = "API v5.7",
+    actions: Callable[[], None] | None = None,
+) -> None:
+    """Render a consistent top-of-section title banner."""
+    with ui.row().classes("w-full items-center justify-between gap-4 mb-4"):
+        with ui.row().classes("items-center gap-3"):
+            with ui.element("div").classes(
+                "w-10 h-10 rounded-xl flex items-center justify-center bg-emerald-500/15 text-emerald-500"
+            ):
+                ui.icon(icon, size="22px")
+            with ui.column().classes("gap-0"):
+                with ui.row().classes("items-center gap-2"):
+                    ui.label(title).classes("text-xl font-bold tracking-tight")
+                    ui.badge(badge_text, color="emerald").props("outline").classes("text-xs font-mono")
+                ui.label(subtitle).classes("text-xs nd-muted")
+        if actions:
+            with ui.row().classes("items-center gap-2"):
+                actions()
+
+
+class LiveJsonPanel:
+    """Sticky side card with CodeMirror JSON preview, validation badge, copy/download, and REST URL."""
+
+    def __init__(
+        self,
+        title: str,
+        is_dark_getter: Callable[[], bool],
+        register_editor: Callable[[Any], None],
+        height_class: str = "h-[520px]",
+    ) -> None:
+        self._title = title
+        self._is_dark_getter = is_dark_getter
+        self._current_json_str = "{}"
+        self._endpoint_url = ""
+
+        with ui.card().classes("nd-card w-full p-4 gap-3"):
+            with ui.row().classes("w-full items-center justify-between"):
+                with ui.row().classes("items-center gap-2"):
+                    ui.icon("data_object", size="18px").classes("text-emerald-500")
+                    ui.label(title).classes("text-sm font-semibold")
+                self.status_badge = ui.badge("v5.7 Valid", color="positive").classes("text-xs")
+
+            self.endpoint_row = ui.row().classes(
+                "w-full items-center justify-between nd-subcard px-3 py-1.5 gap-2"
+            )
+            with self.endpoint_row:
+                self.endpoint_label = ui.label("").classes("text-xs font-mono truncate flex-1")
+                ui.button(
+                    icon="content_copy",
+                    on_click=lambda: copy_to_clipboard(self._endpoint_url, "REST API endpoint copied"),
+                ).props("flat dense round size=xs").tooltip("Copy REST API path")
+            self.endpoint_row.set_visibility(False)
+
+            self.error_banner = ui.label("").classes(
+                "w-full text-xs text-red-400 bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2"
+            )
+            self.error_banner.set_visibility(False)
+
+            with ui.element("div").classes(f"w-full {height_class} nd-code-box"):
+                self.editor = ui.codemirror(
+                    value="{}",
+                    language="JSON",
+                    theme=cm_theme(is_dark_getter()),
+                    line_wrapping=True,
+                ).classes("w-full h-full text-xs")
+                self.editor.disable()
+                register_editor(self.editor)
+
+            with ui.row().classes("w-full items-center justify-end gap-2"):
+                ui.button(
+                    "Copy JSON",
+                    icon="content_copy",
+                    on_click=lambda: copy_to_clipboard(self._current_json_str, "Declarative JSON copied"),
+                ).props("outline dense no-caps size=sm")
+                ui.button(
+                    "Download",
+                    icon="download",
+                    on_click=self._download,
+                ).props("unelevated dense no-caps size=sm color=primary")
+
+    def _download(self) -> None:
+        try:
+            parsed = json.loads(self._current_json_str)
+        except Exception:
+            parsed = {"raw": self._current_json_str}
+        slug = self._title.lower().replace(" ", "_").replace(".", "")
+        download_json_file(f"{slug}.json", parsed)
+
+    def update_preview(
+        self,
+        payload: dict[str, Any] | None = None,
+        error: str | None = None,
+        endpoint_url: str = "",
+    ) -> None:
+        self._endpoint_url = endpoint_url
+        if endpoint_url:
+            self.endpoint_label.set_text(f"GET {endpoint_url}")
+            self.endpoint_row.set_visibility(True)
+        else:
+            self.endpoint_row.set_visibility(False)
+
+        if error:
+            self.status_badge.set_text("Validation Issue")
+            self.status_badge.props("color=negative")
+            self.error_banner.set_text(error)
+            self.error_banner.set_visibility(True)
+            if payload is not None:
+                self._current_json_str = json.dumps(payload, indent=2)
+                self.editor.set_value(self._current_json_str)
+        else:
+            self.status_badge.set_text("v5.7 Schema Valid")
+            self.status_badge.props("color=positive")
+            self.error_banner.set_visibility(False)
+            self._current_json_str = json.dumps(payload or {}, indent=2)
+            self.editor.set_value(self._current_json_str)

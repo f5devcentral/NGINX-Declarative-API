@@ -1,40 +1,26 @@
-# Build stage
-FROM node:26-alpine AS build
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    NICEGUI_STORAGE_PATH=/tmp/.nicegui \
+    WEBUI_HOST=0.0.0.0 \
+    WEBUI_PORT=8080
 
 WORKDIR /app
 
-# Copy package files
-COPY package*.json ./
+RUN groupadd --gid 1000 appuser \
+    && useradd --uid 1000 --gid 1000 --create-home --shell /bin/sh appuser
 
-# Install dependencies
-RUN npm ci
+COPY requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy source code
-COPY . .
+COPY app ./app
+COPY public ./public
 
-# Build the application
-RUN npm run build
+RUN mkdir -p /tmp/.nicegui && chown -R 1000:1000 /app /tmp/.nicegui
 
-# Production stage
-# nginx-unprivileged runs as the nginx user (uid 101) with pre-configured
-# cache directory permissions, avoiding chown failures in non-root Kubernetes pods.
-FROM nginxinc/nginx-unprivileged:alpine
+USER 1000:1000
 
-# Copy custom nginx config
-COPY nginx.conf /etc/nginx/conf.d/default.conf
-
-# Copy entrypoint script
-COPY --chmod=755 docker-entrypoint.sh /docker-entrypoint.sh
-
-# Copy built files from build stage
-COPY --from=build /app/dist /usr/share/nginx/html
-
-# Expose port 8080 (nginx-unprivileged listens on 8080 by default)
 EXPOSE 8080
 
-# Set environment variable for DAPI port (can be overridden)
-ENV DAPI_PORT=5000
-
-# Use entrypoint script to configure nginx before starting
-ENTRYPOINT ["/docker-entrypoint.sh"]
-CMD ["nginx", "-g", "daemon off;"]
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080"]

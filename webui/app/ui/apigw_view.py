@@ -1,0 +1,961 @@
+"""API Gateway Use Case SPA builder with OpenAPI v2.0–v3.2 import, validation, and Redis profile attachment."""
+
+from __future__ import annotations
+
+import copy
+from typing import Any, Callable
+
+from nicegui import events, ui
+
+from app.builder import build_api_gateway_declaration
+from app.openapi_validator import validate_openapi_source
+from app.store import RedisStore
+from app.ui.theme import LiveJsonPanel, cm_theme, page_title_bar
+
+SAMPLE_PETSTORE_OAS31 = """openapi: 3.1.0
+info:
+  title: Petstore Inventory API
+  version: 1.2.0
+  description: Sample OpenAPI 3.1 contract demonstrating v5.7 body, parameter, method, and status enforcement.
+servers:
+  - url: https://inventory.internal.example.com:8443/api
+paths:
+  /pets:
+    get:
+      summary: List pets
+      parameters:
+        - name: status
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [available, pending, sold]
+      responses:
+        '200':
+          description: Pet catalog array
+    post:
+      summary: Register a new pet
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, species]
+              additionalProperties: false
+              properties:
+                name:
+                  type: string
+                  minLength: 2
+                species:
+                  type: string
+                  enum: [dog, cat, bird]
+                age:
+                  type: integer
+                  minimum: 0
+      responses:
+        '201':
+          description: Created
+        '400':
+          description: Validation error
+  /pets/{petId}:
+    get:
+      summary: Retrieve pet by ID
+      parameters:
+        - name: petId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Pet details
+        '404':
+          description: Not found
+    delete:
+      summary: Remove pet record
+      parameters:
+        - name: X-Confirm-Delete
+          in: header
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Deleted
+"""
+
+
+def default_apigw_state() -> dict[str, Any]:
+    return {
+        "deployment_id": "",
+        "deployment_name": "Petstore API Gateway",
+        "deployment_description": "OpenAPI 3.1 contract-enforced API Gateway on /v1",
+        "server_name": "petstore_apigw",
+        "server_names": "api.example.com",
+        "base_uri": "/v1",
+        "urimatch": "prefix",
+        "resolver_profile": "",
+        "set_http_resolver": True,
+        "listen": {
+            "address": "80",
+            "http2": False,
+            "tls_enabled": False,
+            "certificate": "",
+            "key": "",
+            "acme_issuer": "",
+            "ciphers": "",
+            "protocols": ["TLSv1.2", "TLSv1.3"],
+            "mtls_profile": "",
+        },
+        "openapi_source_type": "inline",
+        "openapi_content": SAMPLE_PETSTORE_OAS31,
+        "fetch_remote": False,
+        "openapi_server_auth_profile": "",
+        "server_url": "",
+        "enforcement": {
+            "enabled": True,
+            "strip_uri": True,
+            "enforce_methods": True,
+            "enforce_bodies": True,
+            "enforce_parameters": True,
+            "enforce_response_codes": True,
+        },
+        "authentication": {
+            "client_profiles": [],
+            "enforce_on_paths": False,
+            "paths": [],
+        },
+        "authorization_rules": [],
+        "rate_limit_rules": [],
+        "cache_rules": [],
+        "server_waf": {
+            "enabled": False,
+            "policy": "",
+            "log_enabled": False,
+            "log_profile_name": "",
+            "log_destination": "syslog:server=127.0.0.1:514",
+        },
+        "location_waf": {
+            "enabled": False,
+            "policy": "",
+            "log_enabled": False,
+            "log_profile_name": "",
+            "log_destination": "syslog:server=127.0.0.1:514",
+        },
+        "developer_portal": {
+            "enabled": False,
+            "type": "redocly",
+            "redocly_uri": "/devportal.html",
+            "backstage_name": "petstore-api",
+            "backstage_lifecycle": "production",
+            "backstage_owner": "platform-team",
+            "backstage_system": "commerce",
+            "readme_api_key": "",
+            "readme_branch": "v1.0",
+            "readme_unique_id": "",
+        },
+        "visibility": {
+            "enabled": False,
+            "moesif_application_id": "",
+            "moesif_plugin_path": "/usr/local/share/lua/5.1/resty/moesif",
+        },
+        "server_log": {
+            "access_destination": "",
+            "access_format": "combined",
+            "access_condition": "",
+            "error_destination": "",
+            "error_level": "info",
+        },
+    }
+
+
+def render_apigw_view(
+    store: RedisStore,
+    initial_deployment: dict[str, Any] | None,
+    on_saved: Callable[[str], None],
+    on_data_changed: Callable[[], None],
+    is_dark_getter: Callable[[], bool],
+    register_editor: Callable[[Any], None],
+) -> None:
+    """Render the complete API Gateway Use Case builder."""
+    state = default_apigw_state()
+    if initial_deployment and initial_deployment.get("use_case") == "api_gateway":
+        saved_ui = copy.deepcopy(initial_deployment.get("ui_state") or {})
+        if saved_ui:
+            for k, v in saved_ui.items():
+                state[k] = v
+        state["deployment_id"] = initial_deployment["id"]
+        state["deployment_name"] = initial_deployment.get("name", state["deployment_name"])
+        state["deployment_description"] = initial_deployment.get("description", "")
+
+    spec_report_holder: dict[str, Any] = {"report": None}
+
+    def _run_spec_validation(notify_user: bool = False) -> dict[str, Any]:
+        rep = validate_openapi_source(
+            source_type=state["openapi_source_type"],
+            content=state["openapi_content"],
+            fetch_remote=bool(state["fetch_remote"]),
+        )
+        spec_report_holder["report"] = rep
+        if notify_user:
+            if rep.get("valid"):
+                stats = rep.get("stats") or {}
+                ui.notify(
+                    f"OpenAPI {rep.get('spec_version')} valid: {stats.get('path_count', 0)} paths, {stats.get('operation_count', 0)} operations",
+                    type="positive",
+                )
+            else:
+                ui.notify("OpenAPI validation failed: " + "; ".join(rep.get("errors") or []), type="negative")
+        return rep
+
+    _run_spec_validation(notify_user=False)
+
+    save_btn_ref: dict[str, Any] = {"btn": None}
+
+    def _reset_new() -> None:
+        state.clear()
+        state.update(default_apigw_state())
+        if save_btn_ref["btn"] is not None:
+            save_btn_ref["btn"].set_text("Save Deployment to Redis")
+        _run_spec_validation(False)
+        _rebuild_form()
+        _refresh_preview()
+
+    def _save_deployment() -> None:
+        if not str(state["deployment_name"]).strip():
+            ui.notify("Deployment name is required.", type="negative")
+            return
+        try:
+            compiled = build_api_gateway_declaration(state, store)
+            saved = store.save_deployment(
+                name=state["deployment_name"],
+                use_case="api_gateway",
+                declaration=compiled,
+                ui_state=copy.deepcopy(state),
+                description=state["deployment_description"],
+                deployment_id=state["deployment_id"] or None,
+            )
+            state["deployment_id"] = saved["id"]
+            if save_btn_ref["btn"] is not None:
+                save_btn_ref["btn"].set_text("Update Deployment")
+            ui.notify(f"API Gateway deployment '{saved['name']}' saved to Redis (ID: {saved['id'][:8]}...)", type="positive")
+            _rebuild_form()
+            _refresh_preview()
+            on_data_changed()
+            on_saved(saved["id"])
+        except Exception as exc:
+            ui.notify(f"Cannot save deployment: {exc}", type="negative")
+
+    def _render_actions() -> None:
+        ui.button("New API Gateway", icon="add", on_click=_reset_new).props("outline no-caps dense")
+        save_btn_ref["btn"] = (
+            ui.button(
+                "Update Deployment" if state["deployment_id"] else "Save Deployment to Redis",
+                icon="save",
+                on_click=_save_deployment,
+            )
+            .props("unelevated no-caps color=primary dense")
+            .classes("px-3")
+        )
+
+    page_title_bar(
+        title="API Gateway Builder",
+        subtitle="Import & validate OpenAPI 2.0–3.2 contracts, configure v5.7 enforcement, and attach Redis security/traffic profiles.",
+        icon="hub",
+        actions=_render_actions,
+    )
+
+    with ui.row().classes("w-full items-start gap-5 no-wrap max-xl:flex-wrap"):
+        form_col = ui.column().classes("flex-1 min-w-[420px] gap-4")
+        with ui.column().classes("w-[440px] max-xl:w-full shrink-0"):
+            preview = LiveJsonPanel(
+                title="Live .declaration JSON",
+                is_dark_getter=is_dark_getter,
+                register_editor=register_editor,
+                height_class="h-[560px]",
+            )
+
+    def _refresh_preview() -> None:
+        ep = f"/api/v1/deployments/{state['deployment_id']}/declaration" if state["deployment_id"] else ""
+        try:
+            decl = build_api_gateway_declaration(state, store)
+            preview.update_preview(payload=decl, error=None, endpoint_url=ep)
+        except Exception as exc:
+            preview.update_preview(payload=None, error=str(exc), endpoint_url=ep)
+
+    async def _handle_spec_upload(e: events.UploadEventArguments) -> None:
+        text = await e.file.text()
+        state["openapi_source_type"] = "inline"
+        state["openapi_content"] = text
+        _run_spec_validation(notify_user=True)
+        _rebuild_form()
+        _refresh_preview()
+
+    def _rebuild_form() -> None:
+        form_col.clear()
+
+        # Fetch available reusable profiles from Redis
+        try:
+            all_auth = store.list_profiles("authentication")
+            client_auth_names = [p["name"] for p in all_auth if p.get("subtype") == "client"]
+            server_auth_names = [p["name"] for p in all_auth if p.get("subtype") == "server"]
+            authz_names = [p["name"] for p in store.list_profiles("authorization")]
+            rl_names = [p["name"] for p in store.list_profiles("rate_limit")]
+            resolver_names = [p["name"] for p in store.list_profiles("resolvers")]
+            all_waf = store.list_profiles("waf")
+            waf_policy_names = [p["name"] for p in all_waf if p.get("subtype") == "policy"]
+            waf_log_names = [p["name"] for p in all_waf if p.get("subtype") == "log_profile"]
+            all_certs = store.list_profiles("certificates")
+            cert_names = [p["name"] for p in all_certs if p.get("subtype") == "certificate"]
+            key_names = [p["name"] for p in all_certs if p.get("subtype") == "key"]
+            cache_names = [p["name"] for p in store.list_profiles("cache")]
+        except Exception:
+            client_auth_names = server_auth_names = authz_names = rl_names = []
+            resolver_names = waf_policy_names = waf_log_names = cert_names = key_names = cache_names = []
+
+        rep = spec_report_holder.get("report") or _run_spec_validation(False)
+        discovered_paths: list[str] = rep.get("paths") or []
+
+        with form_col:
+            # 1. Deployment Metadata & Virtual Server
+            with ui.card().classes("nd-card w-full p-5 gap-3"):
+                with ui.row().classes("w-full items-center justify-between"):
+                    ui.label("1. Deployment Metadata & Edge Listener").classes("text-sm font-bold uppercase tracking-wider text-emerald-500")
+                    if state["deployment_id"]:
+                        ui.badge(f"Deployment ID: {state['deployment_id']}", color="primary").props("outline").classes("font-mono text-xs")
+
+                with ui.row().classes("w-full gap-3"):
+                    ui.input(
+                        "Deployment Name *",
+                        value=state["deployment_name"],
+                        on_change=lambda e: state.update({"deployment_name": e.value}),
+                    ).props("outlined dense").classes("flex-1")
+                    ui.input(
+                        "Description",
+                        value=state["deployment_description"],
+                        on_change=lambda e: state.update({"deployment_description": e.value}),
+                    ).props("outlined dense").classes("flex-1")
+
+                with ui.row().classes("w-full gap-3"):
+                    ui.input(
+                        "NGINX Server Name * (alphanumeric/_/-)",
+                        value=state["server_name"],
+                        on_change=lambda e: (state.update({"server_name": e.value}), _refresh_preview()),
+                    ).props("outlined dense").classes("w-56")
+                    ui.input(
+                        "Virtual Host FQDNs (comma-separated)",
+                        placeholder="api.example.com, gw.example.com",
+                        value=(
+                            ", ".join(state["server_names"])
+                            if isinstance(state["server_names"], list)
+                            else state["server_names"]
+                        ),
+                        on_change=lambda e: (state.update({"server_names": e.value}), _refresh_preview()),
+                    ).props("outlined dense").classes("flex-1")
+                    ui.input(
+                        "Gateway Base URI *",
+                        placeholder="/v1",
+                        value=state["base_uri"],
+                        on_change=lambda e: (state.update({"base_uri": e.value}), _refresh_preview()),
+                    ).props("outlined dense").classes("w-36")
+
+                res_opts = {"": "(None)"} | {r: r for r in resolver_names}
+                with ui.row().classes("w-full gap-3 items-center"):
+                    ui.input(
+                        "Listen Address / Port",
+                        placeholder="80 or 0.0.0.0:8443",
+                        value=state["listen"]["address"],
+                        on_change=lambda e: (state["listen"].update({"address": e.value}), _refresh_preview()),
+                    ).props("outlined dense").classes("w-48")
+                    ui.select(
+                        options=res_opts,
+                        label="DNS Resolver Profile (from Redis)",
+                        value=state["resolver_profile"] if state["resolver_profile"] in res_opts else "",
+                        on_change=lambda e: (state.update({"resolver_profile": e.value or ""}), _refresh_preview()),
+                    ).props("outlined dense").classes("flex-1")
+                    ui.checkbox(
+                        "HTTP/2",
+                        value=state["listen"]["http2"],
+                        on_change=lambda e: (state["listen"].update({"http2": bool(e.value)}), _refresh_preview()),
+                    )
+                    ui.switch(
+                        "TLS / HTTPS",
+                        value=state["listen"]["tls_enabled"],
+                        on_change=lambda e: (
+                            state["listen"].update({"tls_enabled": bool(e.value)}),
+                            _rebuild_form(),
+                            _refresh_preview(),
+                        ),
+                    )
+
+                if state["listen"]["tls_enabled"]:
+                    mtls_opts = {"": "(None)"} | {c: c for c in client_auth_names}
+                    with ui.row().classes("w-full nd-subcard p-3 gap-3 items-center"):
+                        ui.select(
+                            options=cert_names or [],
+                            label="TLS Certificate Name *",
+                            value=state["listen"]["certificate"],
+                            new_value_mode="add-unique",
+                            on_change=lambda e: (
+                                state["listen"].update({"certificate": e.value or ""}),
+                                _refresh_preview(),
+                            ),
+                        ).props("outlined dense").classes("flex-1")
+                        ui.select(
+                            options=key_names or [],
+                            label="TLS Private Key Name *",
+                            value=state["listen"]["key"],
+                            new_value_mode="add-unique",
+                            on_change=lambda e: (
+                                state["listen"].update({"key": e.value or ""}),
+                                _refresh_preview(),
+                            ),
+                        ).props("outlined dense").classes("flex-1")
+                        ui.select(
+                            options=mtls_opts,
+                            label="Listener Client mTLS Profile",
+                            value=state["listen"]["mtls_profile"] if state["listen"]["mtls_profile"] in mtls_opts else "",
+                            on_change=lambda e: (
+                                state["listen"].update({"mtls_profile": e.value or ""}),
+                                _refresh_preview(),
+                            ),
+                        ).props("outlined dense").classes("w-56")
+
+            # 2. OpenAPI Schema Import & Validation
+            with ui.card().classes("nd-card w-full p-5 gap-3"):
+                with ui.row().classes("w-full items-center justify-between flex-wrap gap-2"):
+                    ui.label("2. OpenAPI / Swagger Specification (OAS 2.0, 3.0.x, 3.1.x, 3.2.x)").classes(
+                        "text-sm font-bold uppercase tracking-wider text-emerald-500"
+                    )
+                    with ui.row().classes("items-center gap-2"):
+                        ui.button(
+                            "Load Sample OAS 3.1",
+                            icon="auto_fix_high",
+                            on_click=lambda: (
+                                state.update({"openapi_source_type": "inline", "openapi_content": SAMPLE_PETSTORE_OAS31}),
+                                _run_spec_validation(True),
+                                _rebuild_form(),
+                                _refresh_preview(),
+                            ),
+                        ).props("outline dense no-caps size=sm")
+                        ui.button(
+                            "Validate & Inspect Spec",
+                            icon="fact_check",
+                            on_click=lambda: (_run_spec_validation(True), _rebuild_form(), _refresh_preview()),
+                        ).props("unelevated dense no-caps size=sm color=primary")
+
+                with ui.row().classes("w-full items-center justify-between gap-3 flex-wrap"):
+                    ui.toggle(
+                        {
+                            "inline": "Inline YAML / JSON / File Upload",
+                            "url": "Remote GitOps HTTP(S) URL",
+                        },
+                        value=state["openapi_source_type"],
+                        on_change=lambda e: (
+                            state.update(
+                                {
+                                    "openapi_source_type": e.value,
+                                    "openapi_content": (
+                                        "https://petstore3.swagger.io/api/v3/openapi.json"
+                                        if e.value == "url" and not state["openapi_content"].startswith("http")
+                                        else (
+                                            SAMPLE_PETSTORE_OAS31
+                                            if e.value == "inline" and state["openapi_content"].startswith("http")
+                                            else state["openapi_content"]
+                                        )
+                                    ),
+                                }
+                            ),
+                            _run_spec_validation(False),
+                            _rebuild_form(),
+                            _refresh_preview(),
+                        ),
+                    ).props("no-caps unelevated toggle-color=primary")
+
+                    sauth_opts = {"": "(None - Public Source)"} | {a: a for a in server_auth_names}
+                    ui.select(
+                        options=sauth_opts,
+                        label="Source-of-Truth Auth Profile (Redis)",
+                        value=(
+                            state["openapi_server_auth_profile"]
+                            if state["openapi_server_auth_profile"] in sauth_opts
+                            else ""
+                        ),
+                        on_change=lambda e: (
+                            state.update({"openapi_server_auth_profile": e.value or ""}),
+                            _refresh_preview(),
+                        ),
+                    ).props("outlined dense").classes("w-64")
+
+                if state["openapi_source_type"] == "inline":
+                    ui.upload(
+                        label="Drop or select OpenAPI .yaml / .json file to import",
+                        auto_upload=True,
+                        max_files=1,
+                        on_upload=_handle_spec_upload,
+                    ).props("flat bordered accept=.yaml,.yml,.json").classes("w-full")
+
+                    with ui.element("div").classes("w-full h-56 nd-code-box"):
+                        spec_cm = ui.codemirror(
+                            value=state["openapi_content"],
+                            language="JSON" if state["openapi_content"].lstrip().startswith("{") else "YAML",
+                            theme=cm_theme(is_dark_getter()),
+                            on_change=lambda e: state.update({"openapi_content": e.value}),
+                        ).classes("w-full h-full text-xs")
+                        register_editor(spec_cm)
+                else:
+                    with ui.row().classes("w-full gap-3 items-center"):
+                        ui.input(
+                            "Remote OpenAPI Specification URL *",
+                            placeholder="https://gitops.example.com/apis/orders-v3.yaml",
+                            value=state["openapi_content"],
+                            on_change=lambda e: (state.update({"openapi_content": e.value}), _refresh_preview()),
+                        ).props("outlined dense").classes("flex-1")
+                        ui.checkbox(
+                            "Live Fetch Remote URL on Validate",
+                            value=state["fetch_remote"],
+                            on_change=lambda e: state.update({"fetch_remote": bool(e.value)}),
+                        )
+
+                # Contract Inspection Summary Banner
+                with ui.column().classes("w-full nd-subcard p-3 gap-2"):
+                    if rep.get("valid"):
+                        stats = rep.get("stats") or {}
+                        with ui.row().classes("w-full items-center justify-between flex-wrap gap-2"):
+                            with ui.row().classes("items-center gap-2"):
+                                ui.icon("check_circle", size="18px").classes("text-emerald-500")
+                                ui.label(f"{rep.get('title', 'Valid Spec')}").classes("text-sm font-semibold")
+                                ui.badge(f"OAS {rep.get('spec_version')}", color="emerald").classes("text-[10px]")
+                            with ui.row().classes("items-center gap-2"):
+                                ui.badge(f"{stats.get('path_count', 0)} Paths", color="primary").props("outline")
+                                ui.badge(f"{stats.get('operation_count', 0)} Operations", color="primary").props("outline")
+                                ui.badge(
+                                    f"{stats.get('body_schema_operations', 0)} Body Schemas (njs)",
+                                    color="secondary",
+                                ).props("outline")
+                                ui.badge(
+                                    f"{stats.get('enforced_required_params', 0)} Required Params",
+                                    color="secondary",
+                                ).props("outline")
+
+                        if rep.get("servers"):
+                            srv_urls = ", ".join(s["url"] for s in rep["servers"])
+                            ui.label(f"Resolved Spec Servers: {srv_urls}").classes("text-xs font-mono nd-muted")
+
+                        for w in rep.get("warnings") or []:
+                            ui.label(f"Note: {w}").classes("text-xs text-amber-500")
+
+                        if rep.get("endpoints"):
+                            with ui.expansion(
+                                f"Inspect Discovered Endpoints ({len(rep['endpoints'])})",
+                                icon="route",
+                            ).classes("w-full text-xs"):
+                                for ep_item in rep["endpoints"]:
+                                    with ui.row().classes("w-full items-center justify-between py-1 border-b border-slate-500/10"):
+                                        ui.label(ep_item["path"]).classes("font-mono text-xs font-medium")
+                                        with ui.row().classes("gap-1"):
+                                            for m in ep_item["methods"]:
+                                                lbl = f"{m['method']}{' [body]' if m['has_body_schema'] else ''}"
+                                                ui.badge(lbl, color="emerald" if m["has_body_schema"] else "grey").classes("text-[10px]")
+                    else:
+                        for err in rep.get("errors") or ["Invalid OpenAPI specification"]:
+                            ui.label(f"Validation Error: {err}").classes("text-xs text-red-400 font-medium")
+
+            # 3. v5.7 Contract Enforcement Matrix
+            with ui.card().classes("nd-card w-full p-5 gap-3"):
+                ui.label("3. API Gateway Routing & v5.7 Contract Enforcement").classes(
+                    "text-sm font-bold uppercase tracking-wider text-emerald-500"
+                )
+                enf = state["enforcement"]
+                with ui.row().classes("w-full gap-3 items-center"):
+                    ui.input(
+                        "Fallback / Override Upstream Destination URL (api_gateway.server_url)",
+                        placeholder="https://backend.internal.example.com:8443",
+                        value=state["server_url"],
+                        on_change=lambda e: (state.update({"server_url": e.value}), _refresh_preview()),
+                    ).props("outlined dense").classes("flex-1")
+                    ui.switch(
+                        "Strip Location Base URI (strip_uri)",
+                        value=enf["strip_uri"],
+                        on_change=lambda e: (enf.update({"strip_uri": bool(e.value)}), _refresh_preview()),
+                    )
+
+                with ui.element("div").classes("grid grid-cols-2 max-md:grid-cols-1 gap-3 w-full"):
+                    _enforcement_tile(
+                        title="Enforce HTTP Methods (enforce_methods)",
+                        desc="Restricts each OpenAPI endpoint strictly to documented HTTP methods via limit_except.",
+                        value=enf["enforce_methods"],
+                        on_toggle=lambda v: (enf.update({"enforce_methods": v}), _refresh_preview()),
+                    )
+                    _enforcement_tile(
+                        title="Enforce Request Bodies & Schemas (enforce_bodies · v5.7)",
+                        desc="Validates required bodies, Content-Type, and JSON/form/text schemas via auto-generated njs.",
+                        value=enf["enforce_bodies"],
+                        on_toggle=lambda v: (enf.update({"enforce_bodies": v}), _refresh_preview()),
+                    )
+                    _enforcement_tile(
+                        title="Enforce Query & Header Parameters (enforce_parameters)",
+                        desc="Rejects requests missing mandatory query/header parameters or violating enum constraints.",
+                        value=enf["enforce_parameters"],
+                        on_toggle=lambda v: (enf.update({"enforce_parameters": v}), _refresh_preview()),
+                    )
+                    _enforcement_tile(
+                        title="Enforce Upstream Response Codes (enforce_response_codes · v5.7)",
+                        desc="Masks undocumented upstream HTTP status codes via proxy_intercept_errors.",
+                        value=enf["enforce_response_codes"],
+                        on_toggle=lambda v: (enf.update({"enforce_response_codes": v}), _refresh_preview()),
+                    )
+
+            # 4. Attach Optional Reusable Profiles from Redis
+            with ui.card().classes("nd-card w-full p-5 gap-4"):
+                ui.label("4. Attach Reusable Security & Traffic Profiles (from Redis)").classes(
+                    "text-sm font-bold uppercase tracking-wider text-emerald-500"
+                )
+
+                # 4a. Client Authentication
+                with ui.column().classes("w-full nd-subcard p-4 gap-2"):
+                    ui.label("Per-URI Client Authentication").classes("text-xs font-bold uppercase nd-muted")
+                    with ui.row().classes("w-full gap-3 items-center"):
+                        ui.select(
+                            options=client_auth_names,
+                            label="Client Authentication Profiles (JWT / OIDC / mTLS)",
+                            multiple=True,
+                            value=[p for p in state["authentication"]["client_profiles"] if p in client_auth_names],
+                            on_change=lambda e: (
+                                state["authentication"].update({"client_profiles": list(e.value or [])}),
+                                _refresh_preview(),
+                            ),
+                        ).props("outlined dense use-chips").classes("flex-1")
+                        ui.switch(
+                            "Enforce Only on Selected Paths",
+                            value=state["authentication"]["enforce_on_paths"],
+                            on_change=lambda e: (
+                                state["authentication"].update({"enforce_on_paths": bool(e.value)}),
+                                _refresh_preview(),
+                            ),
+                        ).tooltip("True: enforce only on listed paths · False: enforce on ALL paths except listed paths")
+                    ui.select(
+                        options=discovered_paths,
+                        label="Scoped OpenAPI Paths (authentication.paths)",
+                        multiple=True,
+                        new_value_mode="add-unique",
+                        value=state["authentication"]["paths"],
+                        on_change=lambda e: (
+                            state["authentication"].update({"paths": list(e.value or [])}),
+                            _refresh_preview(),
+                        ),
+                    ).props("outlined dense use-chips").classes("w-full")
+
+                # 4b. Authorization Rules
+                with ui.column().classes("w-full nd-subcard p-4 gap-2"):
+                    with ui.row().classes("w-full items-center justify-between"):
+                        ui.label("Per-URI JWT Claims Authorization").classes("text-xs font-bold uppercase nd-muted")
+                        ui.button(
+                            "Attach Authorization Profile",
+                            icon="add",
+                            on_click=lambda: (
+                                state["authorization_rules"].append(
+                                    {
+                                        "profile": authz_names[0] if authz_names else "",
+                                        "enforce_on_paths": True,
+                                        "paths": [],
+                                    }
+                                ),
+                                _rebuild_form(),
+                                _refresh_preview(),
+                            ),
+                        ).props("outline dense no-caps size=sm")
+                    for idx, az_rule in enumerate(state["authorization_rules"]):
+                        with ui.row().classes("w-full items-center gap-2"):
+                            ui.select(
+                                options=authz_names,
+                                label="Authorization Profile",
+                                value=az_rule["profile"] if az_rule["profile"] in authz_names else None,
+                                on_change=lambda e, r=az_rule: (r.update({"profile": e.value or ""}), _refresh_preview()),
+                            ).props("outlined dense").classes("w-52")
+                            ui.select(
+                                options=discovered_paths,
+                                label="Target / Excluded Paths",
+                                multiple=True,
+                                new_value_mode="add-unique",
+                                value=az_rule["paths"],
+                                on_change=lambda e, r=az_rule: (r.update({"paths": list(e.value or [])}), _refresh_preview()),
+                            ).props("outlined dense use-chips").classes("flex-1")
+                            ui.checkbox(
+                                "Only Listed",
+                                value=az_rule["enforce_on_paths"],
+                                on_change=lambda e, r=az_rule: (
+                                    r.update({"enforce_on_paths": bool(e.value)}),
+                                    _refresh_preview(),
+                                ),
+                            )
+                            ui.button(
+                                icon="delete_outline",
+                                on_click=lambda _, i=idx: (
+                                    state["authorization_rules"].pop(i),
+                                    _rebuild_form(),
+                                    _refresh_preview(),
+                                ),
+                            ).props("flat dense round color=negative")
+
+                # 4c. Rate Limiting Rules
+                with ui.column().classes("w-full nd-subcard p-4 gap-2"):
+                    with ui.row().classes("w-full items-center justify-between"):
+                        ui.label("Per-URI Rate Limiting").classes("text-xs font-bold uppercase nd-muted")
+                        ui.button(
+                            "Attach Rate Limit Profile",
+                            icon="add",
+                            on_click=lambda: (
+                                state["rate_limit_rules"].append(
+                                    {
+                                        "profile": rl_names[0] if rl_names else "",
+                                        "httpcode": 429,
+                                        "burst": 20,
+                                        "delay": 0,
+                                        "enforce_on_paths": False,
+                                        "paths": [],
+                                    }
+                                ),
+                                _rebuild_form(),
+                                _refresh_preview(),
+                            ),
+                        ).props("outline dense no-caps size=sm")
+                    for idx, rl_rule in enumerate(state["rate_limit_rules"]):
+                        with ui.row().classes("w-full items-center gap-2 flex-wrap"):
+                            ui.select(
+                                options=rl_names,
+                                label="Rate Limit Profile",
+                                value=rl_rule["profile"] if rl_rule["profile"] in rl_names else None,
+                                on_change=lambda e, r=rl_rule: (r.update({"profile": e.value or ""}), _refresh_preview()),
+                            ).props("outlined dense").classes("w-48")
+                            ui.number(
+                                "HTTP Code",
+                                value=rl_rule["httpcode"],
+                                on_change=lambda e, r=rl_rule: (
+                                    r.update({"httpcode": int(e.value or 429)}),
+                                    _refresh_preview(),
+                                ),
+                            ).props("outlined dense").classes("w-24")
+                            ui.number(
+                                "Burst",
+                                min=0,
+                                value=rl_rule["burst"],
+                                on_change=lambda e, r=rl_rule: (
+                                    r.update({"burst": int(e.value or 0)}),
+                                    _refresh_preview(),
+                                ),
+                            ).props("outlined dense").classes("w-24")
+                            ui.select(
+                                options=discovered_paths,
+                                label="Paths",
+                                multiple=True,
+                                new_value_mode="add-unique",
+                                value=rl_rule["paths"],
+                                on_change=lambda e, r=rl_rule: (r.update({"paths": list(e.value or [])}), _refresh_preview()),
+                            ).props("outlined dense use-chips").classes("flex-1 min-w-[160px]")
+                            ui.checkbox(
+                                "Only Listed",
+                                value=rl_rule["enforce_on_paths"],
+                                on_change=lambda e, r=rl_rule: (
+                                    r.update({"enforce_on_paths": bool(e.value)}),
+                                    _refresh_preview(),
+                                ),
+                            )
+                            ui.button(
+                                icon="delete_outline",
+                                on_click=lambda _, i=idx: (
+                                    state["rate_limit_rules"].pop(i),
+                                    _rebuild_form(),
+                                    _refresh_preview(),
+                                ),
+                            ).props("flat dense round color=negative")
+
+                # 4d. F5 WAF for NGINX Policy Attachment
+                with ui.column().classes("w-full nd-subcard p-4 gap-2"):
+                    ui.label("F5 WAF for NGINX Protection (Location Scope)").classes("text-xs font-bold uppercase nd-muted")
+                    lwaf = state["location_waf"]
+                    with ui.row().classes("w-full items-center gap-3 flex-wrap"):
+                        ui.switch(
+                            "Enable F5 WAF Policy",
+                            value=lwaf["enabled"],
+                            on_change=lambda e: (
+                                lwaf.update({"enabled": bool(e.value)}),
+                                _rebuild_form(),
+                                _refresh_preview(),
+                            ),
+                        )
+                        if lwaf["enabled"]:
+                            ui.select(
+                                options=waf_policy_names,
+                                label="WAF Policy (from Redis) *",
+                                value=lwaf["policy"] if lwaf["policy"] in waf_policy_names else None,
+                                on_change=lambda e: (lwaf.update({"policy": e.value or ""}), _refresh_preview()),
+                            ).props("outlined dense").classes("flex-1")
+                            ui.checkbox(
+                                "Security Log",
+                                value=lwaf["log_enabled"],
+                                on_change=lambda e: (
+                                    lwaf.update({"log_enabled": bool(e.value)}),
+                                    _rebuild_form(),
+                                    _refresh_preview(),
+                                ),
+                            )
+                    if lwaf["enabled"] and lwaf["log_enabled"]:
+                        with ui.row().classes("w-full gap-3"):
+                            ui.select(
+                                options={"" : "(Default)"} | {n: n for n in waf_log_names},
+                                label="v5.7 WAF Log Profile",
+                                value=lwaf["log_profile_name"] if lwaf["log_profile_name"] in waf_log_names else "",
+                                on_change=lambda e: (
+                                    lwaf.update({"log_profile_name": e.value or ""}),
+                                    _refresh_preview(),
+                                ),
+                            ).props("outlined dense").classes("w-56")
+                            ui.input(
+                                "Syslog / File Destination",
+                                value=lwaf["log_destination"],
+                                on_change=lambda e: (lwaf.update({"log_destination": e.value}), _refresh_preview()),
+                            ).props("outlined dense").classes("flex-1")
+
+                # 4e. Optional Cache, Developer Portal (Redocly / Backstage / ReadMe v5.7), Visibility (Moesif)
+                with ui.expansion("Developer Portal, API Visibility (Moesif), Response Caching & Logging", icon="tune").classes(
+                    "w-full nd-subcard px-2"
+                ):
+                    with ui.column().classes("w-full p-2 gap-3"):
+                        # Cache rules
+                        if cache_names:
+                            with ui.row().classes("w-full items-center justify-between"):
+                                ui.label("Per-URI Response Caching").classes("text-xs font-semibold")
+                                ui.button(
+                                    "Add Cache Rule",
+                                    icon="add",
+                                    on_click=lambda: (
+                                        state["cache_rules"].append(
+                                            {"profile": cache_names[0], "key": "$scheme$proxy_host$request_uri", "enforce_on_paths": True, "paths": []}
+                                        ),
+                                        _rebuild_form(),
+                                        _refresh_preview(),
+                                    ),
+                                ).props("outline dense no-caps size=xs")
+                            for idx, cr in enumerate(state["cache_rules"]):
+                                with ui.row().classes("w-full items-center gap-2"):
+                                    ui.select(
+                                        options=cache_names,
+                                        label="Cache Profile",
+                                        value=cr["profile"],
+                                        on_change=lambda e, r=cr: (r.update({"profile": e.value}), _refresh_preview()),
+                                    ).props("outlined dense").classes("w-48")
+                                    ui.select(
+                                        options=discovered_paths,
+                                        label="Cached Paths",
+                                        multiple=True,
+                                        new_value_mode="add-unique",
+                                        value=cr["paths"],
+                                        on_change=lambda e, r=cr: (r.update({"paths": list(e.value or [])}), _refresh_preview()),
+                                    ).props("outlined dense use-chips").classes("flex-1")
+                                    ui.button(
+                                        icon="delete_outline",
+                                        on_click=lambda _, i=idx: (state["cache_rules"].pop(i), _rebuild_form(), _refresh_preview()),
+                                    ).props("flat dense round color=negative")
+
+                        # Developer Portal
+                        dp = state["developer_portal"]
+                        with ui.row().classes("w-full items-center gap-3"):
+                            ui.switch(
+                                "Publish Developer Portal",
+                                value=dp["enabled"],
+                                on_change=lambda e: (
+                                    dp.update({"enabled": bool(e.value)}),
+                                    _rebuild_form(),
+                                    _refresh_preview(),
+                                ),
+                            )
+                            if dp["enabled"]:
+                                ui.select(
+                                    options={
+                                        "redocly": "Redocly (Hosted by NGINX)",
+                                        "backstage": "Backstage.io Manifest",
+                                        "readme": "ReadMe.com (v5.7)",
+                                    },
+                                    label="Portal Type",
+                                    value=dp["type"],
+                                    on_change=lambda e: (
+                                        dp.update({"type": e.value}),
+                                        _rebuild_form(),
+                                        _refresh_preview(),
+                                    ),
+                                ).props("outlined dense").classes("w-64")
+                        if dp["enabled"]:
+                            if dp["type"] == "redocly":
+                                ui.input(
+                                    "Redocly Portal URI",
+                                    value=dp["redocly_uri"],
+                                    on_change=lambda e: (dp.update({"redocly_uri": e.value}), _refresh_preview()),
+                                ).props("outlined dense").classes("w-full")
+                            elif dp["type"] == "backstage":
+                                with ui.row().classes("w-full gap-2"):
+                                    ui.input(
+                                        "Component Name *",
+                                        value=dp["backstage_name"],
+                                        on_change=lambda e: (dp.update({"backstage_name": e.value}), _refresh_preview()),
+                                    ).props("outlined dense").classes("flex-1")
+                                    ui.input(
+                                        "Owner *",
+                                        value=dp["backstage_owner"],
+                                        on_change=lambda e: (dp.update({"backstage_owner": e.value}), _refresh_preview()),
+                                    ).props("outlined dense").classes("flex-1")
+                                    ui.select(
+                                        options=["production", "experimental", "deprecated"],
+                                        label="Lifecycle",
+                                        value=dp["backstage_lifecycle"],
+                                        on_change=lambda e: (dp.update({"backstage_lifecycle": e.value}), _refresh_preview()),
+                                    ).props("outlined dense").classes("w-40")
+                            elif dp["type"] == "readme":
+                                with ui.row().classes("w-full gap-2"):
+                                    ui.input(
+                                        "ReadMe API Key *",
+                                        password=True,
+                                        value=dp["readme_api_key"],
+                                        on_change=lambda e: (dp.update({"readme_api_key": e.value}), _refresh_preview()),
+                                    ).props("outlined dense").classes("flex-1")
+                                    ui.input(
+                                        "Unique Spec ID *",
+                                        value=dp["readme_unique_id"],
+                                        on_change=lambda e: (dp.update({"readme_unique_id": e.value}), _refresh_preview()),
+                                    ).props("outlined dense").classes("flex-1")
+                                    ui.input(
+                                        "Version Branch",
+                                        value=dp["readme_branch"],
+                                        on_change=lambda e: (dp.update({"readme_branch": e.value}), _refresh_preview()),
+                                    ).props("outlined dense").classes("w-36")
+
+                        # Visibility (Moesif)
+                        vis = state["visibility"]
+                        with ui.row().classes("w-full items-center gap-3"):
+                            ui.switch(
+                                "Enable Moesif API Telemetry",
+                                value=vis["enabled"],
+                                on_change=lambda e: (
+                                    vis.update({"enabled": bool(e.value)}),
+                                    _rebuild_form(),
+                                    _refresh_preview(),
+                                ),
+                            )
+                            if vis["enabled"]:
+                                ui.input(
+                                    "Moesif Collector Application ID *",
+                                    value=vis["moesif_application_id"],
+                                    on_change=lambda e: (vis.update({"moesif_application_id": e.value}), _refresh_preview()),
+                                ).props("outlined dense").classes("flex-1")
+
+    _rebuild_form()
+    _refresh_preview()
+
+
+def _enforcement_tile(title: str, desc: str, value: bool, on_toggle: Callable[[bool], None]) -> None:
+    with ui.row().classes("nd-subcard p-3 items-start justify-between gap-2 no-wrap"):
+        with ui.column().classes("gap-0.5"):
+            ui.label(title).classes("text-xs font-semibold")
+            ui.label(desc).classes("text-[11px] nd-muted leading-snug")
+        ui.switch(value=value, on_change=lambda e: on_toggle(bool(e.value))).props("dense color=primary")

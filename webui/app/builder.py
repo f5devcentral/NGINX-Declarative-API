@@ -1,0 +1,970 @@
+"""v5.7 Declaration compiler for Output Profiles, Reusable Profiles, API Gateway, and Reverse Proxy/LB."""
+
+from __future__ import annotations
+
+from typing import Any
+from urllib.parse import urlparse
+
+from app.openapi_validator import validate_openapi_source
+from app.schemas_v57 import (
+    Authentication_Client,
+    Authentication_Server,
+    Authorization,
+    CacheProfile,
+    ConfigDeclaration,
+    Declaration,
+    LogProfile,
+    NGINXPolicy,
+    Output,
+    RateLimitItem,
+    Resolver,
+    TLSCertificate,
+    encode_b64,
+    is_base64,
+    validate_declaration_semantics,
+)
+from app.store import RedisStore
+
+
+def _clean_empty(obj: Any) -> Any:
+    """Remove None fields while preserving valid booleans, zeros, and required keys."""
+    if isinstance(obj, dict):
+        cleaned = {}
+        for k, v in obj.items():
+            if v is None:
+                continue
+            cv = _clean_empty(v)
+            cleaned[k] = cv
+        return cleaned
+    if isinstance(obj, list):
+        return [_clean_empty(i) for i in obj if i is not None]
+    return obj
+
+
+def _to_sot_object(raw_content: str, server_auth_profile: str = "") -> dict[str, Any]:
+    """Build a valid ``ObjectFromSourceOfTruth`` from raw text, Base64, or HTTP(S) URL."""
+    val = (raw_content or "").strip()
+    if not val:
+        return {"content": ""}
+    if val.lower().startswith(("http://", "https://")) or is_base64(val):
+        encoded = val
+    else:
+        encoded = encode_b64(val)
+    out: dict[str, Any] = {"content": encoded}
+    if server_auth_profile.strip():
+        out["authentication"] = [{"profile": server_auth_profile.strip()}]
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 1. Output Profile Builder (.output)
+# ---------------------------------------------------------------------------
+
+
+def build_and_validate_output(payload: dict[str, Any]) -> dict[str, Any]:
+    """Normalize and validate an ``.output`` object for v5.7 (NMS or NGINX One Console)."""
+    out_type = str(payload.get("type") or "").strip().lower()
+    result: dict[str, Any] = {
+        "type": out_type,
+        "synchronous": bool(payload.get("synchronous", True)),
+    }
+
+    if out_type == "nms":
+        nms_in = payload.get("nms") or {}
+        modules = [str(m).strip() for m in (nms_in.get("modules") or []) if str(m).strip()]
+        nms_obj: dict[str, Any] = {
+            "url": str(nms_in.get("url") or "").strip(),
+            "username": str(nms_in.get("username") or "").strip(),
+            "password": str(nms_in.get("password") or ""),
+            "instancegroup": str(nms_in.get("instancegroup") or "").strip(),
+            "synctime": int(nms_in.get("synctime") or 0),
+        }
+        if modules:
+            nms_obj["modules"] = modules
+        result["nms"] = nms_obj
+    elif out_type == "nginxone":
+        n1_in = payload.get("nginxone") or {}
+        modules = [str(m).strip() for m in (n1_in.get("modules") or []) if str(m).strip()]
+        n1_obj: dict[str, Any] = {
+            "url": str(n1_in.get("url") or "").strip(),
+            "namespace": str(n1_in.get("namespace") or "").strip(),
+            "token": str(n1_in.get("token") or ""),
+            "configsyncgroup": str(n1_in.get("configsyncgroup") or "").strip(),
+            "synctime": int(n1_in.get("synctime") or 0),
+        }
+        if modules:
+            n1_obj["modules"] = modules
+        result["nginxone"] = n1_obj
+
+    lic_in = payload.get("license")
+    if isinstance(lic_in, dict) and (lic_in.get("_enabled", True) and any(
+        lic_in.get(k) for k in ("token", "proxy", "proxy_username", "grace_period")
+    ) or (isinstance(lic_in, dict) and "endpoint" in lic_in and lic_in.get("_enabled") is not False)):
+        lic_clean = {k: v for k, v in lic_in.items() if not k.startswith("_")}
+        if lic_clean:
+            result["license"] = {
+                "endpoint": str(lic_clean.get("endpoint") or "product.connect.nginx.com").strip(),
+                "token": str(lic_clean.get("token") or "").strip(),
+                "ssl_verify": bool(lic_clean.get("ssl_verify", True)),
+                "grace_period": bool(lic_clean.get("grace_period", False)),
+                "proxy": str(lic_clean.get("proxy") or "").strip(),
+                "proxy_username": str(lic_clean.get("proxy_username") or "").strip(),
+                "proxy_password": str(lic_clean.get("proxy_password") or ""),
+            }
+
+    validated = Output.model_validate(result)
+    return _clean_empty(validated.model_dump(exclude_none=True))
+
+
+# ---------------------------------------------------------------------------
+# 2. Reusable Profile Validators
+# ---------------------------------------------------------------------------
+
+
+def validate_reusable_profile(category: str, subtype: str, data: dict[str, Any]) -> tuple[str, str, dict[str, Any]]:
+    """Validate a reusable profile for *category* and return ``(profile_name, resolved_subtype, clean_dict)``."""
+    cleaned_in = {k: v for k, v in data.items() if v is not None and not str(k).startswith("_")}
+
+    if category == "authentication":
+        st = (subtype or ("server" if cleaned_in.get("type") == "token" else "client")).strip().lower()
+        if st == "server":
+            model = Authentication_Server.model_validate(cleaned_in)
+            return model.name, "server", _clean_empty(model.model_dump(exclude_none=True))
+        model_c = Authentication_Client.model_validate(cleaned_in)
+        return model_c.name, "client", _clean_empty(model_c.model_dump(exclude_none=True))
+
+    if category == "authorization":
+        model_az = Authorization.model_validate(cleaned_in)
+        return model_az.name, "jwt", _clean_empty(model_az.model_dump(exclude_none=True))
+
+    if category == "rate_limit":
+        model_rl = RateLimitItem.model_validate(cleaned_in)
+        return model_rl.name, "http_rate_limit", _clean_empty(model_rl.model_dump(exclude_none=True))
+
+    if category == "resolvers":
+        model_res = Resolver.model_validate(cleaned_in)
+        return model_res.name, "dns_resolver", _clean_empty(model_res.model_dump(exclude_none=True))
+
+    if category == "waf":
+        st = (subtype or ("log_profile" if "app_protect" in cleaned_in else "policy")).strip().lower()
+        if st == "log_profile":
+            model_lp = LogProfile.model_validate(cleaned_in)
+            lp_name = model_lp.app_protect.name if model_lp.app_protect else "waf_log"
+            return lp_name, "log_profile", _clean_empty(model_lp.model_dump(exclude_none=True))
+
+        # Normalize WAF policy version contents (allow raw JSON or URL -> ObjectFromSourceOfTruth)
+        versions_in = cleaned_in.get("versions") or []
+        norm_versions = []
+        for ver in versions_in:
+            vcopy = dict(ver)
+            raw_contents = vcopy.get("contents")
+            if isinstance(raw_contents, str):
+                vcopy["contents"] = _to_sot_object(raw_contents)
+            elif isinstance(raw_contents, dict) and "content" in raw_contents:
+                vcopy["contents"] = _to_sot_object(
+                    str(raw_contents.get("content") or ""),
+                    server_auth_profile=(
+                        raw_contents["authentication"][0].get("profile", "")
+                        if raw_contents.get("authentication")
+                        else ""
+                    ),
+                )
+            norm_versions.append(vcopy)
+        cleaned_in["type"] = cleaned_in.get("type") or "app_protect"
+        cleaned_in["versions"] = norm_versions
+        model_pol = NGINXPolicy.model_validate(cleaned_in)
+        vtags = {v.tag for v in (model_pol.versions or []) if v.tag}
+        if model_pol.active_tag and model_pol.active_tag not in vtags:
+            raise ValueError(
+                f"WAF policy active_tag '{model_pol.active_tag}' must match one of the defined version tags {sorted(vtags)}"
+            )
+        return model_pol.name, "policy", _clean_empty(model_pol.model_dump(exclude_none=True))
+
+    if category == "certificates":
+        ccopy = dict(cleaned_in)
+        if isinstance(ccopy.get("contents"), str):
+            ccopy["contents"] = _to_sot_object(ccopy["contents"])
+        elif isinstance(ccopy.get("contents"), dict) and "content" in ccopy["contents"]:
+            sauth = (
+                ccopy["contents"]["authentication"][0].get("profile", "")
+                if ccopy["contents"].get("authentication")
+                else ""
+            )
+            ccopy["contents"] = _to_sot_object(str(ccopy["contents"].get("content") or ""), sauth)
+        model_cert = TLSCertificate.model_validate(ccopy)
+        return model_cert.name, model_cert.type, _clean_empty(model_cert.model_dump(exclude_none=True))
+
+    if category == "cache":
+        model_ca = CacheProfile.model_validate(cleaned_in)
+        return model_ca.name, "http_cache", _clean_empty(model_ca.model_dump(exclude_none=True))
+
+    raise ValueError(f"Unknown profile category '{category}'.")
+
+
+# ---------------------------------------------------------------------------
+# 3. Profile Bundler Helper (resolves referenced profiles from Redis Store)
+# ---------------------------------------------------------------------------
+
+
+class _ProfileAccumulator:
+    """Collects referenced reusable profiles from Redis and injects them into ``.declaration``."""
+
+    def __init__(self, store: RedisStore) -> None:
+        self.store = store
+        self.resolvers: dict[str, dict[str, Any]] = {}
+        self.auth_client: dict[str, dict[str, Any]] = {}
+        self.auth_server: dict[str, dict[str, Any]] = {}
+        self.authorization: dict[str, dict[str, Any]] = {}
+        self.rate_limits: dict[str, dict[str, Any]] = {}
+        self.waf_policies: dict[str, dict[str, Any]] = {}
+        self.waf_log_profiles: dict[str, dict[str, Any]] = {}
+        self.certificates: dict[str, dict[str, Any]] = {}
+        self.caches: dict[str, dict[str, Any]] = {}
+
+    def include_resolver(self, name: str) -> None:
+        if not name or name in self.resolvers:
+            return
+        rec = self.store.find_profile_by_name("resolvers", name)
+        if not rec:
+            raise ValueError(f"DNS Resolver profile '{name}' was not found in Redis.")
+        self.resolvers[name] = rec["data"]
+
+    def include_client_auth(self, name: str) -> None:
+        if not name or name in self.auth_client:
+            return
+        rec = self.store.find_profile_by_name("authentication", name, subtype="client")
+        if not rec:
+            raise ValueError(f"Client Authentication profile '{name}' was not found in Redis.")
+        self.auth_client[name] = rec["data"]
+
+    def include_server_auth(self, name: str) -> None:
+        if not name or name in self.auth_server:
+            return
+        rec = self.store.find_profile_by_name("authentication", name, subtype="server")
+        if not rec:
+            raise ValueError(f"Server Authentication profile '{name}' was not found in Redis.")
+        self.auth_server[name] = rec["data"]
+
+    def include_authorization(self, name: str) -> None:
+        if not name or name in self.authorization:
+            return
+        rec = self.store.find_profile_by_name("authorization", name)
+        if not rec:
+            raise ValueError(f"Authorization profile '{name}' was not found in Redis.")
+        self.authorization[name] = rec["data"]
+
+    def include_rate_limit(self, name: str) -> None:
+        if not name or name in self.rate_limits:
+            return
+        rec = self.store.find_profile_by_name("rate_limit", name)
+        if not rec:
+            raise ValueError(f"Rate Limiting profile '{name}' was not found in Redis.")
+        self.rate_limits[name] = rec["data"]
+
+    def include_waf_policy(self, name: str) -> None:
+        if not name or name in self.waf_policies:
+            return
+        rec = self.store.find_profile_by_name("waf", name, subtype="policy")
+        if not rec:
+            raise ValueError(f"WAF Policy profile '{name}' was not found in Redis.")
+        pol = rec["data"]
+        self.waf_policies[name] = pol
+        # Also pull in any server auth referenced by WAF policy versions
+        for ver in pol.get("versions") or []:
+            contents = ver.get("contents") or {}
+            for auth_ref in contents.get("authentication") or []:
+                if auth_ref.get("profile"):
+                    self.include_server_auth(auth_ref["profile"])
+
+    def include_waf_log_profile(self, name: str) -> None:
+        if not name or name in self.waf_log_profiles:
+            return
+        rec = self.store.find_profile_by_name("waf", name, subtype="log_profile")
+        if not rec:
+            raise ValueError(f"WAF Log Profile '{name}' was not found in Redis.")
+        self.waf_log_profiles[name] = rec["data"]
+
+    def include_certificate(self, name: str) -> None:
+        if not name or name in self.certificates:
+            return
+        rec = self.store.find_profile_by_name("certificates", name)
+        if rec:
+            cert = rec["data"]
+            self.certificates[f"{cert.get('type', 'cert')}:{name}"] = cert
+            contents = cert.get("contents") or {}
+            for auth_ref in contents.get("authentication") or []:
+                if auth_ref.get("profile"):
+                    self.include_server_auth(auth_ref["profile"])
+
+    def include_cache(self, name: str) -> None:
+        if not name or name in self.caches:
+            return
+        rec = self.store.find_profile_by_name("cache", name)
+        if not rec:
+            raise ValueError(f"Cache profile '{name}' was not found in Redis.")
+        self.caches[name] = rec["data"]
+
+    def apply_to_declaration(self, decl: dict[str, Any]) -> dict[str, Any]:
+        if self.resolvers:
+            decl["resolvers"] = list(self.resolvers.values())
+        if self.auth_client or self.auth_server:
+            auth_block: dict[str, Any] = {}
+            if self.auth_client:
+                auth_block["client"] = list(self.auth_client.values())
+            if self.auth_server:
+                auth_block["server"] = list(self.auth_server.values())
+            decl["authentication"] = auth_block
+        if self.authorization:
+            decl["authorization"] = list(self.authorization.values())
+        if self.certificates:
+            decl["certificates"] = list(self.certificates.values())
+
+        if "http" in decl and isinstance(decl["http"], dict):
+            if self.rate_limits:
+                decl["http"]["rate_limit"] = list(self.rate_limits.values())
+            if self.waf_policies:
+                decl["http"]["policies"] = list(self.waf_policies.values())
+            if self.waf_log_profiles:
+                decl["http"]["log_profiles"] = list(self.waf_log_profiles.values())
+            if self.caches:
+                decl["http"]["cache"] = list(self.caches.values())
+        return decl
+
+
+def _build_listen_block(listen_cfg: dict[str, Any] | None, acc: _ProfileAccumulator) -> dict[str, Any] | None:
+    if not listen_cfg:
+        return None
+    address = str(listen_cfg.get("address") or "").strip()
+    http2 = bool(listen_cfg.get("http2", False))
+    tls_enabled = bool(listen_cfg.get("tls_enabled", False))
+
+    listen_obj: dict[str, Any] = {"address": address, "http2": http2}
+    if tls_enabled:
+        acme_issuer = str(listen_cfg.get("acme_issuer") or "").strip()
+        cert = str(listen_cfg.get("certificate") or "").strip()
+        key = str(listen_cfg.get("key") or "").strip()
+        tls_obj: dict[str, Any] = {}
+        if acme_issuer:
+            tls_obj["acme_issuer"] = acme_issuer
+        else:
+            tls_obj["certificate"] = cert
+            tls_obj["key"] = key
+            acc.include_certificate(cert)
+            acc.include_certificate(key)
+        ciphers = str(listen_cfg.get("ciphers") or "").strip()
+        if ciphers:
+            tls_obj["ciphers"] = ciphers
+        protocols = [str(p).strip() for p in (listen_cfg.get("protocols") or []) if str(p).strip()]
+        if protocols:
+            tls_obj["protocols"] = protocols
+        mtls_profile = str(listen_cfg.get("mtls_profile") or "").strip()
+        if mtls_profile:
+            acc.include_client_auth(mtls_profile)
+            tls_obj["authentication"] = {"client": [{"profile": mtls_profile}]}
+        listen_obj["tls"] = tls_obj
+    elif not address and not http2:
+        return None
+    return listen_obj
+
+
+def _build_log_block(log_cfg: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not log_cfg:
+        return None
+    out: dict[str, Any] = {}
+    acc_dest = str(log_cfg.get("access_destination") or "").strip()
+    if acc_dest:
+        acc_obj: dict[str, Any] = {
+            "destination": acc_dest,
+            "format": str(log_cfg.get("access_format") or "combined").strip() or "combined",
+        }
+        cond = str(log_cfg.get("access_condition") or "").strip()
+        if cond:
+            acc_obj["condition"] = cond
+        out["access"] = acc_obj
+    err_dest = str(log_cfg.get("error_destination") or "").strip()
+    if err_dest:
+        out["error"] = {
+            "destination": err_dest,
+            "level": str(log_cfg.get("error_level") or "info").strip() or "info",
+        }
+    return out or None
+
+
+def _build_waf_block(waf_cfg: dict[str, Any] | None, acc: _ProfileAccumulator) -> dict[str, Any] | None:
+    if not waf_cfg or not waf_cfg.get("enabled"):
+        return None
+    policy = str(waf_cfg.get("policy") or "").strip()
+    if not policy:
+        return None
+    acc.include_waf_policy(policy)
+    ap: dict[str, Any] = {"enabled": True, "policy": policy}
+    if waf_cfg.get("log_enabled"):
+        lp_name = str(waf_cfg.get("log_profile_name") or "").strip()
+        if lp_name:
+            acc.include_waf_log_profile(lp_name)
+        ap["log"] = {
+            "enabled": True,
+            "profile_name": lp_name,
+            "destination": str(waf_cfg.get("log_destination") or "syslog:server=127.0.0.1:514").strip(),
+        }
+    return ap
+
+
+# ---------------------------------------------------------------------------
+# 4. API Gateway Use Case -> v5.7 .declaration
+# ---------------------------------------------------------------------------
+
+
+def build_api_gateway_declaration(ui_state: dict[str, Any], store: RedisStore) -> dict[str, Any]:
+    """Compile an API Gateway deployment state + Redis profiles into a validated v5.7 ``.declaration``."""
+    acc = _ProfileAccumulator(store)
+
+    server_name = str(ui_state.get("server_name") or "api_gateway_srv").strip()
+    raw_names = ui_state.get("server_names") or []
+    if isinstance(raw_names, str):
+        server_names = [s.strip() for s in raw_names.split(",") if s.strip()]
+    else:
+        server_names = [str(s).strip() for s in raw_names if str(s).strip()]
+
+    resolver_name = str(ui_state.get("resolver_profile") or "").strip()
+    if resolver_name:
+        acc.include_resolver(resolver_name)
+
+    # OpenAPI schema validation & encoding
+    source_type = str(ui_state.get("openapi_source_type") or "inline").strip().lower()
+    raw_openapi = str(ui_state.get("openapi_content") or "").strip()
+    fetch_remote = bool(ui_state.get("fetch_remote", False))
+    spec_check = validate_openapi_source(
+        source_type=source_type,
+        content=raw_openapi,
+        fetch_remote=fetch_remote,
+    )
+    if not spec_check.get("valid"):
+        errs = "; ".join(spec_check.get("errors") or ["Invalid OpenAPI schema."])
+        raise ValueError(f"OpenAPI validation failed: {errs}")
+
+    schema_sot: dict[str, Any] = {"content": spec_check["declaration_content"]}
+    schema_auth = str(ui_state.get("openapi_server_auth_profile") or "").strip()
+    if schema_auth:
+        acc.include_server_auth(schema_auth)
+        schema_sot["authentication"] = [{"profile": schema_auth}]
+
+    enforcement = ui_state.get("enforcement") or {}
+    agw_settings: dict[str, Any] = {
+        "enabled": bool(enforcement.get("enabled", True)),
+        "strip_uri": bool(enforcement.get("strip_uri", False)),
+        "enforce_methods": bool(enforcement.get("enforce_methods", True)),
+        "enforce_bodies": bool(enforcement.get("enforce_bodies", True)),
+        "enforce_parameters": bool(enforcement.get("enforce_parameters", True)),
+        "enforce_response_codes": bool(enforcement.get("enforce_response_codes", True)),
+    }
+    server_url = str(ui_state.get("server_url") or "").strip()
+    if server_url:
+        agw_settings["server_url"] = server_url
+
+    apigw_obj: dict[str, Any] = {
+        "openapi_schema": schema_sot,
+        "api_gateway": agw_settings,
+    }
+
+    # Client authentication attachment (path-scoped)
+    auth_cfg = ui_state.get("authentication") or {}
+    client_profiles = [str(p).strip() for p in (auth_cfg.get("client_profiles") or []) if str(p).strip()]
+    if client_profiles:
+        for cp in client_profiles:
+            acc.include_client_auth(cp)
+        apigw_obj["authentication"] = {
+            "client": [{"profile": cp} for cp in client_profiles],
+            "enforceOnPaths": bool(auth_cfg.get("enforce_on_paths", False)),
+            "paths": [str(p).strip() for p in (auth_cfg.get("paths") or []) if str(p).strip()],
+        }
+
+    # Authorization rules attachment (path-scoped list)
+    authz_rules_in = ui_state.get("authorization_rules") or []
+    authz_out = []
+    for rule in authz_rules_in:
+        prof = str(rule.get("profile") or "").strip()
+        if not prof:
+            continue
+        acc.include_authorization(prof)
+        authz_out.append(
+            {
+                "profile": prof,
+                "enforceOnPaths": bool(rule.get("enforce_on_paths", False)),
+                "paths": [str(p).strip() for p in (rule.get("paths") or []) if str(p).strip()],
+            }
+        )
+    if authz_out:
+        apigw_obj["authorization"] = authz_out
+
+    # Rate limit rules attachment (path-scoped list)
+    rl_rules_in = ui_state.get("rate_limit_rules") or []
+    rl_out = []
+    for rule in rl_rules_in:
+        prof = str(rule.get("profile") or "").strip()
+        if not prof:
+            continue
+        acc.include_rate_limit(prof)
+        rl_out.append(
+            {
+                "profile": prof,
+                "httpcode": int(rule.get("httpcode") or 429),
+                "burst": int(rule.get("burst") or 0),
+                "delay": int(rule.get("delay") or 0),
+                "enforceOnPaths": bool(rule.get("enforce_on_paths", False)),
+                "paths": [str(p).strip() for p in (rule.get("paths") or []) if str(p).strip()],
+            }
+        )
+    if rl_out:
+        apigw_obj["rate_limit"] = rl_out
+
+    # Cache rules attachment (optional path-scoped list)
+    cache_rules_in = ui_state.get("cache_rules") or []
+    cache_out = []
+    for rule in cache_rules_in:
+        prof = str(rule.get("profile") or "").strip()
+        if not prof:
+            continue
+        acc.include_cache(prof)
+        cache_out.append(
+            {
+                "profile": prof,
+                "key": str(rule.get("key") or "$scheme$proxy_host$request_uri").strip(),
+                "enforceOnPaths": bool(rule.get("enforce_on_paths", True)),
+                "paths": [str(p).strip() for p in (rule.get("paths") or []) if str(p).strip()],
+            }
+        )
+    if cache_out:
+        apigw_obj["cache"] = cache_out
+
+    # Developer portal (Redocly, Backstage, ReadMe)
+    devportal_cfg = ui_state.get("developer_portal") or {}
+    if devportal_cfg.get("enabled"):
+        dp_type = str(devportal_cfg.get("type") or "redocly").strip().lower()
+        dp_obj: dict[str, Any] = {"enabled": True, "type": dp_type}
+        if dp_type == "redocly":
+            dp_obj["redocly"] = {"uri": str(devportal_cfg.get("redocly_uri") or "/devportal.html").strip()}
+        elif dp_type == "backstage":
+            dp_obj["backstage"] = {
+                "name": str(devportal_cfg.get("backstage_name") or server_name).strip(),
+                "lifecycle": str(devportal_cfg.get("backstage_lifecycle") or "production").strip(),
+                "owner": str(devportal_cfg.get("backstage_owner") or "platform-team").strip(),
+                "system": str(devportal_cfg.get("backstage_system") or "").strip(),
+            }
+        elif dp_type == "readme":
+            dp_obj["readme"] = {
+                "api_key": str(devportal_cfg.get("readme_api_key") or "").strip(),
+                "branch": str(devportal_cfg.get("readme_branch") or "").strip(),
+                "unique_id": str(devportal_cfg.get("readme_unique_id") or "").strip(),
+            }
+        apigw_obj["developer_portal"] = dp_obj
+
+    # Visibility (Moesif)
+    vis_cfg = ui_state.get("visibility") or {}
+    if vis_cfg.get("enabled"):
+        apigw_obj["visibility"] = [
+            {
+                "enabled": True,
+                "type": "moesif",
+                "moesif": {
+                    "application_id": str(vis_cfg.get("moesif_application_id") or "").strip(),
+                    "plugin_path": str(
+                        vis_cfg.get("moesif_plugin_path") or "/usr/local/share/lua/5.1/resty/moesif"
+                    ).strip(),
+                },
+            }
+        ]
+
+    agw_log = _build_log_block(ui_state.get("apigw_log"))
+    if agw_log:
+        apigw_obj["log"] = agw_log
+
+    base_uri = str(ui_state.get("base_uri") or "/").strip() or "/"
+    if not base_uri.startswith("/"):
+        base_uri = f"/{base_uri}"
+
+    loc_obj: dict[str, Any] = {
+        "uri": base_uri,
+        "urimatch": str(ui_state.get("urimatch") or "prefix").strip() or "prefix",
+        "apigateway": apigw_obj,
+    }
+    loc_waf = _build_waf_block(ui_state.get("location_waf"), acc)
+    if loc_waf:
+        loc_obj["app_protect"] = loc_waf
+
+    srv_obj: dict[str, Any] = {
+        "name": server_name,
+        "names": server_names,
+        "locations": [loc_obj],
+    }
+    if resolver_name:
+        srv_obj["resolver"] = resolver_name
+
+    listen_obj = _build_listen_block(ui_state.get("listen"), acc)
+    if listen_obj:
+        srv_obj["listen"] = listen_obj
+
+    srv_log = _build_log_block(ui_state.get("server_log"))
+    if srv_log:
+        srv_obj["log"] = srv_log
+
+    srv_waf = _build_waf_block(ui_state.get("server_waf"), acc)
+    if srv_waf:
+        srv_obj["app_protect"] = srv_waf
+
+    http_block: dict[str, Any] = {"servers": [srv_obj]}
+    if resolver_name and ui_state.get("set_http_resolver", True):
+        http_block["resolver"] = resolver_name
+
+    decl: dict[str, Any] = {"http": http_block}
+    decl = acc.apply_to_declaration(decl)
+
+    sem_errors = validate_declaration_semantics(decl)
+    if sem_errors:
+        raise ValueError("Declaration validation errors: " + "; ".join(sem_errors))
+
+    validated = Declaration.model_validate(decl)
+    return _clean_empty(validated.model_dump(exclude_none=True))
+
+
+# ---------------------------------------------------------------------------
+# 5. Reverse Proxy / Load Balancer Use Case -> v5.7 .declaration
+# ---------------------------------------------------------------------------
+
+
+def _normalize_upstream_ref(upstream_val: str) -> str:
+    raw = (upstream_val or "").strip()
+    if not raw:
+        return ""
+    if raw.lower().startswith(("http://", "https://")):
+        return raw
+    return f"http://{raw}"
+
+
+def build_reverse_proxy_declaration(ui_state: dict[str, Any], store: RedisStore) -> dict[str, Any]:
+    """Compile a Reverse Proxy / Load Balancer deployment (L7 HTTP & L4 Stream) into v5.7 ``.declaration``."""
+    acc = _ProfileAccumulator(store)
+    decl: dict[str, Any] = {}
+
+    # ---------------- L7 HTTP Upstreams & Servers ----------------
+    http_upstreams_in = ui_state.get("http_upstreams") or []
+    http_servers_in = ui_state.get("http_servers") or []
+
+    if http_upstreams_in or http_servers_in:
+        upstreams_out: list[dict[str, Any]] = []
+        for u in http_upstreams_in:
+            u_name = str(u.get("name") or "").strip()
+            if not u_name:
+                continue
+            u_res = str(u.get("resolver") or "").strip()
+            if u_res:
+                acc.include_resolver(u_res)
+            origins_out = []
+            for orig in u.get("origins") or []:
+                srv_addr = str(orig.get("server") or "").strip()
+                if not srv_addr:
+                    continue
+                origins_out.append(
+                    {
+                        "server": srv_addr,
+                        "weight": int(orig.get("weight") or 1),
+                        "max_fails": int(orig.get("max_fails") if orig.get("max_fails") is not None else 1),
+                        "fail_timeout": str(orig.get("fail_timeout") or "10s").strip(),
+                        "max_conns": int(orig.get("max_conns") or 0),
+                        "slow_start": str(orig.get("slow_start") or "0").strip(),
+                        "backup": bool(orig.get("backup", False)),
+                    }
+                )
+            u_obj: dict[str, Any] = {"name": u_name, "origin": origins_out}
+            if u_res:
+                u_obj["resolver"] = u_res
+            sticky_cookie = str((u.get("sticky") or {}).get("cookie") or u.get("sticky_cookie") or "").strip()
+            if sticky_cookie:
+                sticky_in = u.get("sticky") or {}
+                u_obj["sticky"] = {
+                    "cookie": sticky_cookie,
+                    "expires": str(sticky_in.get("expires") or u.get("sticky_expires") or "").strip(),
+                    "domain": str(sticky_in.get("domain") or u.get("sticky_domain") or "").strip(),
+                    "path": str(sticky_in.get("path") or u.get("sticky_path") or "").strip(),
+                }
+            snippet_raw = str(u.get("snippet") or "").strip()
+            if snippet_raw:
+                u_obj["snippet"] = _to_sot_object(snippet_raw)
+            upstreams_out.append(u_obj)
+
+        servers_out: list[dict[str, Any]] = []
+        for s in http_servers_in:
+            s_name = str(s.get("name") or "").strip()
+            if not s_name:
+                continue
+            raw_names = s.get("names") or []
+            s_names = (
+                [n.strip() for n in raw_names.split(",") if n.strip()]
+                if isinstance(raw_names, str)
+                else [str(n).strip() for n in raw_names if str(n).strip()]
+            )
+            s_res = str(s.get("resolver") or "").strip()
+            if s_res:
+                acc.include_resolver(s_res)
+
+            locs_out: list[dict[str, Any]] = []
+            for loc in s.get("locations") or []:
+                uri = str(loc.get("uri") or "/").strip() or "/"
+                loc_obj: dict[str, Any] = {
+                    "uri": uri,
+                    "urimatch": str(loc.get("urimatch") or "prefix").strip() or "prefix",
+                }
+                up_ref = _normalize_upstream_ref(str(loc.get("upstream") or ""))
+                if up_ref:
+                    loc_obj["upstream"] = up_ref
+
+                # Health check
+                hc_in = loc.get("health_check") or {}
+                if hc_in.get("enabled"):
+                    loc_obj["health_check"] = {
+                        "enabled": True,
+                        "uri": str(hc_in.get("uri") or "/").strip() or "/",
+                        "interval": int(hc_in.get("interval") or 5),
+                        "fails": int(hc_in.get("fails") or 1),
+                        "passes": int(hc_in.get("passes") or 1),
+                    }
+
+                # Rate limit
+                rl_prof = str(loc.get("rate_limit_profile") or (loc.get("rate_limit") or {}).get("profile") or "").strip()
+                if rl_prof:
+                    acc.include_rate_limit(rl_prof)
+                    rl_in = loc.get("rate_limit") or {}
+                    loc_obj["rate_limit"] = {
+                        "profile": rl_prof,
+                        "httpcode": int(loc.get("rate_limit_httpcode") or rl_in.get("httpcode") or 429),
+                        "burst": int(loc.get("rate_limit_burst") or rl_in.get("burst") or 0),
+                        "delay": int(loc.get("rate_limit_delay") or rl_in.get("delay") or 0),
+                    }
+
+                # Client & Server Authentication
+                c_auths = [str(p).strip() for p in (loc.get("client_auth_profiles") or []) if str(p).strip()]
+                s_auth = str(loc.get("server_auth_profile") or "").strip()
+                if c_auths or s_auth:
+                    loc_auth: dict[str, Any] = {}
+                    if c_auths:
+                        for cp in c_auths:
+                            acc.include_client_auth(cp)
+                        loc_auth["client"] = [{"profile": cp} for cp in c_auths]
+                    if s_auth:
+                        acc.include_server_auth(s_auth)
+                        loc_auth["server"] = [{"profile": s_auth}]
+                    loc_obj["authentication"] = loc_auth
+
+                # Authorization
+                az_prof = str(loc.get("authorization_profile") or "").strip()
+                if az_prof:
+                    acc.include_authorization(az_prof)
+                    loc_obj["authorization"] = {"profile": az_prof}
+
+                # Cache
+                ca_prof = str(loc.get("cache_profile") or "").strip()
+                if ca_prof:
+                    acc.include_cache(ca_prof)
+                    loc_obj["cache"] = {
+                        "profile": ca_prof,
+                        "key": str(loc.get("cache_key") or "$scheme$proxy_host$request_uri").strip(),
+                    }
+
+                # WAF
+                loc_waf = _build_waf_block(loc.get("waf"), acc)
+                if loc_waf:
+                    loc_obj["app_protect"] = loc_waf
+
+                # Headers manipulation
+                hdr_in = loc.get("headers") or {}
+                to_srv_set = [
+                    {"name": str(h.get("name") or "").strip(), "value": str(h.get("value") or "")}
+                    for h in (hdr_in.get("to_server_set") or [])
+                    if str(h.get("name") or "").strip()
+                ]
+                to_srv_del = [str(h).strip() for h in (hdr_in.get("to_server_delete") or []) if str(h).strip()]
+                to_cli_add = [
+                    {"name": str(h.get("name") or "").strip(), "value": str(h.get("value") or "")}
+                    for h in (hdr_in.get("to_client_add") or [])
+                    if str(h.get("name") or "").strip()
+                ]
+                to_cli_rep = [
+                    {"name": str(h.get("name") or "").strip(), "value": str(h.get("value") or "")}
+                    for h in (hdr_in.get("to_client_replace") or [])
+                    if str(h.get("name") or "").strip()
+                ]
+                to_cli_del = [str(h).strip() for h in (hdr_in.get("to_client_delete") or []) if str(h).strip()]
+                headers_out: dict[str, Any] = {}
+                if to_srv_set or to_srv_del:
+                    headers_out["to_server"] = {"set": to_srv_set, "delete": to_srv_del}
+                if to_cli_add or to_cli_rep or to_cli_del:
+                    headers_out["to_client"] = {
+                        "add": to_cli_add,
+                        "replace": to_cli_rep,
+                        "delete": to_cli_del,
+                    }
+                if headers_out:
+                    loc_obj["headers"] = headers_out
+
+                loc_log = _build_log_block(loc.get("log"))
+                if loc_log:
+                    loc_obj["log"] = loc_log
+
+                locs_out.append(loc_obj)
+
+            srv_obj: dict[str, Any] = {
+                "name": s_name,
+                "names": s_names,
+                "locations": locs_out,
+            }
+            if s_res:
+                srv_obj["resolver"] = s_res
+
+            listen_obj = _build_listen_block(s.get("listen"), acc)
+            if listen_obj:
+                srv_obj["listen"] = listen_obj
+
+            srv_waf = _build_waf_block(s.get("waf"), acc)
+            if srv_waf:
+                srv_obj["app_protect"] = srv_waf
+
+            srv_auths = [str(p).strip() for p in (s.get("client_auth_profiles") or []) if str(p).strip()]
+            if srv_auths:
+                for cp in srv_auths:
+                    acc.include_client_auth(cp)
+                srv_obj["authentication"] = {"client": [{"profile": cp} for cp in srv_auths]}
+
+            srv_az = str(s.get("authorization_profile") or "").strip()
+            if srv_az:
+                acc.include_authorization(srv_az)
+                srv_obj["authorization"] = {"profile": srv_az}
+
+            srv_log = _build_log_block(s.get("log"))
+            if srv_log:
+                srv_obj["log"] = srv_log
+
+            servers_out.append(srv_obj)
+
+        http_block: dict[str, Any] = {}
+        if upstreams_out:
+            http_block["upstreams"] = upstreams_out
+        if servers_out:
+            http_block["servers"] = servers_out
+        if http_block:
+            decl["http"] = http_block
+
+    # ---------------- L4 TCP/UDP Stream Upstreams & Servers ----------------
+    l4_upstreams_in = ui_state.get("layer4_upstreams") or []
+    l4_servers_in = ui_state.get("layer4_servers") or []
+
+    if l4_upstreams_in or l4_servers_in:
+        l4_ups_out: list[dict[str, Any]] = []
+        for u in l4_upstreams_in:
+            u_name = str(u.get("name") or "").strip()
+            if not u_name:
+                continue
+            u_res = str(u.get("resolver") or "").strip()
+            if u_res:
+                acc.include_resolver(u_res)
+            origins_out = []
+            for orig in u.get("origins") or []:
+                srv_addr = str(orig.get("server") or "").strip()
+                if not srv_addr:
+                    continue
+                origins_out.append(
+                    {
+                        "server": srv_addr,
+                        "weight": int(orig.get("weight") or 1),
+                        "max_fails": int(orig.get("max_fails") if orig.get("max_fails") is not None else 1),
+                        "fail_timeout": str(orig.get("fail_timeout") or "10s").strip(),
+                        "max_conns": int(orig.get("max_conns") or 0),
+                        "slow_start": str(orig.get("slow_start") or "0").strip(),
+                        "backup": bool(orig.get("backup", False)),
+                    }
+                )
+            u_obj: dict[str, Any] = {"name": u_name, "origin": origins_out}
+            if u_res:
+                u_obj["resolver"] = u_res
+            l4_ups_out.append(u_obj)
+
+        l4_srvs_out: list[dict[str, Any]] = []
+        for s in l4_servers_in:
+            s_name = str(s.get("name") or "").strip()
+            if not s_name:
+                continue
+            s_res = str(s.get("resolver") or "").strip()
+            if s_res:
+                acc.include_resolver(s_res)
+            listen_in = s.get("listen") or {}
+            protocol = str(listen_in.get("protocol") or "tcp").strip().lower()
+            l4_listen: dict[str, Any] = {
+                "address": str(listen_in.get("address") or "").strip(),
+                "protocol": protocol,
+            }
+            if listen_in.get("tls_enabled") and protocol == "tcp":
+                cert = str(listen_in.get("certificate") or "").strip()
+                key = str(listen_in.get("key") or "").strip()
+                acc.include_certificate(cert)
+                acc.include_certificate(key)
+                l4_listen["tls"] = {"certificate": cert, "key": key}
+
+            s_obj: dict[str, Any] = {
+                "name": s_name,
+                "listen": l4_listen,
+                "upstream": str(s.get("upstream") or "").strip(),
+            }
+            if s_res:
+                s_obj["resolver"] = s_res
+            l4_srvs_out.append(s_obj)
+
+        layer4_block: dict[str, Any] = {}
+        if l4_ups_out:
+            layer4_block["upstreams"] = l4_ups_out
+        if l4_srvs_out:
+            layer4_block["servers"] = l4_srvs_out
+        if layer4_block:
+            decl["layer4"] = layer4_block
+
+    if not decl.get("http") and not decl.get("layer4"):
+        raise ValueError("Configure at least one HTTP server/upstream or Layer 4 stream server/upstream.")
+
+    decl = acc.apply_to_declaration(decl)
+
+    sem_errors = validate_declaration_semantics(decl)
+    if sem_errors:
+        raise ValueError("Declaration validation errors: " + "; ".join(sem_errors))
+
+    validated = Declaration.model_validate(decl)
+    return _clean_empty(validated.model_dump(exclude_none=True))
+
+
+def resolve_deployment_declaration(deployment: dict[str, Any], store: RedisStore) -> dict[str, Any]:
+    """Re-compile a saved deployment against current Redis profiles when ui_state is present,
+    falling back to its persisted ``declaration`` snapshot if needed."""
+    ui_state = deployment.get("ui_state")
+    use_case = deployment.get("use_case")
+    if ui_state and use_case in ("api_gateway", "reverse_proxy"):
+        try:
+            if use_case == "api_gateway":
+                return build_api_gateway_declaration(ui_state, store)
+            return build_reverse_proxy_declaration(ui_state, store)
+        except Exception:
+            # If an external URL or deleted profile prevents live recompilation, serve persisted declaration
+            pass
+
+    decl = deployment.get("declaration") or {}
+    validated = Declaration.model_validate(decl)
+    return _clean_empty(validated.model_dump(exclude_none=True))
+
+
+def compose_full_declaration(output_dict: dict[str, Any], declaration_dict: dict[str, Any]) -> dict[str, Any]:
+    """Combine ``.output`` and ``.declaration`` into a validated v5.7 ``ConfigDeclaration`` JSON."""
+    full_payload = {
+        "output": output_dict,
+        "declaration": declaration_dict,
+    }
+    sem_errors = validate_declaration_semantics(declaration_dict)
+    if sem_errors:
+        raise ValueError("Declaration cross-reference errors: " + "; ".join(sem_errors))
+    validated = ConfigDeclaration.model_validate(full_payload)
+    return _clean_empty(validated.model_dump(exclude_none=True))

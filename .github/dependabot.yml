@@ -9,19 +9,14 @@ updates:
       - "dependencies"
       - "python"
 
-  # npm dependencies (Web UI)
-  - package-ecosystem: "npm"
+  # Python dependencies (Web UI v2)
+  - package-ecosystem: "pip"
     directory: "/webui"
     schedule:
       interval: "weekly"
     labels:
       - "dependencies"
-      - "javascript"
-    groups:
-      vitest:
-        patterns:
-          - "vitest"
-          - "@vitest/*"
+      - "python"
 
   # Root Dockerfile
   - package-ecosystem: "docker"

@@ -1,230 +1,74 @@
-# NGINX Declarative API Web UI
+# NGINX Declarative API Studio (Web UI v2 — Pure Python)
 
-Modern React TypeScript web interface for the NGINX Declarative API v5.5.
+Lightweight, modern Single-Page Application (SPA) and REST API written **100% in Python** (**FastAPI** + **NiceGUI** + **Redis**) for authoring, validating, persisting, and composing **NGINX Declarative API v5.7** declarations.
 
-## Features
+## Highlights
 
-- � Create and manage NGINX configurations
-- 🎨 Modern, responsive UI with dark theme
-- 🔄 Real-time status monitoring
-- 🧪 Automated test suite with Vitest
-- 🚀 Built with React 19, TypeScript, and Vite
+- **Pure Python & Lightweight:** Zero Node.js/TypeScript build chain—runs as a single Uvicorn ASGI service combining FastAPI REST endpoints and a reactive NiceGUI SPA.
+- **Output Profiles (`.output`):** Configure **NGINX Instance Manager** (`nms`, `2.22+`) and **NGINX One Console** (`nginxone`) targets, NGINX Plus subscription licensing, dynamic modules, and GitOps `synctime`. Stored in Redis under unique UUIDs.
+- **Reusable Configuration Profiles (Redis-backed):**
+  - **Authentication:** Client (`jwt`, `mtls`, `oidc`) and Upstream / Source-of-Truth (`token`: `bearer`, `basic`, `header`, and `mtls`)
+  - **Authorization:** JWT claims RBAC with multi-value/regex matching (`401` / `403`)
+  - **Rate Limiting:** Shared memory zones and request rates
+  - **DNS Resolvers:** Dynamic IPv4/IPv6 resolver profiles
+  - **F5 WAF Policies & Log Profiles:** Versioned `app_protect` policies (inline JSON auto-Base64 or GitOps URL) and v5.7 security log profiles
+  - **TLS Certificates & HTTP Cache Zones:** Reusable certificates/keys and response cache zones
+- **API Gateway Visual Builder (`v5.7`):**
+  - Import & validate **OAS 2.0 (Swagger 2.0)**, **OAS 3.0.x**, **OAS 3.1.x**, and **OAS 3.2.x** (YAML, JSON, file upload, or remote GitOps URL)
+  - Toggle all v5.7 contract enforcement switches (`enforce_methods`, `enforce_bodies` `njs` JSON Schema validation, `enforce_parameters`, `enforce_response_codes`, `strip_uri`)
+  - Attach reusable Redis profiles with per-URI path scoping, Developer Portals (`Redocly`, `Backstage`, `ReadMe`), and `Moesif` visibility
+- **Reverse Proxy / Load Balancer Visual Builder (`v5.7`):**
+  - **Layer 7 HTTP/HTTPS:** Upstream origin pools, weights, cookie stickiness, active health checks, location match modifiers, request/response header manipulation, and Redis profile attachment
+  - **Layer 4 Stream:** TCP/UDP load-balanced upstreams and listeners
+- **Dark & Light Themes + Live Top Status Bar:** Instant theme toggle, live Redis latency/health indicator, and live entity counters.
 
-## Tech Stack
+---
 
-- **React 19** - UI library
-- **TypeScript** - Type safety
-- **Vite** - Build tool and dev server
-- **React Router** - Client-side routing
-- **Monaco Editor** - JSON editor with schema validation
-- **Vitest** - Testing framework
-- **React Testing Library** - Component testing
+## REST API Endpoints
 
-## Development
+Interactive OpenAPI documentation is served automatically at `/docs` and `/redoc`.
 
-### Prerequisites
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| `GET` | `/api/v1/status` | Redis health, latency, and counts of outputs, profiles, and deployments |
+| `POST` | `/api/v1/openapi/validate` | Parse and validate OAS `2.0`, `3.0.x`, `3.1.x`, `3.2.x` specs |
+| `GET` / `POST` | `/api/v1/outputs` | List or create Output Profiles in Redis |
+| `GET` / `PUT` / `DELETE` | `/api/v1/outputs/{output_id}` | Inspect, update, or delete an Output Profile by unique ID |
+| `GET` | `/api/v1/outputs/{output_id}/declaration` | Retrieve the declarative `.output` JSON object (also `/output`) |
+| `GET` | `/api/v1/profiles` | List all reusable profiles grouped by category |
+| `GET` / `POST` | `/api/v1/profiles/{category}` | List or create profiles in `authentication`, `authorization`, `rate_limit`, `resolvers`, `waf`, `certificates`, `cache` |
+| `GET` / `PUT` / `DELETE` | `/api/v1/profiles/{category}/{profile_id}` | Inspect, update, or delete a reusable profile |
+| `GET` / `POST` | `/api/v1/deployments` | List or save API Gateway / Reverse Proxy deployments in Redis |
+| `GET` / `PUT` / `DELETE` | `/api/v1/deployments/{deployment_id}` | Inspect, update, or delete a Deployment by unique ID |
+| `GET` | `/api/v1/deployments/{deployment_id}/declaration` | Retrieve the compiled `.declaration` JSON section for a Deployment |
+| `GET` | `/api/v1/declarations/full?output_id={oid}&deployment_id={did}` | Retrieve the complete v5.7 `ConfigDeclaration` JSON (`{"output": ..., "declaration": ...}`) ready for `POST /v5.7/config` (also `/api/v1/deployments/{did}/full/{oid}`) |
+| `POST` | `/api/v1/declarations/publish` | Compose and push a full declaration directly to `/v5.7/config` |
 
-- Node.js 24+
-- npm or yarn
+---
 
-### Install dependencies
+## Quickstart
 
-```bash
-npm install
-```
-
-### Start development server
-
-```bash
-npm run dev
-```
-
-The app will be available at <http://localhost:3000>
-
-### Local Development with Docker Backend
-
-For the best development experience, run the Web UI locally while keeping backend services (Redis, NGINX DAPI, DevPortal) in Docker containers:
-
-**1. Start backend services:**
-
-```bash
-cd ../contrib/docker-compose
-docker-compose -f docker-compose.dev.yaml up -d
-```
-
-**2. Run Web UI locally:**
+### Run Locally
 
 ```bash
-cd ../../webui  # or back to webui directory
-npm install     # first time only
-npm run dev
+cd webui
+pip install -r requirements.txt
+REDIS_HOST=localhost REDIS_PORT=6379 uvicorn app.main:app --host 0.0.0.0 --port 8080
 ```
 
-This setup provides:
+Open `http://localhost:8080` in Chrome (REST API docs at `http://localhost:8080/docs`).
 
-- ⚡ Instant hot-reload for UI changes
-- 🐛 Full browser DevTools debugging
-- 🔧 Backend isolation in containers
-- 🚀 Faster iteration cycles
-
-The Vite proxy automatically forwards `/v5.5` API requests to the containerized backend.
-
-**Important:** If you started the backend with a custom port using `nginx-dapi.sh -a <port>`, you must set `VITE_DAPI_PORT` to match:
+### Run Automated Tests
 
 ```bash
-# Example: Backend running on port 8088
-cd ../contrib/docker-compose
-./nginx-dapi.sh -c start -m dev -a 8088
-
-# Start webui with matching port
-cd ../../webui
-VITE_DAPI_PORT=8088 npm run dev
+cd webui
+pip install -r requirements.txt pytest pytest-asyncio pytest-cov fakeredis
+pytest -v
 ```
 
-**Using a custom DAPI port:**
-
-If your NGINX Declarative API is running on a custom port (e.g., 8080), set the environment variable:
+### Build & Run Container
 
 ```bash
-# Linux/macOS
-export VITE_DAPI_PORT=8080
-npm run dev
-
-# Or inline
-VITE_DAPI_PORT=8080 npm run dev
-
-# Windows (PowerShell)
-$env:VITE_DAPI_PORT=8080
-npm run dev
+docker build -t nginx-dapi-webui ./webui
+docker run -p 8080:8080 -e REDIS_HOST=host.docker.internal -e REDIS_PORT=6379 nginx-dapi-webui
 ```
-
-Or create a `.env.local` file:
-
-```bash
-VITE_DAPI_PORT=8080
-```
-
-### Run tests
-
-```bash
-# Run tests once
-npx vitest run
-
-# Run tests in watch mode
-npm test
-
-# Run tests with UI
-npm run test:ui
-
-# Generate coverage report
-npm run test:coverage
-```
-
-### Build for production
-
-```bash
-npm run build
-```
-
-### Preview production build
-
-```bash
-npm run preview
-```
-
-## Docker
-
-### Build Docker image
-
-```bash
-docker build -t nginx-dapi-webui .
-```
-
-### Run Docker container
-
-```bash
-docker run -p 8080:80 nginx-dapi-webui
-```
-
-## Usage
-
-### Create Configuration
-
-- Use JSON editor to create configurations
-- Based on v5.5 API schema
-- Support for NIM and NGINX One outputs
-
-## API Endpoints
-
-The web UI uses the following v5.5 API endpoints:
-
-- `POST /v5.5/config` - Create configuration
-- `GET /v5.5/config/{configUid}` - Get configuration
-- `PATCH /v5.5/config/{configUid}` - Update configuration
-- `DELETE /v5.5/config/{configUid}` - Delete configuration
-- `GET /v5.5/config/{configUid}/status` - Get status
-- `GET /v5.5/config/{configUid}/submission/{submissionUid}` - Get submission status
-
-## Configuration
-
-### Development Mode
-
-The Vite dev server proxies API requests to the backend:
-
-```typescript
-'/v5.5': {
-  target: 'http://localhost:5000',  // NGINX Declarative API
-  changeOrigin: true,
-}
-```
-
-You can customize the backend port using the `VITE_DAPI_PORT` environment variable:
-
-```bash
-VITE_DAPI_PORT=8080 npm run dev
-```
-
-This is especially useful when:
-- Running the backend on a custom port
-- Developing locally with Docker backend services
-- Testing against different API instances
-
-### Production Mode
-
-In production, NGINX handles the proxy configuration (see `nginx.conf`).
-
-## Project Structure
-
-```text
-webui/
-├── src/
-│   ├── components/    # Reusable components
-│   ├── pages/         # Page components
-│   ├── test/          # Test files
-│   ├── types/         # TypeScript type definitions
-│   ├── App.tsx        # Main app component
-│   ├── main.tsx       # Entry point
-│   └── index.css      # Global styles
-├── public/            # Static assets
-├── Dockerfile         # Production Docker image
-├── nginx.conf         # NGINX configuration for production
-├── vite.config.ts     # Vite configuration
-├── tsconfig.json      # TypeScript configuration
-└── package.json       # Dependencies and scripts
-```
-
-## Security Considerations
-
-- Enable HTTPS/TLS in production
-- Configure CORS headers appropriately on the backend
-- Add rate limiting to API endpoints
-- Enable security headers (CSP, HSTS, X-Frame-Options)
-- Validate and sanitize all user inputs
-
-## Contributing
-
-See the main project [CONTRIBUTING.md](../CONTRIBUTING.md) for guidelines.
-
-## License
-
-Apache License 2.0 - See [LICENSE.md](../LICENSE.md)

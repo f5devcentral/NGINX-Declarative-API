@@ -24,31 +24,20 @@ jobs:
         with:
           python-version: '3.x'
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: 'lts/*'
-          cache: 'npm'
-          cache-dependency-path: webui/package-lock.json
-
       - name: Install Python test dependencies
-        run: pip install -r src/requirements.txt pytest pytest-cov
+        run: pip install -r src/requirements.txt -r webui/requirements.txt pytest pytest-asyncio pytest-cov fakeredis
 
       - name: Run Python unit tests
         run: pytest tests/ -v --cov=src --cov-report=xml --cov-report=term-missing
 
-      - name: Install WebUI dependencies
+      - name: Run WebUI Python tests with coverage
         working-directory: webui
-        run: npm ci
-
-      - name: Run WebUI tests with coverage
-        working-directory: webui
-        run: npm run test:coverage -- --run
+        run: pytest tests/ -v --cov=app --cov-report=xml:coverage.xml --cov-report=term-missing
 
       - name: Upload coverage reports to Codecov
         uses: codecov/codecov-action@v7
         with:
-          files: coverage.xml,webui/coverage/lcov.info
+          files: coverage.xml,webui/coverage.xml
           flags: python,webui
           token: ${{ secrets.CODECOV_TOKEN }}
           fail_ci_if_error: false
