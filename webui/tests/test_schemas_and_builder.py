@@ -10,14 +10,16 @@ from app.builder import (
     build_api_gateway_declaration,
     build_reverse_proxy_declaration,
     build_sot_auth_headers,
+    build_stream_declaration,
     compose_full_declaration,
     parse_waf_log_profile_json,
     validate_reusable_profile,
 )
 from app.store import RedisStore
 from app.ui.apigw_view import default_apigw_state
-from app.ui.rplb_view import default_rplb_state
 from app.ui.profiles_view import SAMPLE_WAF_LOG_PROFILE_JSON, SAMPLE_WAF_POLICY_JSON
+from app.ui.rplb_view import default_rplb_state
+from app.ui.stream_view import default_stream_state
 
 # Import upstream v5.7 Pydantic ConfigDeclaration from repo src/ to prove 100% fidelity
 REPO_SRC = Path(__file__).resolve().parents[2] / "src"
@@ -268,3 +270,56 @@ def test_waf_log_profile_json_and_tls_sot_with_server_auth(fake_store: RedisStor
     # Referenced SoT authentication profile is automatically bundled into .declaration.authentication.server
     assert decl_dict["authentication"]["server"][0]["name"] == "vault_sot_auth"
     assert len(decl_dict["certificates"]) == 2
+
+
+def test_stream_tcp_and_udp_deployment_matches_upstream_v57(fake_store: RedisStore) -> None:
+    _seed_all_reusable_profiles(fake_store)
+
+    output_dict = build_and_validate_output(
+        {
+            "type": "nms",
+            "synchronous": True,
+            "nms": {
+                "url": "https://nim.example.com",
+                "username": "admin",
+                "password": "secret",
+                "instancegroup": "stream-edge",
+                "synctime": 0,
+                "modules": ["ngx_stream_js_module"],
+            },
+        }
+    )
+
+    st = default_stream_state()
+    st["layer4_upstreams"][0]["resolver"] = "corp_dns"
+    st["layer4_upstreams"][0]["snippet_mode"] = "inline"
+    st["layer4_servers"][0]["resolver"] = "corp_dns"
+    st["layer4_servers"][0]["listen"].update(
+        {
+            "tls_enabled": True,
+            "certificate": "edge_cert",
+            "key": "edge_key",
+            "protocols": ["TLSv1.2", "TLSv1.3"],
+            "ciphers": "HIGH:!aNULL:!MD5",
+        }
+    )
+    st["layer4_servers"][1]["snippet_mode"] = "inline"
+    st["logformats"] = [
+        {
+            "name": "stream_json_fmt",
+            "escape": "json",
+            "format": '{"client":"$remote_addr","proto":"$protocol","status":"$status"}',
+        }
+    ]
+
+    decl_dict = build_stream_declaration(st, fake_store)
+    full_dict = compose_full_declaration(output_dict, decl_dict)
+
+    parsed = upstream_v57.ConfigDeclaration.model_validate(full_dict)
+    assert parsed.output.nms.synctime == 0
+    assert len(parsed.declaration.layer4.upstreams) == 2
+    assert len(parsed.declaration.layer4.servers) == 2
+    assert parsed.declaration.layer4.servers[0].listen.protocol == "tcp"
+    assert parsed.declaration.layer4.servers[0].listen.tls.certificate == "edge_cert"
+    assert parsed.declaration.layer4.servers[1].listen.protocol == "udp"
+    assert len(parsed.declaration.layer4.logformats) == 1

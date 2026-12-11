@@ -20,8 +20,9 @@ Lightweight, modern Single-Page Application (SPA) and REST API written **100% in
   - Attach reusable Redis profiles with per-URI path scoping, Developer Portals (`Redocly`, `Backstage`, `ReadMe`), and `Moesif` visibility
 - **Reverse Proxy / Load Balancer Visual Builder (`v5.7`):**
   - **Layer 7 HTTP/HTTPS:** Upstream origin pools, weights, cookie stickiness, active health checks, location match modifiers, request/response header manipulation, and Redis profile attachment
-  - **Layer 4 Stream:** TCP/UDP load-balanced upstreams and listeners
-- **Dark & Light Themes + Live Top Status Bar:** Instant theme toggle, live Redis latency/health indicator, and live entity counters.
+- **Stream Servers Visual Builder (`v5.7` — TCP & UDP):**
+  - Dedicated **Layer 4 Stream** deployment builder (`.declaration.layer4`) for TCP and UDP applications (databases, Redis, DNS, Syslog, messaging), supporting origin pools, weights, `max_conns`, passive health parameters, TLS over TCP + mTLS, dynamic DNS resolvers, stream snippets, and custom stream log formats
+- **Dark & Light Themes + Contextual Tooltips + Safe Deletion:** High-contrast dual-theme badges, above-element contextual help tooltips across all inputs, confirmation popups before deleting Redis entities, and live top status bar counters.
 
 ---
 
@@ -39,7 +40,7 @@ Interactive OpenAPI documentation is served automatically at `/docs` and `/redoc
 | `GET` | `/api/v1/profiles` | List all reusable profiles grouped by category |
 | `GET` / `POST` | `/api/v1/profiles/{category}` | List or create profiles in `authentication`, `authorization`, `rate_limit`, `resolvers`, `waf`, `certificates`, `cache` |
 | `GET` / `PUT` / `DELETE` | `/api/v1/profiles/{category}/{profile_id}` | Inspect, update, or delete a reusable profile |
-| `GET` / `POST` | `/api/v1/deployments` | List or save API Gateway / Reverse Proxy deployments in Redis |
+| `GET` / `POST` | `/api/v1/deployments` | List or save `api_gateway`, `reverse_proxy`, or `stream` deployments in Redis |
 | `GET` / `PUT` / `DELETE` | `/api/v1/deployments/{deployment_id}` | Inspect, update, or delete a Deployment by unique ID |
 | `GET` | `/api/v1/deployments/{deployment_id}/declaration` | Retrieve the compiled `.declaration` JSON section for a Deployment |
 | `GET` | `/api/v1/declarations/full?output_id={oid}&deployment_id={did}` | Retrieve the complete v5.7 `ConfigDeclaration` JSON (`{"output": ..., "declaration": ...}`) ready for `POST /v5.7/config` (also `/api/v1/deployments/{did}/full/{oid}`) |

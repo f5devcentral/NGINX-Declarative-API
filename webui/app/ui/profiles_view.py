@@ -11,7 +11,13 @@ from nicegui import ui
 from app.builder import fetch_sot_text, validate_reusable_profile
 from app.schemas_v57 import is_base64
 from app.store import RedisStore
-from app.ui.theme import LiveJsonPanel, copy_to_clipboard, nd_badge, page_title_bar
+from app.ui.theme import (
+    LiveJsonPanel,
+    confirm_delete_dialog,
+    copy_to_clipboard,
+    nd_badge,
+    page_title_bar,
+)
 
 SAMPLE_WAF_POLICY_JSON = json.dumps(
     {
@@ -260,11 +266,15 @@ def render_profiles_view(
                                 ui.button(
                                     icon="edit",
                                     on_click=lambda _, r=item: _load_item(r),
-                                ).props("flat dense round size=sm")
+                                ).props("flat dense round size=sm").tooltip("Load into editor")
                                 ui.button(
                                     icon="delete_outline",
-                                    on_click=lambda _, ck=item["category"], pid=item["id"]: _delete_item(ck, pid),
-                                ).props("flat dense round size=sm color=negative")
+                                    on_click=lambda _, ck=item["category"], pid=item["id"], nm=item["name"]: confirm_delete_dialog(
+                                        "Profile",
+                                        nm,
+                                        lambda: _delete_item(ck, pid),
+                                    ),
+                                ).props("flat dense round size=sm color=negative").tooltip("Delete from Redis")
 
     def _rebuild_editor() -> None:
         editor_container.clear()

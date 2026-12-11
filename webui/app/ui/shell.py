@@ -13,6 +13,7 @@ from app.ui.deployments_view import render_deployments_view
 from app.ui.output_view import render_output_profiles_view
 from app.ui.profiles_view import render_profiles_view
 from app.ui.rplb_view import render_rplb_view
+from app.ui.stream_view import render_stream_view
 from app.ui.theme import cm_theme, inject_theme, nd_badge, set_nd_badge_variant
 
 NAV_GROUPS: list[tuple[str, list[dict[str, str]]]] = [
@@ -39,6 +40,7 @@ NAV_GROUPS: list[tuple[str, list[dict[str, str]]]] = [
         [
             {"key": "apigw", "label": "API Gateway", "icon": "hub"},
             {"key": "rplb", "label": "Reverse Proxy / LB", "icon": "alt_route"},
+            {"key": "stream", "label": "Stream (TCP / UDP)", "icon": "cable"},
             {"key": "deployments", "label": "Saved & Full Composer", "icon": "rocket_launch"},
         ],
     ),
@@ -149,7 +151,9 @@ def mount_spa_page(store: RedisStore) -> None:
                     ui.icon("layers", size="14px").classes("text-emerald-500")
                     ui.label(
                         f"Deployments: {counts['deployments_total']} "
-                        f"({counts['deployments_api_gateway']} AGW · {counts['deployments_reverse_proxy']} LB)"
+                        f"({counts['deployments_api_gateway']} AGW · "
+                        f"{counts['deployments_reverse_proxy']} LB · "
+                        f"{counts.get('deployments_stream', 0)} Stream)"
                     ).classes("text-[11px]")
 
             # Update left-hand sidebar category count badges
@@ -165,6 +169,7 @@ def mount_spa_page(store: RedisStore) -> None:
                 "prof_cache": by_cat.get("cache", 0),
                 "apigw": counts.get("deployments_api_gateway", 0),
                 "rplb": counts.get("deployments_reverse_proxy", 0),
+                "stream": counts.get("deployments_stream", 0),
                 "deployments": counts.get("deployments_total", 0),
             }
             for nav_key, bdg in nav_badges.items():
@@ -209,7 +214,8 @@ def mount_spa_page(store: RedisStore) -> None:
 
         def _edit_deployment(dep: dict[str, Any]) -> None:
             session_state["editing_deployment"] = dep
-            target = "apigw" if dep.get("use_case") == "api_gateway" else "rplb"
+            uc = dep.get("use_case")
+            target = "apigw" if uc == "api_gateway" else ("stream" if uc == "stream" else "rplb")
             _navigate(target, preserve_edit=True)
 
         def _on_deployment_saved(dep_id: str) -> None:
@@ -251,6 +257,15 @@ def mount_spa_page(store: RedisStore) -> None:
                     )
                 elif section_key == "rplb":
                     render_rplb_view(
+                        store=store,
+                        initial_deployment=session_state["editing_deployment"],
+                        on_saved=_on_deployment_saved,
+                        on_data_changed=_refresh_status_bar,
+                        is_dark_getter=_is_dark,
+                        register_editor=_register_editor,
+                    )
+                elif section_key == "stream":
+                    render_stream_view(
                         store=store,
                         initial_deployment=session_state["editing_deployment"],
                         on_saved=_on_deployment_saved,

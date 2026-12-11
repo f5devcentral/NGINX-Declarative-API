@@ -9,7 +9,13 @@ from nicegui import ui
 
 from app.builder import build_reverse_proxy_declaration
 from app.store import RedisStore
-from app.ui.theme import LiveJsonPanel, copy_to_clipboard, nd_badge, page_title_bar
+from app.ui.theme import (
+    LiveJsonPanel,
+    confirm_delete_dialog,
+    copy_to_clipboard,
+    nd_badge,
+    page_title_bar,
+)
 
 
 def default_rplb_state() -> dict[str, Any]:
@@ -277,11 +283,15 @@ def render_rplb_view(
                                 ui.button(
                                     icon="edit",
                                     on_click=lambda _, r=item: _load_saved_deployment(r),
-                                ).props("flat dense round size=sm")
+                                ).props("flat dense round size=sm").tooltip("Load into editor")
                                 ui.button(
                                     icon="delete_outline",
-                                    on_click=lambda _, did=item["id"]: _delete_saved_deployment(did),
-                                ).props("flat dense round size=sm color=negative")
+                                    on_click=lambda _, did=item["id"], nm=item["name"]: confirm_delete_dialog(
+                                        "Reverse Proxy / LB deployment",
+                                        nm,
+                                        lambda: _delete_saved_deployment(did),
+                                    ),
+                                ).props("flat dense round size=sm color=negative").tooltip("Delete from Redis")
 
     def _refresh_preview() -> None:
         ep = f"/api/v1/deployments/{state['deployment_id']}/declaration" if state["deployment_id"] else ""

@@ -5,8 +5,9 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 
 from app.ui.apigw_view import default_apigw_state
-from app.ui.rplb_view import default_rplb_state
 from app.ui.profiles_view import SAMPLE_WAF_POLICY_JSON
+from app.ui.rplb_view import default_rplb_state
+from app.ui.stream_view import default_stream_state
 
 
 def test_healthz_and_initial_status(api_client: TestClient) -> None:
@@ -215,10 +216,27 @@ def test_reusable_profiles_and_deployments_full_generation(api_client: TestClien
     assert full_rp.status_code == 200
     assert full_rp.json()["declaration"]["http"]["upstreams"][0]["name"] == "app_backend_pool"
 
-    # 8. Verify summary counts
+    # 8. Save a dedicated Stream (TCP / UDP) deployment
+    st_resp = api_client.post(
+        "/api/v1/deployments",
+        json={
+            "name": "Core TCP/UDP Stream",
+            "use_case": "stream",
+            "ui_state": default_stream_state(),
+        },
+    )
+    assert st_resp.status_code == 201
+    st_id = st_resp.json()["id"]
+
+    full_st = api_client.get(f"/api/v1/declarations/full?output_id={out_id}&deployment_id={st_id}")
+    assert full_st.status_code == 200
+    assert full_st.json()["declaration"]["layer4"]["upstreams"][0]["name"] == "postgres_tcp_pool"
+
+    # 9. Verify summary counts
     status = api_client.get("/api/v1/status").json()
     assert status["counts"]["outputs"] == 1
     assert status["counts"]["profiles_total"] == 5
-    assert status["counts"]["deployments_total"] == 2
+    assert status["counts"]["deployments_total"] == 3
     assert status["counts"]["deployments_api_gateway"] == 1
     assert status["counts"]["deployments_reverse_proxy"] == 1
+    assert status["counts"]["deployments_stream"] == 1

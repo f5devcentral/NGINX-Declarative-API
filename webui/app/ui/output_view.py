@@ -8,7 +8,13 @@ from nicegui import ui
 
 from app.builder import build_and_validate_output
 from app.store import RedisStore
-from app.ui.theme import LiveJsonPanel, copy_to_clipboard, nd_badge, page_title_bar
+from app.ui.theme import (
+    LiveJsonPanel,
+    confirm_delete_dialog,
+    copy_to_clipboard,
+    nd_badge,
+    page_title_bar,
+)
 
 COMMON_NGINX_MODULES = [
     "ngx_http_js_module",
@@ -259,7 +265,11 @@ def render_output_profiles_view(
                                 ).props("flat dense round size=sm").tooltip("Load into editor")
                                 ui.button(
                                     icon="delete_outline",
-                                    on_click=lambda _, oid=item["id"]: _delete_record(oid),
+                                    on_click=lambda _, oid=item["id"], nm=item["name"]: confirm_delete_dialog(
+                                        "Output Profile",
+                                        nm,
+                                        lambda: _delete_record(oid),
+                                    ),
                                 ).props("flat dense round size=sm color=negative").tooltip("Delete from Redis")
 
     def _rebuild_form_area() -> None:

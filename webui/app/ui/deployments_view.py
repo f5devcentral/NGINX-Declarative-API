@@ -14,7 +14,13 @@ from app.builder import (
     resolve_deployment_declaration,
 )
 from app.store import RedisStore
-from app.ui.theme import LiveJsonPanel, copy_to_clipboard, nd_badge, page_title_bar
+from app.ui.theme import (
+    LiveJsonPanel,
+    confirm_delete_dialog,
+    copy_to_clipboard,
+    nd_badge,
+    page_title_bar,
+)
 
 
 def render_deployments_view(
@@ -55,6 +61,11 @@ def render_deployments_view(
                 "New Reverse Proxy / LB",
                 icon="alt_route",
                 on_click=lambda: on_navigate("rplb"),
+            ).props("outline no-caps dense"),
+            ui.button(
+                "New Stream (TCP/UDP)",
+                icon="cable",
+                on_click=lambda: on_navigate("stream"),
             ).props("unelevated no-caps color=primary dense"),
         ),
     )
@@ -153,14 +164,84 @@ def render_deployments_view(
         curr_outputs = store.list_outputs()
         curr_deps = store.list_deployments()
 
+        def _uc_short(uc: str) -> str:
+            if uc == "api_gateway":
+                return "API GW"
+            if uc == "stream":
+                return "Stream"
+            return "LB/RP"
+
+        def _uc_meta(uc: str) -> tuple[str, str, str, str]:
+            if uc == "api_gateway":
+                return "hub", "text-emerald-500", "API Gateway", "emerald"
+            if uc == "stream":
+                return "cable", "text-amber-500", "Stream (TCP / UDP)", "amber"
+            return "alt_route", "text-sky-500", "Reverse Proxy / LB", "sky"
+
         out_opts = {o["id"]: f"{o['name']} ({o['output'].get('type', 'nms').upper()} · {o['id'][:8]})" for o in curr_outputs}
         dep_opts = {
-            d["id"]: f"{d['name']} ({'API GW' if d['use_case'] == 'api_gateway' else 'LB/RP'} · {d['id'][:8]})"
+            d["id"]: f"{d['name']} ({_uc_short(d.get('use_case', ''))} · {d['id'][:8]})"
             for d in curr_deps
         }
 
         with left_col:
-            # 1. Full Declarative JSON Composer Card
+            # 1. Persisted Deployments Catalog in Redis (at top of page, matching Profiles & Deployments)
+            with ui.card().classes("nd-card w-full p-5 gap-3"):
+                with ui.row().classes("w-full items-center justify-between"):
+                    ui.label(f"Persisted Deployments in Redis ({len(curr_deps)})").classes("text-sm font-semibold")
+                    ui.label("Select to compose below, or click Edit to reopen in builder").classes("text-xs nd-muted")
+
+                if not curr_deps:
+                    ui.label(
+                        "No deployments saved yet. Build an API Gateway, Reverse Proxy / LB, or Stream (TCP / UDP) deployment from the left menu and save it to Redis."
+                    ).classes("text-xs nd-muted py-3")
+                else:
+                    for dep in curr_deps:
+                        is_sel = dep["id"] == composer_state["deployment_id"]
+                        ic_name, ic_cls, bdg_label, bdg_var = _uc_meta(dep.get("use_case", "reverse_proxy"))
+                        b_cls = "border-emerald-500/60" if is_sel else ""
+                        with ui.row().classes(
+                            f"w-full items-center justify-between nd-subcard px-3.5 py-2.5 gap-3 {b_cls}"
+                        ):
+                            with ui.column().classes("gap-0.5 cursor-pointer flex-1").on(
+                                "click",
+                                lambda _, d=dep: (
+                                    composer_state.update({"deployment_id": d["id"]}),
+                                    _rebuild_left(),
+                                    _refresh_composer_preview(),
+                                ),
+                            ):
+                                with ui.row().classes("items-center gap-2"):
+                                    ui.icon(ic_name, size="16px").classes(ic_cls)
+                                    ui.label(dep["name"]).classes("text-sm font-semibold")
+                                    nd_badge(bdg_label, variant=bdg_var, extra_classes="text-[10px]")
+                                desc_str = f"  ·  {dep['description']}" if dep.get("description") else ""
+                                ui.label(f"ID: {dep['id']}{desc_str}").classes("text-[11px] font-mono nd-muted")
+
+                            with ui.row().classes("items-center gap-1"):
+                                decl_ep = f"/api/v1/deployments/{dep['id']}/declaration"
+                                ui.button(
+                                    icon="data_object",
+                                    on_click=lambda _, p=decl_ep: copy_to_clipboard(p, f"Copied {p}"),
+                                ).props("flat dense round size=sm").tooltip(f"Copy .declaration endpoint: {decl_ep}")
+                                ui.button(
+                                    icon="edit",
+                                    on_click=lambda _, d=dep: on_edit_deployment(d),
+                                ).props("flat dense round size=sm color=primary").tooltip("Open in visual builder")
+                                ui.button(
+                                    icon="content_copy",
+                                    on_click=lambda _, d=dep: _clone_deployment(d),
+                                ).props("flat dense round size=sm").tooltip("Clone deployment")
+                                ui.button(
+                                    icon="delete_outline",
+                                    on_click=lambda _, did_val=dep["id"], nm=dep["name"]: confirm_delete_dialog(
+                                        "Deployment",
+                                        nm,
+                                        lambda: _delete_deployment(did_val),
+                                    ),
+                                ).props("flat dense round size=sm color=negative").tooltip("Delete from Redis")
+
+            # 2. Full Declarative JSON Composer Card
             with ui.card().classes("nd-card w-full p-5 gap-3"):
                 ui.label("Full Declarative JSON Composer (.output + .declaration)").classes(
                     "text-sm font-bold uppercase tracking-wider text-emerald-500"
@@ -189,7 +270,7 @@ def render_deployments_view(
                             _refresh_composer_preview(),
                         ),
                     ).props("outlined dense").classes("flex-1 min-w-[220px]").tooltip(
-                        "Choose a persisted API Gateway or Reverse Proxy / LB deployment (.declaration) stored in Redis."
+                        "Choose a persisted API Gateway, Reverse Proxy / LB, or Stream deployment (.declaration) stored in Redis."
                     )
 
                 # REST API Endpoints Summary Table
@@ -234,64 +315,6 @@ def render_deployments_view(
                             icon="rocket_launch",
                             on_click=_push_to_dapi,
                         ).props("unelevated dense no-caps color=primary")
-
-            # 2. Persisted Deployments Catalog in Redis
-            with ui.card().classes("nd-card w-full p-5 gap-3"):
-                with ui.row().classes("w-full items-center justify-between"):
-                    ui.label(f"Persisted Deployments in Redis ({len(curr_deps)})").classes("text-sm font-semibold")
-                    ui.label("Select to compose, or click Edit to reopen in builder").classes("text-xs nd-muted")
-
-                if not curr_deps:
-                    ui.label(
-                        "No deployments saved yet. Build an API Gateway or Reverse Proxy / Load Balancer from the left menu and save it to Redis."
-                    ).classes("text-xs nd-muted py-3")
-                else:
-                    for dep in curr_deps:
-                        is_sel = dep["id"] == composer_state["deployment_id"]
-                        is_agw = dep["use_case"] == "api_gateway"
-                        b_cls = "border-emerald-500/60" if is_sel else ""
-                        with ui.row().classes(
-                            f"w-full items-center justify-between nd-subcard px-3.5 py-2.5 gap-3 {b_cls}"
-                        ):
-                            with ui.column().classes("gap-0.5 cursor-pointer flex-1").on(
-                                "click",
-                                lambda _, d=dep: (
-                                    composer_state.update({"deployment_id": d["id"]}),
-                                    _rebuild_left(),
-                                    _refresh_composer_preview(),
-                                ),
-                            ):
-                                with ui.row().classes("items-center gap-2"):
-                                    ui.icon("hub" if is_agw else "alt_route", size="16px").classes(
-                                        "text-emerald-500" if is_agw else "text-sky-500"
-                                    )
-                                    ui.label(dep["name"]).classes("text-sm font-semibold")
-                                    nd_badge(
-                                        "API Gateway" if is_agw else "Reverse Proxy / LB",
-                                        variant="emerald" if is_agw else "sky",
-                                        extra_classes="text-[10px]",
-                                    )
-                                desc_str = f"  ·  {dep['description']}" if dep.get("description") else ""
-                                ui.label(f"ID: {dep['id']}{desc_str}").classes("text-[11px] font-mono nd-muted")
-
-                            with ui.row().classes("items-center gap-1"):
-                                decl_ep = f"/api/v1/deployments/{dep['id']}/declaration"
-                                ui.button(
-                                    icon="data_object",
-                                    on_click=lambda _, p=decl_ep: copy_to_clipboard(p, f"Copied {p}"),
-                                ).props("flat dense round size=sm").tooltip(f"Copy .declaration endpoint: {decl_ep}")
-                                ui.button(
-                                    icon="edit",
-                                    on_click=lambda _, d=dep: on_edit_deployment(d),
-                                ).props("flat dense round size=sm color=primary").tooltip("Open in visual builder")
-                                ui.button(
-                                    icon="content_copy",
-                                    on_click=lambda _, d=dep: _clone_deployment(d),
-                                ).props("flat dense round size=sm").tooltip("Clone deployment")
-                                ui.button(
-                                    icon="delete_outline",
-                                    on_click=lambda _, did_val=dep["id"]: _delete_deployment(did_val),
-                                ).props("flat dense round size=sm color=negative").tooltip("Delete from Redis")
 
     _rebuild_left()
     _refresh_composer_preview()

@@ -13,6 +13,7 @@ from app.builder import (
     build_and_validate_output,
     build_api_gateway_declaration,
     build_reverse_proxy_declaration,
+    build_stream_declaration,
     compose_full_declaration,
     resolve_deployment_declaration,
     validate_reusable_profile,
@@ -72,7 +73,7 @@ class DeploymentUpsert(BaseModel):
     id: Optional[str] = Field(default=None, description="Optional custom unique ID (defaults to UUID4)")
     name: str = Field(..., min_length=1, description="Deployment display name")
     description: str = Field(default="", description="Optional description")
-    use_case: Literal["api_gateway", "reverse_proxy"]
+    use_case: Literal["api_gateway", "reverse_proxy", "stream"]
     ui_state: Optional[dict[str, Any]] = Field(
         default=None,
         description="Structured use-case configuration state compiled with Redis profiles",
@@ -302,6 +303,8 @@ def _compile_deployment_payload(body: DeploymentUpsert, store: RedisStore) -> di
     if body.ui_state is not None:
         if body.use_case == "api_gateway":
             return build_api_gateway_declaration(body.ui_state, store)
+        if body.use_case == "stream":
+            return build_stream_declaration(body.ui_state, store)
         return build_reverse_proxy_declaration(body.ui_state, store)
     if body.declaration is not None:
         sem_errors = validate_declaration_semantics(body.declaration)
@@ -314,7 +317,7 @@ def _compile_deployment_payload(body: DeploymentUpsert, store: RedisStore) -> di
 
 @router.get("/deployments", summary="List saved Deployments")
 def list_deployments(
-    use_case: Optional[Literal["api_gateway", "reverse_proxy"]] = Query(default=None),
+    use_case: Optional[Literal["api_gateway", "reverse_proxy", "stream"]] = Query(default=None),
     store: RedisStore = Depends(get_store),
 ) -> list[dict[str, Any]]:
     return _guard_redis(store.list_deployments, use_case=use_case)

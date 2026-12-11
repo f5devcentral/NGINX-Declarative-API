@@ -30,6 +30,12 @@ CORE_PROFILE_CATEGORIES: tuple[str, ...] = (
     "waf",
 )
 
+DEPLOYMENT_USE_CASES: tuple[str, ...] = (
+    "api_gateway",
+    "reverse_proxy",
+    "stream",
+)
+
 
 def utc_now_iso() -> str:
     """Return current UTC timestamp in ISO-8601 format."""
@@ -104,6 +110,7 @@ class RedisStore:
                     "deployments_total": 0,
                     "deployments_api_gateway": 0,
                     "deployments_reverse_proxy": 0,
+                    "deployments_stream": 0,
                 },
             }
 
@@ -115,6 +122,7 @@ class RedisStore:
         deployments = self.list_deployments()
         agw_count = sum(1 for d in deployments if d.get("use_case") == "api_gateway")
         rp_count = sum(1 for d in deployments if d.get("use_case") == "reverse_proxy")
+        stream_count = sum(1 for d in deployments if d.get("use_case") == "stream")
 
         return {
             "redis_connected": True,
@@ -130,6 +138,7 @@ class RedisStore:
                 "deployments_total": len(deployments),
                 "deployments_api_gateway": agw_count,
                 "deployments_reverse_proxy": rp_count,
+                "deployments_stream": stream_count,
             },
         }
 
@@ -266,8 +275,8 @@ class RedisStore:
         description: str = "",
         deployment_id: str | None = None,
     ) -> dict[str, Any]:
-        if use_case not in ("api_gateway", "reverse_proxy"):
-            raise ValueError("Deployment use_case must be 'api_gateway' or 'reverse_proxy'.")
+        if use_case not in DEPLOYMENT_USE_CASES:
+            raise ValueError(f"Deployment use_case must be one of {DEPLOYMENT_USE_CASES}.")
         did = (deployment_id or "").strip() or str(uuid.uuid4())
         existing = self.get_deployment(did)
         now = utc_now_iso()

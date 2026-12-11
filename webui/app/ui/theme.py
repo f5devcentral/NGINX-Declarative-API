@@ -7,6 +7,9 @@ from typing import Any, Callable
 
 from nicegui import ui
 
+# Display all contextual help tooltips above the hovered field/pointer so they never cover UI controls below
+ui.tooltip.default_props('anchor="top middle" self="bottom middle" offset=[0,10] delay=200')
+
 APP_CUSTOM_CSS = """
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
 
@@ -113,74 +116,100 @@ body {
   border-radius: 9999px !important;
 }
 
-.nd-badge {
-  font-weight: 600 !important;
-  padding: 3px 8px !important;
-  border-radius: 9999px !important;
-  line-height: 1.25 !important;
-  letter-spacing: 0.01em !important;
-}
+@layer theme {
+  .nd-badge {
+    font-weight: 600 !important;
+    padding: 3px 8px !important;
+    border-radius: 9999px !important;
+    line-height: 1.25 !important;
+    letter-spacing: 0.01em !important;
+  }
 
-/* Light Mode high-contrast semantic badges */
-.nd-badge-emerald {
-  background-color: #dcfce7 !important;
-  color: #065f46 !important;
-  border: 1px solid #86efac !important;
-}
+  /* Green badges: crisp white text on vibrant green in BOTH Light and Dark mode */
+  .nd-badge-emerald,
+  .q-badge.bg-primary,
+  .q-badge.bg-positive {
+    background-color: #008a40 !important;
+    color: #ffffff !important;
+    border: 1px solid #007535 !important;
+  }
 
-.nd-badge-sky {
-  background-color: #e0f2fe !important;
-  color: #075985 !important;
-  border: 1px solid #7dd3fc !important;
-}
+  body.body--dark .nd-badge-emerald,
+  body.body--dark .q-badge.bg-primary,
+  body.body--dark .q-badge.bg-positive {
+    background-color: #059669 !important;
+    color: #ffffff !important;
+    border: 1px solid #10b981 !important;
+  }
 
-.nd-badge-amber {
-  background-color: #fef3c7 !important;
-  color: #92400e !important;
-  border: 1px solid #fcd34d !important;
-}
+  /* Light Mode high-contrast non-green semantic badges */
+  .nd-badge-sky {
+    background-color: #e0f2fe !important;
+    color: #075985 !important;
+    border: 1px solid #7dd3fc !important;
+  }
 
-.nd-badge-red {
-  background-color: #fee2e2 !important;
-  color: #991b1b !important;
-  border: 1px solid #fca5a5 !important;
-}
+  .nd-badge-amber {
+    background-color: #fef3c7 !important;
+    color: #92400e !important;
+    border: 1px solid #fcd34d !important;
+  }
 
-.nd-badge-neutral {
-  background-color: #e2e8f0 !important;
-  color: #334155 !important;
-  border: 1px solid #cbd5e1 !important;
-}
+  .nd-badge-red {
+    background-color: #fee2e2 !important;
+    color: #991b1b !important;
+    border: 1px solid #fca5a5 !important;
+  }
 
-/* Dark Mode high-contrast semantic badges */
-body.body--dark .nd-badge-emerald {
-  background-color: rgba(16, 185, 129, 0.20) !important;
-  color: #6ee7b7 !important;
-  border: 1px solid rgba(52, 211, 153, 0.45) !important;
-}
+  .nd-badge-neutral {
+    background-color: #e2e8f0 !important;
+    color: #334155 !important;
+    border: 1px solid #cbd5e1 !important;
+  }
 
-body.body--dark .nd-badge-sky {
-  background-color: rgba(14, 165, 233, 0.20) !important;
-  color: #7dd3fc !important;
-  border: 1px solid rgba(56, 189, 248, 0.45) !important;
-}
+  /* Dark Mode high-contrast non-green semantic badges */
+  body.body--dark .nd-badge-sky {
+    background-color: rgba(14, 165, 233, 0.22) !important;
+    color: #7dd3fc !important;
+    border: 1px solid rgba(56, 189, 248, 0.45) !important;
+  }
 
-body.body--dark .nd-badge-amber {
-  background-color: rgba(245, 158, 11, 0.20) !important;
-  color: #fcd34d !important;
-  border: 1px solid rgba(251, 191, 36, 0.45) !important;
-}
+  body.body--dark .nd-badge-amber {
+    background-color: rgba(245, 158, 11, 0.22) !important;
+    color: #fcd34d !important;
+    border: 1px solid rgba(251, 191, 36, 0.45) !important;
+  }
 
-body.body--dark .nd-badge-red {
-  background-color: rgba(239, 68, 68, 0.20) !important;
-  color: #fca5a5 !important;
-  border: 1px solid rgba(248, 113, 113, 0.45) !important;
-}
+  body.body--dark .nd-badge-red {
+    background-color: rgba(239, 68, 68, 0.22) !important;
+    color: #fca5a5 !important;
+    border: 1px solid rgba(248, 113, 113, 0.45) !important;
+  }
 
-body.body--dark .nd-badge-neutral {
-  background-color: rgba(148, 163, 184, 0.16) !important;
-  color: #cbd5e1 !important;
-  border: 1px solid rgba(148, 163, 184, 0.34) !important;
+  body.body--dark .nd-badge-neutral {
+    background-color: rgba(148, 163, 184, 0.18) !important;
+    color: #cbd5e1 !important;
+    border: 1px solid rgba(148, 163, 184, 0.36) !important;
+  }
+
+  .q-tooltip {
+    pointer-events: none !important;
+    max-width: 350px !important;
+    font-size: 0.75rem !important;
+    line-height: 1.4 !important;
+    padding: 7px 11px !important;
+    border-radius: 8px !important;
+    background-color: #0f172a !important;
+    color: #f8fafc !important;
+    border: 1px solid rgba(148, 163, 184, 0.28) !important;
+    box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.35) !important;
+  }
+
+  body.body--dark .q-tooltip {
+    background-color: #1e293b !important;
+    color: #f1f5f9 !important;
+    border: 1px solid rgba(148, 163, 184, 0.38) !important;
+  }
 }
 
 .nd-nav-btn:hover {
@@ -216,24 +245,6 @@ body.body--dark .nd-badge-neutral {
 
 .q-field__control {
   border-radius: 8px !important;
-}
-
-.q-tooltip {
-  max-width: 350px !important;
-  font-size: 0.75rem !important;
-  line-height: 1.4 !important;
-  padding: 7px 11px !important;
-  border-radius: 8px !important;
-  background-color: #0f172a !important;
-  color: #f8fafc !important;
-  border: 1px solid rgba(148, 163, 184, 0.28) !important;
-  box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.35) !important;
-}
-
-body.body--dark .q-tooltip {
-  background-color: #1e293b !important;
-  color: #f1f5f9 !important;
-  border: 1px solid rgba(148, 163, 184, 0.38) !important;
 }
 """
 
@@ -271,7 +282,7 @@ def download_json_file(filename: str, payload: dict[str, Any]) -> None:
 
 def nd_badge(text: str, variant: str = "emerald", extra_classes: str = "text-xs") -> ui.badge:
     """Create a high-contrast semantic badge readable in both Light and Dark themes."""
-    return ui.badge(text).classes(f"nd-badge nd-badge-{variant} {extra_classes}".strip())
+    return ui.badge(text, color=None).classes(f"nd-badge nd-badge-{variant} {extra_classes}".strip())
 
 
 def set_nd_badge_variant(badge: ui.badge, variant: str) -> None:
@@ -279,6 +290,41 @@ def set_nd_badge_variant(badge: ui.badge, variant: str) -> None:
     for v in ("emerald", "sky", "amber", "red", "neutral"):
         badge.classes(remove=f"nd-badge-{v}")
     badge.classes(add=f"nd-badge-{variant}")
+
+
+def confirm_delete_dialog(
+    kind_label: str,
+    item_name: str,
+    on_confirm: Callable[[], Any],
+) -> None:
+    """Open a modal confirmation popup before deleting a persisted object from Redis."""
+    with ui.dialog() as dialog, ui.card().classes("nd-card w-[420px] max-w-[92vw] p-5 gap-3"):
+        with ui.row().classes("w-full items-center gap-2.5"):
+            with ui.element("div").classes(
+                "w-9 h-9 rounded-lg flex items-center justify-center bg-red-500/15 text-red-500"
+            ):
+                ui.icon("warning_amber", size="20px")
+            with ui.column().classes("gap-0"):
+                ui.label("Confirm Deletion").classes("text-base font-bold")
+                ui.label("This permanently removes the saved object from Redis.").classes("text-xs nd-muted")
+
+        ui.label(f"Are you sure you want to delete {kind_label} '{item_name}'?").classes(
+            "text-sm py-1 break-words"
+        )
+
+        def _confirm() -> None:
+            dialog.close()
+            on_confirm()
+
+        with ui.row().classes("w-full items-center justify-end gap-2 pt-1"):
+            ui.button("Cancel", on_click=dialog.close).props("outline dense no-caps").classes("px-3")
+            ui.button(
+                "Delete",
+                icon="delete_forever",
+                on_click=_confirm,
+            ).props("unelevated dense no-caps color=negative").classes("px-3")
+
+    dialog.open()
 
 
 def page_title_bar(

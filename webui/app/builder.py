@@ -1059,15 +1059,156 @@ def build_reverse_proxy_declaration(ui_state: dict[str, Any], store: RedisStore)
     return _clean_empty(validated.model_dump(exclude_none=True))
 
 
+def build_stream_declaration(ui_state: dict[str, Any], store: RedisStore) -> dict[str, Any]:
+    """Compile a Layer 4 TCP/UDP Stream deployment into v5.7 ``.declaration``."""
+    acc = _ProfileAccumulator(store)
+    l4_upstreams_in = ui_state.get("layer4_upstreams") or ui_state.get("upstreams") or []
+    l4_servers_in = ui_state.get("layer4_servers") or ui_state.get("servers") or []
+    l4_logformats_in = ui_state.get("logformats") or []
+
+    l4_ups_out: list[dict[str, Any]] = []
+    l4_upstream_server_auths: dict[str, dict[str, Any]] = {}
+
+    for u in l4_upstreams_in:
+        u_name = str(u.get("name") or "").strip()
+        if not u_name:
+            continue
+        u_res = str(u.get("resolver") or "").strip()
+        if u_res:
+            acc.include_resolver(u_res)
+        origins_out = []
+        for orig in u.get("origins") or []:
+            srv_addr = str(orig.get("server") or "").strip()
+            if not srv_addr:
+                continue
+            origins_out.append(
+                {
+                    "server": srv_addr,
+                    "weight": int(orig.get("weight") or 1),
+                    "max_fails": int(orig.get("max_fails") if orig.get("max_fails") is not None else 1),
+                    "fail_timeout": str(orig.get("fail_timeout") or "10s").strip(),
+                    "max_conns": int(orig.get("max_conns") or 0),
+                    "slow_start": str(orig.get("slow_start") or "0").strip(),
+                    "backup": bool(orig.get("backup", False)),
+                }
+            )
+        u_obj: dict[str, Any] = {"name": u_name, "origin": origins_out}
+        if u_res:
+            u_obj["resolver"] = u_res
+
+        snip_mode = str(u.get("snippet_mode") or "none").strip().lower()
+        snip_raw = str(u.get("snippet_content") if snip_mode != "url" else u.get("snippet_url") or "").strip()
+        if not snip_raw and u.get("snippet"):
+            snip_raw = str(u.get("snippet") or "").strip()
+        if snip_mode != "none" and snip_raw:
+            sauth = str(u.get("snippet_server_auth") or "").strip() if snip_mode == "url" else ""
+            if sauth:
+                acc.include_server_auth(sauth)
+                l4_upstream_server_auths[sauth] = acc.auth_server[sauth]
+            u_obj["snippet"] = _to_sot_object(snip_raw, sauth)
+
+        l4_ups_out.append(u_obj)
+
+    l4_srvs_out: list[dict[str, Any]] = []
+    for s in l4_servers_in:
+        s_name = str(s.get("name") or "").strip()
+        if not s_name:
+            continue
+        s_res = str(s.get("resolver") or "").strip()
+        if s_res:
+            acc.include_resolver(s_res)
+        listen_in = s.get("listen") or {}
+        protocol = str(listen_in.get("protocol") or "tcp").strip().lower()
+        l4_listen: dict[str, Any] = {
+            "address": str(listen_in.get("address") or "").strip(),
+            "protocol": protocol,
+        }
+        if listen_in.get("tls_enabled") and protocol == "tcp":
+            cert = str(listen_in.get("certificate") or "").strip()
+            key = str(listen_in.get("key") or "").strip()
+            acc.include_certificate(cert)
+            acc.include_certificate(key)
+            tls_obj: dict[str, Any] = {"certificate": cert, "key": key}
+            ciphers = str(listen_in.get("ciphers") or "").strip()
+            if ciphers:
+                tls_obj["ciphers"] = ciphers
+            protos = [str(p).strip() for p in (listen_in.get("protocols") or []) if str(p).strip()]
+            if protos:
+                tls_obj["protocols"] = protos
+            mtls_prof = str(listen_in.get("mtls_profile") or "").strip()
+            if mtls_prof:
+                acc.include_client_auth(mtls_prof)
+                tls_obj["authentication"] = {"client": [{"profile": mtls_prof}]}
+            l4_listen["tls"] = tls_obj
+
+        s_obj: dict[str, Any] = {
+            "name": s_name,
+            "listen": l4_listen,
+            "upstream": str(s.get("upstream") or "").strip(),
+        }
+        if s_res:
+            s_obj["resolver"] = s_res
+
+        s_snip_mode = str(s.get("snippet_mode") or "none").strip().lower()
+        s_snip_raw = str(s.get("snippet_content") if s_snip_mode != "url" else s.get("snippet_url") or "").strip()
+        if not s_snip_raw and s.get("snippet"):
+            s_snip_raw = str(s.get("snippet") or "").strip()
+        if s_snip_mode != "none" and s_snip_raw:
+            s_auth = str(s.get("snippet_server_auth") or "").strip() if s_snip_mode == "url" else ""
+            if s_auth:
+                acc.include_server_auth(s_auth)
+            s_obj["snippet"] = _to_sot_object(s_snip_raw, s_auth)
+
+        l4_srvs_out.append(s_obj)
+
+    if not l4_ups_out and not l4_srvs_out:
+        raise ValueError("Configure at least one Stream TCP/UDP server or upstream pool.")
+
+    layer4_block: dict[str, Any] = {}
+    if l4_ups_out:
+        layer4_block["upstreams"] = l4_ups_out
+    if l4_srvs_out:
+        layer4_block["servers"] = l4_srvs_out
+    if l4_upstream_server_auths:
+        layer4_block["authentication"] = {"server": list(l4_upstream_server_auths.values())}
+
+    logformats_out = []
+    for lf in l4_logformats_in:
+        lf_name = str(lf.get("name") or "").strip()
+        lf_fmt = str(lf.get("format") or "").strip()
+        if lf_name and lf_fmt:
+            logformats_out.append(
+                {
+                    "name": lf_name,
+                    "escape": str(lf.get("escape") or "default").strip(),
+                    "format": lf_fmt,
+                }
+            )
+    if logformats_out:
+        layer4_block["logformats"] = logformats_out
+
+    decl: dict[str, Any] = {"layer4": layer4_block}
+    decl = acc.apply_to_declaration(decl)
+
+    sem_errors = validate_declaration_semantics(decl)
+    if sem_errors:
+        raise ValueError("Declaration validation errors: " + "; ".join(sem_errors))
+
+    validated = Declaration.model_validate(decl)
+    return _clean_empty(validated.model_dump(exclude_none=True))
+
+
 def resolve_deployment_declaration(deployment: dict[str, Any], store: RedisStore) -> dict[str, Any]:
     """Re-compile a saved deployment against current Redis profiles when ui_state is present,
     falling back to its persisted ``declaration`` snapshot if needed."""
     ui_state = deployment.get("ui_state")
     use_case = deployment.get("use_case")
-    if ui_state and use_case in ("api_gateway", "reverse_proxy"):
+    if ui_state and use_case in ("api_gateway", "reverse_proxy", "stream"):
         try:
             if use_case == "api_gateway":
                 return build_api_gateway_declaration(ui_state, store)
+            if use_case == "stream":
+                return build_stream_declaration(ui_state, store)
             return build_reverse_proxy_declaration(ui_state, store)
         except Exception:
             # If an external URL or deleted profile prevents live recompilation, serve persisted declaration

@@ -6,7 +6,7 @@ import asyncio
 
 import pytest
 from nicegui import ui
-from nicegui.testing import user_simulation
+from nicegui.testing import UserInteraction, user_simulation
 
 from app.store import RedisStore
 from app.ui.shell import mount_spa_page
@@ -21,8 +21,10 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
         await user.should_see("Output Profiles (.output)")
         await user.should_see("Profiles")
 
-        # Verify contextual tooltips are rendered on input fields and GitOps Sync Interval defaults to 0
-        assert len(list(user.find(ui.tooltip).elements)) >= 8
+        # Verify contextual tooltips are rendered above the field/pointer and GitOps Sync Interval defaults to 0
+        tooltips = list(user.find(ui.tooltip).elements)
+        assert len(tooltips) >= 8
+        assert all(t._props.get("anchor") == "top middle" and t._props.get("self") == "bottom middle" for t in tooltips)
 
         # Save default Output Profile via UI button
         user.find(kind=ui.button, content="Save Output Profile to Redis").click()
@@ -94,10 +96,44 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
         await user.should_see("Saved in Redis (1)")
         assert len(fake_store.list_deployments("reverse_proxy")) == 1
 
-        # Navigate to Saved Deployments & Full Composer
+        # Navigate to Stream (TCP / UDP) Builder, save deployment, and test delete confirmation popup
+        user.find(kind=ui.button, content="Stream (TCP / UDP)").click()
+        await user.should_see("Stream Servers Builder (TCP / UDP)")
+        await user.should_see("Saved in Redis (0)")
+        user.find(kind=ui.button, content="Save Deployment to Redis").click()
+        await user.should_see("Update Deployment")
+        await user.should_see("Saved in Redis (1)")
+        assert len(fake_store.list_deployments("stream")) == 1
+
+        # Click the delete button inside "Saved in Redis (1)" and verify confirmation popup blocks accidental deletion
+        saved_card = next(
+            el for el in user.find(ui.card).elements if any("Saved in Redis" in str(getattr(c, "text", "")) for c in el.descendants())
+        )
+        del_btn = next(
+            b for b in saved_card.descendants() if isinstance(b, ui.button) and b._props.get("icon") == "delete_outline"
+        )
+        UserInteraction(user, {del_btn}, ui.button).click()
+        await user.should_see("Confirm Deletion")
+        # Cancel keeps the deployment intact in Redis
+        user.find(kind=ui.button, content="Cancel").click()
+        assert len(fake_store.list_deployments("stream")) == 1
+
+        # Open confirmation dialog again and confirm deletion, then re-save for the Composer test
+        UserInteraction(user, {del_btn}, ui.button).click()
+        await user.should_see("Confirm Deletion")
+        user.find(kind=ui.button, content="Delete").click()
+        await user.should_see("Saved in Redis (0)")
+        assert len(fake_store.list_deployments("stream")) == 0
+        user.find(kind=ui.button, content="Save Deployment to Redis").click()
+        await user.should_see("Saved in Redis (1)")
+        assert len(fake_store.list_deployments("stream")) == 1
+
+        # Navigate to Saved Deployments & Full Composer (Persisted Deployments in Redis at top)
         user.find(kind=ui.button, content="Saved & Full Composer").click()
         await user.should_see("Saved Deployments & Full Declaration Composer")
+        await user.should_see("Persisted Deployments in Redis (3)")
         await user.should_see("Full Declarative JSON Composer")
         await user.should_see("Petstore API Gateway")
         await user.should_see("Web App Reverse Proxy & Load Balancer")
+        await user.should_see("TCP & UDP Stream Load Balancer")
         await asyncio.sleep(0.05)
