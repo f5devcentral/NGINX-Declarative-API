@@ -365,7 +365,7 @@ def render_rplb_view(
             client_auth_names = [p["name"] for p in all_auth if p.get("subtype") == "client"]
             mtls_auth_names = [
                 p["name"] for p in all_auth if p.get("subtype") == "client" and (p.get("data") or {}).get("type") == "mtls"
-            ] or client_auth_names
+            ]
             server_auth_names = [p["name"] for p in all_auth if p.get("subtype") == "server"]
             authz_names = [p["name"] for p in store.list_profiles("authorization")]
             rl_names = [p["name"] for p in store.list_profiles("rate_limit")]

@@ -340,8 +340,9 @@ def render_tls_listener_fields(
         key_opts[cur_key] = cur_key
 
     mtls_opts: dict[str, str] = {"": "(None)"} | {m: m for m in mtls_names if m}
-    if cur_mtls and cur_mtls not in mtls_opts:
-        mtls_opts[cur_mtls] = cur_mtls
+    if cur_mtls not in mtls_opts:
+        cur_mtls = ""
+        listen_dict["mtls_profile"] = ""
 
     proto_choices = list(dict.fromkeys(["TLSv1", "TLSv1.1", "TLSv1.2", "TLSv1.3", *cur_protos]))
 

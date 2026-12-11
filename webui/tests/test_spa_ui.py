@@ -211,18 +211,37 @@ async def test_stream_builder_upstream_rename_and_delete_keeps_listeners_synced(
 
 @pytest.mark.asyncio
 async def test_tls_toggle_all_builders_and_in_place_deployment_update(fake_store: RedisStore) -> None:
-    """Verify Composer menu section, L4 removal from RP/LB, crash-free TLS panels, and in-place Update Deployment."""
+    """Verify Composer menu section, L4 removal from RP/LB, crash-free TLS panels, mTLS-only filter, and in-place Update Deployment."""
+    # Seed one JWT client auth profile and one mTLS client auth profile to verify strict mTLS dropdown filtering
+    fake_store.save_profile(
+        category="authentication",
+        name="jwt_only_prof",
+        subtype="client",
+        data={"name": "jwt_only_prof", "type": "jwt", "jwt": {"realm": "API", "key": "https://idp.example.com/jwks.json"}},
+    )
+    fake_store.save_profile(
+        category="authentication",
+        name="mtls_only_prof",
+        subtype="client",
+        data={"name": "mtls_only_prof", "type": "mtls", "mtls": {"enabled": "on", "client_certificates": "ca_bundle"}},
+    )
+
     async with user_simulation() as user:
         mount_spa_page(fake_store)
         await user.open("/")
         await user.should_see("Composer")
 
-        # 1. API Gateway: toggle TLS ON (even with 0 certs in Redis) -> full TLS panel appears without closing form
+        # 1. API Gateway: toggle TLS ON (even with 0 certs in Redis) -> full TLS panel appears & mTLS dropdown lists ONLY mTLS profiles
         user.find(kind=ui.button, content="API Gateway").click()
         user.find(kind=ui.switch, content="TLS / HTTPS").click()
         await user.should_see("TLS Termination Settings (Certificate, Key, Protocols & Ciphers)")
         await user.should_see("SSL Ciphers (optional)")
         await user.should_see("2. OpenAPI / Swagger Specification (OAS 2.0, 3.0.x, 3.1.x, 3.2.x)")
+        agw_mtls_sel = next(
+            s for s in user.find(ui.select).elements if s._props.get("label") == "Client mTLS Profile (optional)"
+        )
+        assert set(agw_mtls_sel.options.keys()) == {"", "mtls_only_prof"}
+        assert "jwt_only_prof" not in agw_mtls_sel.options
         user.find(kind=ui.switch, content="TLS / HTTPS").click()  # turn back off and save
         user.find(kind=ui.button, content="Save Deployment to Redis").click()
         await user.should_see("Update Deployment")
@@ -256,18 +275,26 @@ async def test_tls_toggle_all_builders_and_in_place_deployment_update(fake_store
         assert updated_agw[0]["id"] == orig_id
         assert updated_agw[0]["name"] == "Petstore API Gateway v2"
 
-        # 2. Reverse Proxy / LB: Layer 4 mode removed, and TLS Termination switch opens TLS panel cleanly
+        # 2. Reverse Proxy / LB: Layer 4 mode removed, TLS panel opens cleanly, and mTLS dropdown lists ONLY mTLS profiles
         user.find(kind=ui.button, content="Reverse Proxy / LB").click()
         await user.should_not_see("Layer 4 TCP / UDP Stream")
         user.find(kind=ui.switch, content="TLS Termination").click()
         await user.should_see("TLS Termination Settings (Certificate, Key, Protocols & Ciphers)")
         await user.should_see("SSL Ciphers (optional)")
         await user.should_see("Routing Locations (1)")
+        rp_mtls_sel = next(
+            s for s in user.find(ui.select).elements if s._props.get("label") == "Client mTLS Profile (optional)"
+        )
+        assert set(rp_mtls_sel.options.keys()) == {"", "mtls_only_prof"}
 
-        # 3. Stream (TCP / UDP): TLS Termination switch opens TLS panel cleanly without hiding listeners
+        # 3. Stream (TCP / UDP): TLS panel opens cleanly and mTLS dropdown lists ONLY mTLS profiles
         user.find(kind=ui.button, content="Stream (TCP / UDP)").click()
         user.find(kind=ui.switch, content="TLS Termination (SSL over TCP)").click()
         await user.should_see("TLS Termination Settings (Certificate, Key, Protocols & Ciphers)")
         await user.should_see("SSL Ciphers (optional)")
         await user.should_see("Stream Listener #2")
+        st_mtls_sel = next(
+            s for s in user.find(ui.select).elements if s._props.get("label") == "Client mTLS Profile (optional)"
+        )
+        assert set(st_mtls_sel.options.keys()) == {"", "mtls_only_prof"}
         await asyncio.sleep(0.05)
