@@ -16,6 +16,7 @@ from app.ui.theme import (
     format_ui_error,
     nd_badge,
     page_title_bar,
+    render_tls_listener_fields,
     select_opts_with_value,
 )
 
@@ -66,6 +67,8 @@ def default_rplb_state() -> dict[str, Any]:
                     "tls_enabled": False,
                     "certificate": "",
                     "key": "",
+                    "ciphers": "",
+                    "protocols": ["TLSv1.2", "TLSv1.3"],
                     "mtls_profile": "",
                 },
                 "client_auth_profiles": [],
@@ -118,8 +121,6 @@ def default_rplb_state() -> dict[str, Any]:
                 ],
             }
         ],
-        "layer4_upstreams": [],
-        "layer4_servers": [],
     }
 
 
@@ -131,40 +132,40 @@ def render_rplb_view(
     is_dark_getter: Callable[[], bool],
     register_editor: Callable[[Any], None],
 ) -> None:
-    """Render the Reverse Proxy / Load Balancer (HTTP L7 & Stream L4) builder."""
+    """Render the HTTP / HTTPS Reverse Proxy & Load Balancer builder."""
     state = default_rplb_state()
     if initial_deployment and initial_deployment.get("use_case") == "reverse_proxy":
         saved_ui = copy.deepcopy(initial_deployment.get("ui_state") or {})
         if saved_ui:
             for k, v in saved_ui.items():
-                state[k] = v
+                if k not in ("layer4_upstreams", "layer4_servers"):
+                    state[k] = v
         state["deployment_id"] = initial_deployment["id"]
         state["deployment_name"] = initial_deployment.get("name", state["deployment_name"])
         state["deployment_description"] = initial_deployment.get("description", "")
 
-    active_layer = {"tab": "l7"}
-    save_btn_ref: dict[str, Any] = {"btn": None}
+    actions_box: dict[str, Any] = {"row": None}
 
     def _reset_new() -> None:
         state.clear()
         state.update(default_rplb_state())
-        if save_btn_ref["btn"] is not None:
-            save_btn_ref["btn"].set_text("Save Deployment to Redis")
+        _rebuild_actions()
         _rebuild_saved_list()
         _rebuild_form()
         _refresh_preview()
 
     def _load_saved_deployment(rec: dict[str, Any]) -> None:
+        fresh = store.get_deployment(rec["id"]) or rec
         state.clear()
         state.update(default_rplb_state())
-        saved_ui = copy.deepcopy(rec.get("ui_state") or {})
+        saved_ui = copy.deepcopy(fresh.get("ui_state") or {})
         for k, v in saved_ui.items():
-            state[k] = v
-        state["deployment_id"] = rec["id"]
-        state["deployment_name"] = rec.get("name", state["deployment_name"])
-        state["deployment_description"] = rec.get("description", "")
-        if save_btn_ref["btn"] is not None:
-            save_btn_ref["btn"].set_text("Update Deployment")
+            if k not in ("layer4_upstreams", "layer4_servers"):
+                state[k] = v
+        state["deployment_id"] = fresh["id"]
+        state["deployment_name"] = fresh.get("name", state["deployment_name"])
+        state["deployment_description"] = fresh.get("description", "")
+        _rebuild_actions()
         _rebuild_saved_list()
         _rebuild_form()
         _refresh_preview()
@@ -173,32 +174,35 @@ def render_rplb_view(
         store.delete_deployment(did)
         if state.get("deployment_id") == did:
             state["deployment_id"] = ""
-            if save_btn_ref["btn"] is not None:
-                save_btn_ref["btn"].set_text("Save Deployment to Redis")
         ui.notify("Reverse Proxy / LB deployment deleted from Redis.", type="info")
+        _rebuild_actions()
         _rebuild_saved_list()
         _rebuild_form()
         _refresh_preview()
         on_data_changed()
 
-    def _save_deployment() -> None:
+    def _save_deployment(as_copy: bool = False) -> None:
         if not str(state["deployment_name"]).strip():
             ui.notify("Deployment name is required.", type="negative")
             return
         try:
+            target_id = None if as_copy else (str(state.get("deployment_id") or "").strip() or None)
+            target_name = f"{state['deployment_name']} (Copy)" if as_copy else state["deployment_name"]
+            is_update = target_id is not None
             compiled = build_reverse_proxy_declaration(state, store)
             saved = store.save_deployment(
-                name=state["deployment_name"],
+                name=target_name,
                 use_case="reverse_proxy",
                 declaration=compiled,
                 ui_state=copy.deepcopy(state),
                 description=state["deployment_description"],
-                deployment_id=state["deployment_id"] or None,
+                deployment_id=target_id,
             )
             state["deployment_id"] = saved["id"]
-            if save_btn_ref["btn"] is not None:
-                save_btn_ref["btn"].set_text("Update Deployment")
-            ui.notify(f"Reverse Proxy / LB '{saved['name']}' saved to Redis (ID: {saved['id'][:8]}...)", type="positive")
+            state["deployment_name"] = saved["name"]
+            verb = "Updated" if is_update else "Saved"
+            ui.notify(f"{verb} Reverse Proxy / LB '{saved['name']}' (ID: {saved['id'][:8]}...)", type="positive")
+            _rebuild_actions()
             _rebuild_saved_list()
             _rebuild_form()
             _refresh_preview()
@@ -207,21 +211,32 @@ def render_rplb_view(
         except Exception as exc:
             ui.notify(format_ui_error(exc), type="negative")
 
-    def _render_actions() -> None:
-        ui.button("New LB / Proxy", icon="add", on_click=_reset_new).props("outline no-caps dense")
-        save_btn_ref["btn"] = (
+    def _rebuild_actions() -> None:
+        row = actions_box.get("row")
+        if row is None:
+            return
+        row.clear()
+        with row:
+            ui.button("New LB / Proxy", icon="add", on_click=_reset_new).props("outline no-caps dense")
+            if state.get("deployment_id"):
+                ui.button(
+                    "Save as Copy",
+                    icon="content_copy",
+                    on_click=lambda: _save_deployment(as_copy=True),
+                ).props("outline no-caps dense")
             ui.button(
-                "Update Deployment" if state["deployment_id"] else "Save Deployment to Redis",
+                "Update Deployment" if state.get("deployment_id") else "Save Deployment to Redis",
                 icon="save",
-                on_click=_save_deployment,
-            )
-            .props("unelevated no-caps color=primary dense")
-            .classes("px-3")
-        )
+                on_click=lambda: _save_deployment(as_copy=False),
+            ).props("unelevated no-caps color=primary dense").classes("px-3")
+
+    def _render_actions() -> None:
+        actions_box["row"] = ui.row().classes("items-center gap-2")
+        _rebuild_actions()
 
     page_title_bar(
         title="Reverse Proxy & Load Balancer Builder",
-        subtitle="Configure L7 HTTP/HTTPS virtual servers, origin pools, stickiness, health checks, headers, and L4 TCP/UDP streams.",
+        subtitle="Configure HTTP/HTTPS virtual servers, origin pools, session stickiness, active health checks, headers, and security profiles.",
         icon="alt_route",
         actions=_render_actions,
     )
@@ -261,9 +276,9 @@ def render_rplb_view(
                         is_sel = item["id"] == state.get("deployment_id")
                         b_cls = "border-emerald-500/60" if is_sel else ""
                         ui_st = item.get("ui_state") or {}
-                        l7_cnt = len(ui_st.get("http_servers") or [])
-                        l4_cnt = len(ui_st.get("layer4_servers") or [])
-                        badge_txt = f"reverse_proxy · {l7_cnt} L7 / {l4_cnt} L4"
+                        srv_cnt = len(ui_st.get("http_servers") or [])
+                        up_cnt = len(ui_st.get("http_upstreams") or [])
+                        badge_txt = f"reverse_proxy · {srv_cnt} Servers / {up_cnt} Upstreams"
                         with ui.row().classes(
                             f"w-full items-center justify-between nd-subcard px-3 py-2 gap-2 {b_cls}"
                         ):
@@ -273,6 +288,8 @@ def render_rplb_view(
                                 with ui.row().classes("items-center gap-2"):
                                     ui.label(item["name"]).classes("text-sm font-semibold")
                                     nd_badge(badge_txt, variant="sky", extra_classes="text-[10px]")
+                                    if is_sel:
+                                        nd_badge("Editing", variant="emerald", extra_classes="text-[10px]")
                                 desc_part = f" · {item['description']}" if item.get("description") else ""
                                 ui.label(f"ID: {item['id'][:12]}...{desc_part}").classes("text-[11px] font-mono nd-muted")
 
@@ -346,6 +363,9 @@ def render_rplb_view(
         try:
             all_auth = store.list_profiles("authentication")
             client_auth_names = [p["name"] for p in all_auth if p.get("subtype") == "client"]
+            mtls_auth_names = [
+                p["name"] for p in all_auth if p.get("subtype") == "client" and (p.get("data") or {}).get("type") == "mtls"
+            ] or client_auth_names
             server_auth_names = [p["name"] for p in all_auth if p.get("subtype") == "server"]
             authz_names = [p["name"] for p in store.list_profiles("authorization")]
             rl_names = [p["name"] for p in store.list_profiles("rate_limit")]
@@ -357,7 +377,7 @@ def render_rplb_view(
             key_names = [p["name"] for p in all_certs if p.get("subtype") == "key"]
             cache_names = [p["name"] for p in store.list_profiles("cache")]
         except Exception:
-            client_auth_names = server_auth_names = authz_names = rl_names = []
+            client_auth_names = mtls_auth_names = server_auth_names = authz_names = rl_names = []
             resolver_names = waf_policy_names = cert_names = key_names = cache_names = []
 
         res_opts = {"": "(None)"} | {r: r for r in resolver_names}
@@ -370,7 +390,7 @@ def render_rplb_view(
             # Metadata Bar
             with ui.card().classes("nd-card w-full p-5 gap-3"):
                 with ui.row().classes("w-full items-center justify-between"):
-                    ui.label("Deployment Metadata & Traffic Layer").classes(
+                    ui.label("Deployment Metadata").classes(
                         "text-sm font-bold uppercase tracking-wider text-emerald-500"
                     )
                     if state["deployment_id"]:
@@ -391,18 +411,7 @@ def render_rplb_view(
                         "Optional summary notes describing this Reverse Proxy / Load Balancer topology."
                     )
 
-                ui.toggle(
-                    {
-                        "l7": f"Layer 7 HTTP / HTTPS ({len(state['http_servers'])} Servers · {len(state['http_upstreams'])} Upstreams)",
-                        "l4": f"Layer 4 TCP / UDP Stream ({len(state['layer4_servers'])} Servers · {len(state['layer4_upstreams'])} Upstreams)",
-                    },
-                    value=active_layer["tab"],
-                    on_change=lambda e: (active_layer.update({"tab": e.value}), _rebuild_form()),
-                ).props("no-caps unelevated toggle-color=primary").tooltip(
-                    "Switch between Layer 7 HTTP/HTTPS reverse proxying (.declaration.http) and Layer 4 TCP/UDP streams (.declaration.layer4)."
-                )
-
-            if active_layer["tab"] == "l7":
+            with ui.column().classes("w-full gap-4"):
                 # ---------------- HTTP UPSTREAMS ----------------
                 with ui.card().classes("nd-card w-full p-5 gap-3"):
                     with ui.row().classes("w-full items-center justify-between"):
@@ -621,7 +630,22 @@ def render_rplb_view(
                                     ).props("flat dense round color=negative")
 
                             # Listener & Server Security
-                            with ui.row().classes("w-full items-center gap-3 flex-wrap"):
+                            srv_listener_row = ui.row().classes("w-full items-center gap-3 flex-wrap")
+                            srv_tls_holder = ui.column().classes("w-full")
+
+                            def _render_srv_tls(s_obj: dict[str, Any] = srv, holder: Any = srv_tls_holder) -> None:
+                                holder.clear()
+                                if s_obj["listen"].get("tls_enabled"):
+                                    with holder:
+                                        render_tls_listener_fields(
+                                            listen_dict=s_obj["listen"],
+                                            cert_names=cert_names,
+                                            key_names=key_names,
+                                            mtls_names=mtls_auth_names,
+                                            on_change=_refresh_preview,
+                                        )
+
+                            with srv_listener_row:
                                 ui.input(
                                     "Listen Address/Port",
                                     placeholder="80 or 0.0.0.0:443",
@@ -644,12 +668,12 @@ def render_rplb_view(
                                 ui.switch(
                                     "TLS Termination",
                                     value=srv["listen"]["tls_enabled"],
-                                    on_change=lambda e, s=srv: (
+                                    on_change=lambda e, s=srv, h=srv_tls_holder: (
                                         s["listen"].update({"tls_enabled": bool(e.value)}),
-                                        _rebuild_form(),
+                                        _render_srv_tls(s, h),
                                         _refresh_preview(),
                                     ),
-                                ).tooltip("Enable HTTPS TLS termination using a Certificate & Private Key profile from Redis.")
+                                ).tooltip("Enable HTTPS TLS termination (Certificate, Private Key, TLS Protocols & Ciphers).")
                                 waf_opts = {"": "(Disabled)"} | {w: w for w in waf_policy_names}
                                 ui.select(
                                     options=waf_opts,
@@ -663,34 +687,7 @@ def render_rplb_view(
                                     "Optional server-wide F5 WAF Policy from Redis protecting all locations in this server."
                                 )
 
-                            if srv["listen"]["tls_enabled"]:
-                                sc_opts, sc_val = select_opts_with_value(cert_names, srv["listen"].get("certificate", ""))
-                                sk_opts, sk_val = select_opts_with_value(key_names, srv["listen"].get("key", ""))
-                                with ui.row().classes("w-full gap-3"):
-                                    ui.select(
-                                        options=sc_opts,
-                                        label="TLS Certificate Name *",
-                                        value=sc_val,
-                                        new_value_mode="add-unique",
-                                        on_change=lambda e, s=srv: (
-                                            s["listen"].update({"certificate": e.value or ""}),
-                                            _refresh_preview(),
-                                        ),
-                                    ).props("outlined dense").classes("flex-1").tooltip(
-                                        "TLS Certificate profile name from Profiles -> TLS (e.g. edge_tls_cert)."
-                                    )
-                                    ui.select(
-                                        options=sk_opts,
-                                        label="TLS Private Key Name *",
-                                        value=sk_val,
-                                        new_value_mode="add-unique",
-                                        on_change=lambda e, s=srv: (
-                                            s["listen"].update({"key": e.value or ""}),
-                                            _refresh_preview(),
-                                        ),
-                                    ).props("outlined dense").classes("flex-1").tooltip(
-                                        "TLS Private Key profile name from Profiles -> TLS (e.g. edge_tls_key)."
-                                    )
+                            _render_srv_tls()
 
                             # Locations inside Server
                             ui.separator()
@@ -968,185 +965,19 @@ def render_rplb_view(
                                                             _refresh_preview(),
                                                         ),
                                                     ).props("flat dense round size=xs color=negative")
-            else:
-                # ---------------- LAYER 4 TCP / UDP STREAM ----------------
-                l4_pool_names = [u.get("name", "") for u in state["layer4_upstreams"] if u.get("name")]
-                with ui.card().classes("nd-card w-full p-5 gap-3"):
-                    with ui.row().classes("w-full items-center justify-between"):
-                        ui.label("1. Layer 4 Stream Upstreams (.declaration.layer4.upstreams[])").classes(
-                            "text-sm font-bold uppercase tracking-wider text-emerald-500"
-                        )
-                        ui.button(
-                            "Add L4 Upstream",
-                            icon="add",
-                            on_click=lambda: (
-                                state["layer4_upstreams"].append(
-                                    {
-                                        "name": f"tcp_pool_{len(state['layer4_upstreams']) + 1}",
-                                        "resolver": "",
-                                        "origins": [
-                                            {
-                                                "server": "10.0.30.10:5432",
-                                                "weight": 1,
-                                                "max_fails": 1,
-                                                "fail_timeout": "10s",
-                                                "max_conns": 0,
-                                                "slow_start": "0",
-                                                "backup": False,
-                                            }
-                                        ],
-                                    }
-                                ),
-                                _rebuild_form(),
-                                _refresh_preview(),
-                            ),
-                        ).props("outline dense no-caps size=sm")
 
-                    if not state["layer4_upstreams"]:
-                        ui.label("No Layer 4 upstreams configured. Click 'Add L4 Upstream' to load-balance TCP/UDP backends.").classes(
-                            "text-xs nd-muted"
-                        )
-                    for u_idx, up in enumerate(state["layer4_upstreams"]):
-                        with ui.column().classes("w-full nd-subcard p-4 gap-2"):
-                            with ui.row().classes("w-full items-center gap-2"):
-                                ui.input(
-                                    "L4 Upstream Name *",
-                                    value=up["name"],
-                                    on_change=lambda e, u=up: (u.update({"name": e.value}), _refresh_preview()),
-                                ).props("outlined dense").classes("flex-1").tooltip(
-                                    "Unique NGINX stream upstream pool identifier referenced by Layer 4 listeners (e.g. tcp_pool_1, pg_cluster)."
-                                )
-                                ui.select(
-                                    options=res_opts,
-                                    label="DNS Resolver (Redis)",
-                                    value=up.get("resolver", "") if up.get("resolver", "") in res_opts else "",
-                                    on_change=lambda e, u=up: (u.update({"resolver": e.value or ""}), _refresh_preview()),
-                                ).props("outlined dense").classes("w-56").tooltip(
-                                    "Optional DNS Resolver profile from Redis for resolving FQDN stream origins."
-                                )
-                                ui.button(
-                                    "Add Origin",
-                                    icon="add",
-                                    on_click=lambda _, u=up: (
-                                        u["origins"].append(
-                                            {"server": "10.0.30.11:5432", "weight": 1, "max_fails": 1, "fail_timeout": "10s", "max_conns": 0, "slow_start": "0", "backup": False}
-                                        ),
-                                        _rebuild_form(),
-                                        _refresh_preview(),
-                                    ),
-                                ).props("flat dense no-caps size=sm color=primary")
-                                ui.button(
-                                    icon="delete_outline",
-                                    on_click=lambda _, i=u_idx: (
-                                        state["layer4_upstreams"].pop(i),
-                                        _rebuild_form(),
-                                        _refresh_preview(),
-                                    ),
-                                ).props("flat dense round color=negative")
-
-                            for o_idx, orig in enumerate(up["origins"]):
-                                with ui.row().classes("w-full items-center gap-2"):
-                                    ui.input(
-                                        "Origin host:port *",
-                                        value=orig["server"],
-                                        on_change=lambda e, o=orig: (o.update({"server": e.value}), _refresh_preview()),
-                                    ).props("outlined dense").classes("flex-1").tooltip(
-                                        "Backend TCP/UDP server IP:port or FQDN:port (e.g. 10.0.30.10:5432 or db-primary.internal:5432)."
-                                    )
-                                    ui.number(
-                                        "Weight",
-                                        min=1,
-                                        value=orig["weight"],
-                                        on_change=lambda e, o=orig: (o.update({"weight": int(e.value or 1)}), _refresh_preview()),
-                                    ).props("outlined dense").classes("w-24").tooltip(
-                                        "Relative connection load-balancing weight (default 1, e.g. 2)."
-                                    )
-                                    ui.checkbox(
-                                        "Backup",
-                                        value=orig["backup"],
-                                        on_change=lambda e, o=orig: (o.update({"backup": bool(e.value)}), _refresh_preview()),
-                                    ).tooltip("Mark origin as standby backup used only when primary origins are down.")
-                                    if len(up["origins"]) > 1:
-                                        ui.button(
-                                            icon="close",
-                                            on_click=lambda _, u=up, i=o_idx: (
-                                                u["origins"].pop(i),
-                                                _rebuild_form(),
-                                                _refresh_preview(),
-                                            ),
-                                        ).props("flat dense round size=sm color=negative")
-
-                with ui.card().classes("nd-card w-full p-5 gap-3"):
-                    with ui.row().classes("w-full items-center justify-between"):
-                        ui.label("2. Layer 4 TCP / UDP Stream Listeners (.declaration.layer4.servers[])").classes(
-                            "text-sm font-bold uppercase tracking-wider text-emerald-500"
-                        )
-                        ui.button(
-                            "Add L4 Server",
-                            icon="add",
-                            on_click=lambda: (
-                                state["layer4_servers"].append(
-                                    {
-                                        "name": f"l4_srv_{len(state['layer4_servers']) + 1}",
-                                        "resolver": "",
-                                        "upstream": l4_pool_names[0] if l4_pool_names else "",
-                                        "listen": {"address": "5432", "protocol": "tcp", "tls_enabled": False, "certificate": "", "key": ""},
-                                    }
-                                ),
-                                _rebuild_form(),
-                                _refresh_preview(),
-                            ),
-                        ).props("outline dense no-caps size=sm")
-
-                    for s_idx, lsrv in enumerate(state["layer4_servers"]):
-                        with ui.row().classes("w-full nd-subcard p-4 items-center gap-2 flex-wrap"):
-                            ui.input(
-                                "Server Name *",
-                                value=lsrv["name"],
-                                on_change=lambda e, s=lsrv: (s.update({"name": e.value}), _refresh_preview()),
-                            ).props("outlined dense").classes("w-44").tooltip(
-                                "Unique Layer 4 stream server identifier (e.g. l4_srv_1, pg_listener)."
-                            )
-                            ui.input(
-                                "Listen Address:Port *",
-                                placeholder="5432 or 0.0.0.0:5432",
-                                value=lsrv["listen"]["address"],
-                                on_change=lambda e, s=lsrv: (
-                                    s["listen"].update({"address": e.value}),
-                                    _refresh_preview(),
-                                ),
-                            ).props("outlined dense").classes("w-44").tooltip(
-                                "Port or IP:port bound by the stream listener; port is mandatory for Layer 4 (e.g. 5432 or 0.0.0.0:5353)."
-                            )
-                            ui.select(
-                                options=["tcp", "udp"],
-                                label="Protocol",
-                                value=lsrv["listen"]["protocol"],
-                                on_change=lambda e, s=lsrv: (
-                                    s["listen"].update({"protocol": e.value}),
-                                    _refresh_preview(),
-                                ),
-                            ).props("outlined dense").classes("w-28").tooltip(
-                                "Transport-layer protocol handled by this stream listener: 'tcp' or 'udp'."
-                            )
-                            l4_opts, l4_val = select_opts_with_value(l4_pool_names, lsrv.get("upstream", ""))
-                            ui.select(
-                                options=l4_opts,
-                                label="Target L4 Upstream *",
-                                value=l4_val,
-                                new_value_mode="add-unique",
-                                on_change=lambda e, s=lsrv: (s.update({"upstream": e.value or ""}), _refresh_preview()),
-                            ).props("outlined dense").classes("flex-1 min-w-[160px]").tooltip(
-                                "Name of a Layer 4 Upstream Pool defined above (without http:// prefix, e.g. tcp_pool_1)."
-                            )
-                            ui.button(
-                                icon="delete_outline",
-                                on_click=lambda _, i=s_idx: (
-                                    state["layer4_servers"].pop(i),
-                                    _rebuild_form(),
-                                    _refresh_preview(),
-                                ),
-                            ).props("flat dense round color=negative")
+            with ui.row().classes("w-full items-center justify-end gap-2 pt-1"):
+                if state.get("deployment_id"):
+                    ui.button(
+                        "Save as Copy",
+                        icon="content_copy",
+                        on_click=lambda: _save_deployment(as_copy=True),
+                    ).props("outline no-caps")
+                ui.button(
+                    "Update Deployment" if state.get("deployment_id") else "Save Deployment to Redis",
+                    icon="save",
+                    on_click=lambda: _save_deployment(as_copy=False),
+                ).props("unelevated no-caps color=primary").classes("px-4")
 
     _rebuild_saved_list()
     _rebuild_form()

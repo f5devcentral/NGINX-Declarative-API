@@ -207,3 +207,67 @@ async def test_stream_builder_upstream_rename_and_delete_keeps_listeners_synced(
         assert saved[0]["declaration"]["layer4"]["upstreams"][0]["name"] == "dns_pool"
         assert saved[0]["declaration"]["layer4"]["servers"][0]["upstream"] == "dns_pool"
         await asyncio.sleep(0.05)
+
+
+@pytest.mark.asyncio
+async def test_tls_toggle_all_builders_and_in_place_deployment_update(fake_store: RedisStore) -> None:
+    """Verify Composer menu section, L4 removal from RP/LB, crash-free TLS panels, and in-place Update Deployment."""
+    async with user_simulation() as user:
+        mount_spa_page(fake_store)
+        await user.open("/")
+        await user.should_see("Composer")
+
+        # 1. API Gateway: toggle TLS ON (even with 0 certs in Redis) -> full TLS panel appears without closing form
+        user.find(kind=ui.button, content="API Gateway").click()
+        user.find(kind=ui.switch, content="TLS / HTTPS").click()
+        await user.should_see("TLS Termination Settings (Certificate, Key, Protocols & Ciphers)")
+        await user.should_see("SSL Ciphers (optional)")
+        await user.should_see("2. OpenAPI / Swagger Specification (OAS 2.0, 3.0.x, 3.1.x, 3.2.x)")
+        user.find(kind=ui.switch, content="TLS / HTTPS").click()  # turn back off and save
+        user.find(kind=ui.button, content="Save Deployment to Redis").click()
+        await user.should_see("Update Deployment")
+        orig_agw = fake_store.list_deployments("api_gateway")
+        assert len(orig_agw) == 1
+        orig_id = orig_agw[0]["id"]
+
+        # Click 'New API Gateway' -> button resets to 'Save Deployment to Redis'
+        user.find(kind=ui.button, content="New API Gateway").click()
+        await user.should_see("Save Deployment to Redis")
+
+        # Click 'edit' icon on the existing deployment in 'Saved in Redis (1)' -> becomes 'Update Deployment' and updates in-place
+        saved_card = next(
+            el for el in user.find(ui.card).elements if any("Saved in Redis" in str(getattr(c, "text", "")) for c in el.descendants())
+        )
+        edit_btn = next(
+            b for b in saved_card.descendants() if isinstance(b, ui.button) and b._props.get("icon") == "edit"
+        )
+        UserInteraction(user, {edit_btn}, ui.button).click()
+        await user.should_see("Update Deployment")
+        await user.should_not_see("Save Deployment to Redis")
+
+        dep_name_inp = next(
+            inp for inp in user.find(ui.input).elements if inp._props.get("label") == "Deployment Name *"
+        )
+        dep_name_inp.set_value("Petstore API Gateway v2")
+        user.find(kind=ui.button, content="Update Deployment").click()
+
+        updated_agw = fake_store.list_deployments("api_gateway")
+        assert len(updated_agw) == 1  # updated in-place, NOT duplicated!
+        assert updated_agw[0]["id"] == orig_id
+        assert updated_agw[0]["name"] == "Petstore API Gateway v2"
+
+        # 2. Reverse Proxy / LB: Layer 4 mode removed, and TLS Termination switch opens TLS panel cleanly
+        user.find(kind=ui.button, content="Reverse Proxy / LB").click()
+        await user.should_not_see("Layer 4 TCP / UDP Stream")
+        user.find(kind=ui.switch, content="TLS Termination").click()
+        await user.should_see("TLS Termination Settings (Certificate, Key, Protocols & Ciphers)")
+        await user.should_see("SSL Ciphers (optional)")
+        await user.should_see("Routing Locations (1)")
+
+        # 3. Stream (TCP / UDP): TLS Termination switch opens TLS panel cleanly without hiding listeners
+        user.find(kind=ui.button, content="Stream (TCP / UDP)").click()
+        user.find(kind=ui.switch, content="TLS Termination (SSL over TCP)").click()
+        await user.should_see("TLS Termination Settings (Certificate, Key, Protocols & Ciphers)")
+        await user.should_see("SSL Ciphers (optional)")
+        await user.should_see("Stream Listener #2")
+        await asyncio.sleep(0.05)

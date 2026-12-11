@@ -18,7 +18,7 @@ from app.ui.theme import (
     format_ui_error,
     nd_badge,
     page_title_bar,
-    select_opts_with_value,
+    render_tls_listener_fields,
 )
 
 SAMPLE_PETSTORE_OAS31 = """openapi: 3.1.0
@@ -221,31 +221,30 @@ def render_apigw_view(
 
     _run_spec_validation(notify_user=False)
 
-    save_btn_ref: dict[str, Any] = {"btn": None}
+    actions_box: dict[str, Any] = {"row": None}
 
     def _reset_new() -> None:
         state.clear()
         state.update(default_apigw_state())
         expansion_state.update({"devportal": False, "telemetry": False})
-        if save_btn_ref["btn"] is not None:
-            save_btn_ref["btn"].set_text("Save Deployment to Redis")
         _run_spec_validation(False)
+        _rebuild_actions()
         _rebuild_saved_list()
         _rebuild_form()
         _refresh_preview()
 
     def _load_saved_deployment(rec: dict[str, Any]) -> None:
+        fresh = store.get_deployment(rec["id"]) or rec
         state.clear()
         state.update(default_apigw_state())
-        saved_ui = copy.deepcopy(rec.get("ui_state") or {})
+        saved_ui = copy.deepcopy(fresh.get("ui_state") or {})
         for k, v in saved_ui.items():
             state[k] = v
-        state["deployment_id"] = rec["id"]
-        state["deployment_name"] = rec.get("name", state["deployment_name"])
-        state["deployment_description"] = rec.get("description", "")
-        if save_btn_ref["btn"] is not None:
-            save_btn_ref["btn"].set_text("Update Deployment")
+        state["deployment_id"] = fresh["id"]
+        state["deployment_name"] = fresh.get("name", state["deployment_name"])
+        state["deployment_description"] = fresh.get("description", "")
         _run_spec_validation(False)
+        _rebuild_actions()
         _rebuild_saved_list()
         _rebuild_form()
         _refresh_preview()
@@ -254,32 +253,35 @@ def render_apigw_view(
         store.delete_deployment(did)
         if state.get("deployment_id") == did:
             state["deployment_id"] = ""
-            if save_btn_ref["btn"] is not None:
-                save_btn_ref["btn"].set_text("Save Deployment to Redis")
         ui.notify("API Gateway deployment deleted from Redis.", type="info")
+        _rebuild_actions()
         _rebuild_saved_list()
         _rebuild_form()
         _refresh_preview()
         on_data_changed()
 
-    def _save_deployment() -> None:
+    def _save_deployment(as_copy: bool = False) -> None:
         if not str(state["deployment_name"]).strip():
             ui.notify("Deployment name is required.", type="negative")
             return
         try:
+            target_id = None if as_copy else (str(state.get("deployment_id") or "").strip() or None)
+            target_name = f"{state['deployment_name']} (Copy)" if as_copy else state["deployment_name"]
+            is_update = target_id is not None
             compiled = build_api_gateway_declaration(state, store)
             saved = store.save_deployment(
-                name=state["deployment_name"],
+                name=target_name,
                 use_case="api_gateway",
                 declaration=compiled,
                 ui_state=copy.deepcopy(state),
                 description=state["deployment_description"],
-                deployment_id=state["deployment_id"] or None,
+                deployment_id=target_id,
             )
             state["deployment_id"] = saved["id"]
-            if save_btn_ref["btn"] is not None:
-                save_btn_ref["btn"].set_text("Update Deployment")
-            ui.notify(f"API Gateway deployment '{saved['name']}' saved to Redis (ID: {saved['id'][:8]}...)", type="positive")
+            state["deployment_name"] = saved["name"]
+            verb = "Updated" if is_update else "Saved"
+            ui.notify(f"{verb} API Gateway deployment '{saved['name']}' (ID: {saved['id'][:8]}...)", type="positive")
+            _rebuild_actions()
             _rebuild_saved_list()
             _rebuild_form()
             _refresh_preview()
@@ -288,17 +290,28 @@ def render_apigw_view(
         except Exception as exc:
             ui.notify(format_ui_error(exc), type="negative")
 
-    def _render_actions() -> None:
-        ui.button("New API Gateway", icon="add", on_click=_reset_new).props("outline no-caps dense")
-        save_btn_ref["btn"] = (
+    def _rebuild_actions() -> None:
+        row = actions_box.get("row")
+        if row is None:
+            return
+        row.clear()
+        with row:
+            ui.button("New API Gateway", icon="add", on_click=_reset_new).props("outline no-caps dense")
+            if state.get("deployment_id"):
+                ui.button(
+                    "Save as Copy",
+                    icon="content_copy",
+                    on_click=lambda: _save_deployment(as_copy=True),
+                ).props("outline no-caps dense")
             ui.button(
-                "Update Deployment" if state["deployment_id"] else "Save Deployment to Redis",
+                "Update Deployment" if state.get("deployment_id") else "Save Deployment to Redis",
                 icon="save",
-                on_click=_save_deployment,
-            )
-            .props("unelevated no-caps color=primary dense")
-            .classes("px-3")
-        )
+                on_click=lambda: _save_deployment(as_copy=False),
+            ).props("unelevated no-caps color=primary dense").classes("px-3")
+
+    def _render_actions() -> None:
+        actions_box["row"] = ui.row().classes("items-center gap-2")
+        _rebuild_actions()
 
     page_title_bar(
         title="API Gateway Builder",
@@ -351,6 +364,8 @@ def render_apigw_view(
                                 with ui.row().classes("items-center gap-2"):
                                     ui.label(item["name"]).classes("text-sm font-semibold")
                                     nd_badge(badge_txt, variant="emerald", extra_classes="text-[10px]")
+                                    if is_sel:
+                                        nd_badge("Editing", variant="sky", extra_classes="text-[10px]")
                                 desc_part = f" · {item['description']}" if item.get("description") else ""
                                 ui.label(f"ID: {item['id'][:12]}...{desc_part}").classes("text-[11px] font-mono nd-muted")
 
@@ -400,6 +415,9 @@ def render_apigw_view(
         try:
             all_auth = store.list_profiles("authentication")
             client_auth_names = [p["name"] for p in all_auth if p.get("subtype") == "client"]
+            mtls_auth_names = [
+                p["name"] for p in all_auth if p.get("subtype") == "client" and (p.get("data") or {}).get("type") == "mtls"
+            ] or client_auth_names
             server_auth_names = [p["name"] for p in all_auth if p.get("subtype") == "server"]
             authz_names = [p["name"] for p in store.list_profiles("authorization")]
             rl_names = [p["name"] for p in store.list_profiles("rate_limit")]
@@ -412,7 +430,7 @@ def render_apigw_view(
             key_names = [p["name"] for p in all_certs if p.get("subtype") == "key"]
             cache_names = [p["name"] for p in store.list_profiles("cache")]
         except Exception:
-            client_auth_names = server_auth_names = authz_names = rl_names = []
+            client_auth_names = mtls_auth_names = server_auth_names = authz_names = rl_names = []
             resolver_names = waf_policy_names = waf_log_names = cert_names = key_names = cache_names = []
 
         rep = spec_report_holder.get("report") or _run_spec_validation(False)
@@ -472,7 +490,22 @@ def render_apigw_view(
                     )
 
                 res_opts = {"": "(None)"} | {r: r for r in resolver_names}
-                with ui.row().classes("w-full gap-3 items-center"):
+                listener_row = ui.row().classes("w-full gap-3 items-center")
+                tls_holder = ui.column().classes("w-full")
+
+                def _render_apigw_tls() -> None:
+                    tls_holder.clear()
+                    if state["listen"].get("tls_enabled"):
+                        with tls_holder:
+                            render_tls_listener_fields(
+                                listen_dict=state["listen"],
+                                cert_names=cert_names,
+                                key_names=key_names,
+                                mtls_names=mtls_auth_names,
+                                on_change=_refresh_preview,
+                            )
+
+                with listener_row:
                     ui.input(
                         "Listen Address / Port",
                         placeholder="80 or 0.0.0.0:8443",
@@ -499,51 +532,12 @@ def render_apigw_view(
                         value=state["listen"]["tls_enabled"],
                         on_change=lambda e: (
                             state["listen"].update({"tls_enabled": bool(e.value)}),
-                            _rebuild_form(),
+                            _render_apigw_tls(),
                             _refresh_preview(),
                         ),
-                    ).tooltip("Enable HTTPS TLS termination on this listener using a TLS Certificate & Private Key from Redis.")
+                    ).tooltip("Enable HTTPS TLS termination on this listener (Certificate, Private Key, TLS Protocols & Ciphers).")
 
-                if state["listen"]["tls_enabled"]:
-                    mtls_opts = {"": "(None)"} | {c: c for c in client_auth_names}
-                    ac_opts, ac_val = select_opts_with_value(cert_names, state["listen"]["certificate"])
-                    ak_opts, ak_val = select_opts_with_value(key_names, state["listen"]["key"])
-                    with ui.row().classes("w-full nd-subcard p-3 gap-3 items-center"):
-                        ui.select(
-                            options=ac_opts,
-                            label="TLS Certificate Name *",
-                            value=ac_val,
-                            new_value_mode="add-unique",
-                            on_change=lambda e: (
-                                state["listen"].update({"certificate": e.value or ""}),
-                                _refresh_preview(),
-                            ),
-                        ).props("outlined dense").classes("flex-1").tooltip(
-                            "Select or type the TLS Certificate profile name configured under Profiles -> TLS (e.g. edge_tls_cert)."
-                        )
-                        ui.select(
-                            options=ak_opts,
-                            label="TLS Private Key Name *",
-                            value=ak_val,
-                            new_value_mode="add-unique",
-                            on_change=lambda e: (
-                                state["listen"].update({"key": e.value or ""}),
-                                _refresh_preview(),
-                            ),
-                        ).props("outlined dense").classes("flex-1").tooltip(
-                            "Select or type the matching TLS Private Key profile name configured under Profiles -> TLS (e.g. edge_tls_key)."
-                        )
-                        ui.select(
-                            options=mtls_opts,
-                            label="Listener Client mTLS Profile",
-                            value=state["listen"]["mtls_profile"] if state["listen"]["mtls_profile"] in mtls_opts else "",
-                            on_change=lambda e: (
-                                state["listen"].update({"mtls_profile": e.value or ""}),
-                                _refresh_preview(),
-                            ),
-                        ).props("outlined dense").classes("w-56").tooltip(
-                            "Optional Client mTLS Authentication profile enforcing client certificate verification at TLS handshake."
-                        )
+                _render_apigw_tls()
 
             # 2. OpenAPI Schema Import & Validation
             with ui.card().classes("nd-card w-full p-5 gap-3"):
@@ -1171,6 +1165,19 @@ def render_apigw_view(
                                     )
 
                     _render_telemetry_inner()
+
+            with ui.row().classes("w-full items-center justify-end gap-2 pt-1"):
+                if state.get("deployment_id"):
+                    ui.button(
+                        "Save as Copy",
+                        icon="content_copy",
+                        on_click=lambda: _save_deployment(as_copy=True),
+                    ).props("outline no-caps")
+                ui.button(
+                    "Update Deployment" if state.get("deployment_id") else "Save Deployment to Redis",
+                    icon="save",
+                    on_click=lambda: _save_deployment(as_copy=False),
+                ).props("unelevated no-caps color=primary").classes("px-4")
 
     _rebuild_saved_list()
     _rebuild_form()

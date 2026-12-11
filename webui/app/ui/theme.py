@@ -315,6 +315,92 @@ def format_ui_error(exc: Exception) -> str:
     return f"Validation error: {raw}"
 
 
+def render_tls_listener_fields(
+    listen_dict: dict[str, Any],
+    cert_names: list[str],
+    key_names: list[str],
+    mtls_names: list[str],
+    on_change: Callable[[], None],
+) -> None:
+    """Render a crash-proof TLS termination sub-panel (Cert, Key, Protocols, Ciphers, Client mTLS)."""
+    cur_cert = str(listen_dict.get("certificate") or "").strip()
+    cur_key = str(listen_dict.get("key") or "").strip()
+    cur_mtls = str(listen_dict.get("mtls_profile") or "").strip()
+    cur_ciphers = str(listen_dict.get("ciphers") or "")
+    raw_protos = listen_dict.get("protocols")
+    cur_protos = list(raw_protos) if isinstance(raw_protos, list) else ["TLSv1.2", "TLSv1.3"]
+    listen_dict["protocols"] = cur_protos
+
+    cert_opts: dict[str, str] = {"": "(Select TLS Certificate *)"} | {c: c for c in cert_names if c}
+    if cur_cert and cur_cert not in cert_opts:
+        cert_opts[cur_cert] = cur_cert
+
+    key_opts: dict[str, str] = {"": "(Select TLS Private Key *)"} | {k: k for k in key_names if k}
+    if cur_key and cur_key not in key_opts:
+        key_opts[cur_key] = cur_key
+
+    mtls_opts: dict[str, str] = {"": "(None)"} | {m: m for m in mtls_names if m}
+    if cur_mtls and cur_mtls not in mtls_opts:
+        mtls_opts[cur_mtls] = cur_mtls
+
+    proto_choices = list(dict.fromkeys(["TLSv1", "TLSv1.1", "TLSv1.2", "TLSv1.3", *cur_protos]))
+
+    with ui.column().classes("w-full nd-subcard p-3.5 gap-3"):
+        with ui.row().classes("w-full items-center justify-between flex-wrap gap-2"):
+            ui.label("TLS Termination Settings (Certificate, Key, Protocols & Ciphers)").classes(
+                "text-xs font-bold uppercase tracking-wider text-emerald-500"
+            )
+            if not cert_names or not key_names:
+                ui.label("Create certificates & private keys under Profiles → TLS to select them below").classes(
+                    "text-[11px] nd-muted"
+                )
+
+        with ui.row().classes("w-full gap-3 flex-wrap"):
+            ui.select(
+                options=cert_opts,
+                label="TLS Certificate Name *",
+                value=cur_cert,
+                on_change=lambda e: (listen_dict.update({"certificate": e.value or ""}), on_change()),
+            ).props("outlined dense").classes("flex-1 min-w-[200px]").tooltip(
+                "Select a TLS Certificate profile configured under Profiles -> TLS (e.g. edge_tls_cert)."
+            )
+            ui.select(
+                options=key_opts,
+                label="TLS Private Key Name *",
+                value=cur_key,
+                on_change=lambda e: (listen_dict.update({"key": e.value or ""}), on_change()),
+            ).props("outlined dense").classes("flex-1 min-w-[200px]").tooltip(
+                "Select the matching TLS Private Key profile configured under Profiles -> TLS (e.g. edge_tls_key)."
+            )
+
+        with ui.row().classes("w-full gap-3 flex-wrap items-center"):
+            ui.select(
+                options=proto_choices,
+                label="TLS Protocols",
+                multiple=True,
+                value=cur_protos,
+                on_change=lambda e: (listen_dict.update({"protocols": list(e.value or [])}), on_change()),
+            ).props("outlined dense use-chips").classes("w-64").tooltip(
+                "Enabled SSL/TLS protocol versions (`ssl_protocols`, e.g. TLSv1.2, TLSv1.3)."
+            )
+            ui.input(
+                "SSL Ciphers (optional)",
+                placeholder="HIGH:!aNULL:!MD5",
+                value=cur_ciphers,
+                on_change=lambda e: (listen_dict.update({"ciphers": e.value}), on_change()),
+            ).props("outlined dense").classes("flex-1 min-w-[180px]").tooltip(
+                "Optional OpenSSL cipher suite string (`ssl_ciphers`, e.g. HIGH:!aNULL:!MD5 or ECDHE-ECDSA-AES128-GCM-SHA256)."
+            )
+            ui.select(
+                options=mtls_opts,
+                label="Client mTLS Profile (optional)",
+                value=cur_mtls,
+                on_change=lambda e: (listen_dict.update({"mtls_profile": e.value or ""}), on_change()),
+            ).props("outlined dense").classes("w-56").tooltip(
+                "Optional Client mTLS Authentication profile from Redis verifying client certificates on TLS handshake."
+            )
+
+
 def confirm_delete_dialog(
     kind_label: str,
     item_name: str,

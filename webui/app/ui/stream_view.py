@@ -16,7 +16,7 @@ from app.ui.theme import (
     format_ui_error,
     nd_badge,
     page_title_bar,
-    select_opts_with_value,
+    render_tls_listener_fields,
 )
 
 
@@ -146,28 +146,27 @@ def render_stream_view(
         state["deployment_name"] = initial_deployment.get("name", state["deployment_name"])
         state["deployment_description"] = initial_deployment.get("description", "")
 
-    save_btn_ref: dict[str, Any] = {"btn": None}
+    actions_box: dict[str, Any] = {"row": None}
 
     def _reset_new() -> None:
         state.clear()
         state.update(default_stream_state())
-        if save_btn_ref["btn"] is not None:
-            save_btn_ref["btn"].set_text("Save Deployment to Redis")
+        _rebuild_actions()
         _rebuild_saved_list()
         _rebuild_form()
         _refresh_preview()
 
     def _load_saved_deployment(rec: dict[str, Any]) -> None:
+        fresh = store.get_deployment(rec["id"]) or rec
         state.clear()
         state.update(default_stream_state())
-        saved_ui = copy.deepcopy(rec.get("ui_state") or {})
+        saved_ui = copy.deepcopy(fresh.get("ui_state") or {})
         for k, v in saved_ui.items():
             state[k] = v
-        state["deployment_id"] = rec["id"]
-        state["deployment_name"] = rec.get("name", state["deployment_name"])
-        state["deployment_description"] = rec.get("description", "")
-        if save_btn_ref["btn"] is not None:
-            save_btn_ref["btn"].set_text("Update Deployment")
+        state["deployment_id"] = fresh["id"]
+        state["deployment_name"] = fresh.get("name", state["deployment_name"])
+        state["deployment_description"] = fresh.get("description", "")
+        _rebuild_actions()
         _rebuild_saved_list()
         _rebuild_form()
         _refresh_preview()
@@ -176,32 +175,35 @@ def render_stream_view(
         store.delete_deployment(did)
         if state.get("deployment_id") == did:
             state["deployment_id"] = ""
-            if save_btn_ref["btn"] is not None:
-                save_btn_ref["btn"].set_text("Save Deployment to Redis")
         ui.notify("Stream deployment deleted from Redis.", type="info")
+        _rebuild_actions()
         _rebuild_saved_list()
         _rebuild_form()
         _refresh_preview()
         on_data_changed()
 
-    def _save_deployment() -> None:
+    def _save_deployment(as_copy: bool = False) -> None:
         if not str(state["deployment_name"]).strip():
             ui.notify("Deployment name is required.", type="negative")
             return
         try:
+            target_id = None if as_copy else (str(state.get("deployment_id") or "").strip() or None)
+            target_name = f"{state['deployment_name']} (Copy)" if as_copy else state["deployment_name"]
+            is_update = target_id is not None
             compiled = build_stream_declaration(state, store)
             saved = store.save_deployment(
-                name=state["deployment_name"],
+                name=target_name,
                 use_case="stream",
                 declaration=compiled,
                 ui_state=copy.deepcopy(state),
                 description=state["deployment_description"],
-                deployment_id=state["deployment_id"] or None,
+                deployment_id=target_id,
             )
             state["deployment_id"] = saved["id"]
-            if save_btn_ref["btn"] is not None:
-                save_btn_ref["btn"].set_text("Update Deployment")
-            ui.notify(f"Stream deployment '{saved['name']}' saved to Redis (ID: {saved['id'][:8]}...)", type="positive")
+            state["deployment_name"] = saved["name"]
+            verb = "Updated" if is_update else "Saved"
+            ui.notify(f"{verb} Stream deployment '{saved['name']}' (ID: {saved['id'][:8]}...)", type="positive")
+            _rebuild_actions()
             _rebuild_saved_list()
             _rebuild_form()
             _refresh_preview()
@@ -210,17 +212,28 @@ def render_stream_view(
         except Exception as exc:
             ui.notify(format_ui_error(exc), type="negative")
 
-    def _render_actions() -> None:
-        ui.button("New Stream Deployment", icon="add", on_click=_reset_new).props("outline no-caps dense")
-        save_btn_ref["btn"] = (
+    def _rebuild_actions() -> None:
+        row = actions_box.get("row")
+        if row is None:
+            return
+        row.clear()
+        with row:
+            ui.button("New Stream Deployment", icon="add", on_click=_reset_new).props("outline no-caps dense")
+            if state.get("deployment_id"):
+                ui.button(
+                    "Save as Copy",
+                    icon="content_copy",
+                    on_click=lambda: _save_deployment(as_copy=True),
+                ).props("outline no-caps dense")
             ui.button(
-                "Update Deployment" if state["deployment_id"] else "Save Deployment to Redis",
+                "Update Deployment" if state.get("deployment_id") else "Save Deployment to Redis",
                 icon="save",
-                on_click=_save_deployment,
-            )
-            .props("unelevated no-caps color=primary dense")
-            .classes("px-3")
-        )
+                on_click=lambda: _save_deployment(as_copy=False),
+            ).props("unelevated no-caps color=primary dense").classes("px-3")
+
+    def _render_actions() -> None:
+        actions_box["row"] = ui.row().classes("items-center gap-2")
+        _rebuild_actions()
 
     page_title_bar(
         title="Stream Servers Builder (TCP / UDP)",
@@ -277,6 +290,8 @@ def render_stream_view(
                                 with ui.row().classes("items-center gap-2"):
                                     ui.label(item["name"]).classes("text-sm font-semibold")
                                     nd_badge(badge_txt, variant="amber", extra_classes="text-[10px]")
+                                    if is_sel:
+                                        nd_badge("Editing", variant="emerald", extra_classes="text-[10px]")
                                 desc_part = f" · {item['description']}" if item.get("description") else ""
                                 ui.label(f"ID: {item['id'][:12]}...{desc_part}").classes("text-[11px] font-mono nd-muted")
 
@@ -753,7 +768,22 @@ def render_stream_view(
                             )
                             upstream_selects.append((lsrv, up_sel))
 
-                        with ui.row().classes("w-full items-center justify-between gap-3 flex-wrap"):
+                        stream_sec_row = ui.row().classes("w-full items-center justify-between gap-3 flex-wrap")
+                        stream_tls_holder = ui.column().classes("w-full")
+
+                        def _render_stream_tls(s_obj: dict[str, Any] = lsrv, holder: Any = stream_tls_holder) -> None:
+                            holder.clear()
+                            if (s_obj.get("listen") or {}).get("protocol", "tcp") == "tcp" and s_obj["listen"].get("tls_enabled"):
+                                with holder:
+                                    render_tls_listener_fields(
+                                        listen_dict=s_obj["listen"],
+                                        cert_names=cert_names,
+                                        key_names=key_names,
+                                        mtls_names=client_auth_names,
+                                        on_change=_refresh_preview,
+                                    )
+
+                        with stream_sec_row:
                             ui.select(
                                 options=res_opts,
                                 label="DNS Resolver Profile (from Redis)",
@@ -766,85 +796,20 @@ def render_stream_view(
                                 ui.switch(
                                     "TLS Termination (SSL over TCP)",
                                     value=lsrv["listen"].get("tls_enabled", False),
-                                    on_change=lambda e, s=lsrv: (
+                                    on_change=lambda e, s=lsrv, h=stream_tls_holder: (
                                         s["listen"].update({"tls_enabled": bool(e.value)}),
-                                        _rebuild_form(),
+                                        _render_stream_tls(s, h),
                                         _refresh_preview(),
                                     ),
                                 ).tooltip(
-                                    "Terminate TLS on incoming TCP connections (`listen ... ssl;`) using a Certificate & Key from Profiles -> TLS."
+                                    "Terminate TLS on incoming TCP connections (`listen ... ssl;`) with Certificate, Key, TLS Protocols & Ciphers."
                                 )
                             else:
                                 ui.label("Note: TLS termination in NGINX stream listeners applies to TCP only.").classes(
                                     "text-xs nd-muted"
                                 )
 
-                        if proto == "tcp" and lsrv["listen"].get("tls_enabled"):
-                            c_opts, c_val = select_opts_with_value(cert_names, lsrv["listen"].get("certificate", ""))
-                            k_opts, k_val = select_opts_with_value(key_names, lsrv["listen"].get("key", ""))
-                            with ui.column().classes("w-full border border-slate-500/20 rounded-lg p-3 gap-2"):
-                                with ui.row().classes("w-full gap-3 flex-wrap"):
-                                    ui.select(
-                                        options=c_opts,
-                                        label="TLS Certificate Name *",
-                                        value=c_val,
-                                        new_value_mode="add-unique",
-                                        on_change=lambda e, s=lsrv: (
-                                            s["listen"].update({"certificate": e.value or ""}),
-                                            _refresh_preview(),
-                                        ),
-                                    ).props("outlined dense").classes("flex-1 min-w-[180px]").tooltip(
-                                        "TLS Certificate profile name configured under Profiles -> TLS (e.g. edge_tls_cert)."
-                                    )
-                                    ui.select(
-                                        options=k_opts,
-                                        label="TLS Private Key Name *",
-                                        value=k_val,
-                                        new_value_mode="add-unique",
-                                        on_change=lambda e, s=lsrv: (
-                                            s["listen"].update({"key": e.value or ""}),
-                                            _refresh_preview(),
-                                        ),
-                                    ).props("outlined dense").classes("flex-1 min-w-[180px]").tooltip(
-                                        "TLS Private Key profile name configured under Profiles -> TLS (e.g. edge_tls_key)."
-                                    )
-                                with ui.row().classes("w-full gap-3 flex-wrap"):
-                                    ui.select(
-                                        options=["TLSv1.2", "TLSv1.3"],
-                                        label="Allowed TLS Protocols",
-                                        multiple=True,
-                                        value=lsrv["listen"].get("protocols") or ["TLSv1.2", "TLSv1.3"],
-                                        on_change=lambda e, s=lsrv: (
-                                            s["listen"].update({"protocols": list(e.value or [])}),
-                                            _refresh_preview(),
-                                        ),
-                                    ).props("outlined dense use-chips").classes("w-56").tooltip(
-                                        "TLS protocol versions accepted by `ssl_protocols` on this TCP stream listener."
-                                    )
-                                    ui.input(
-                                        "SSL Ciphers (optional)",
-                                        placeholder="HIGH:!aNULL:!MD5",
-                                        value=lsrv["listen"].get("ciphers", ""),
-                                        on_change=lambda e, s=lsrv: (
-                                            s["listen"].update({"ciphers": e.value}),
-                                            _refresh_preview(),
-                                        ),
-                                    ).props("outlined dense").classes("flex-1 min-w-[160px]").tooltip(
-                                        "Optional OpenSSL cipher list string for `ssl_ciphers` (e.g. HIGH:!aNULL:!MD5)."
-                                    )
-                                    ui.select(
-                                        options=mtls_opts,
-                                        label="Client mTLS Profile (optional)",
-                                        value=lsrv["listen"].get("mtls_profile", "")
-                                        if lsrv["listen"].get("mtls_profile", "") in mtls_opts
-                                        else "",
-                                        on_change=lambda e, s=lsrv: (
-                                            s["listen"].update({"mtls_profile": e.value or ""}),
-                                            _refresh_preview(),
-                                        ),
-                                    ).props("outlined dense").classes("w-56").tooltip(
-                                        "Optional Client mTLS Authentication profile from Redis verifying client certificates on this TCP listener."
-                                    )
+                        _render_stream_tls()
 
                         with ui.expansion("Stream Timeouts, UDP Responses & Custom Snippet (optional)", icon="tune").classes(
                             "w-full text-xs"
@@ -963,6 +928,19 @@ def render_stream_view(
                                 _refresh_preview(),
                             ),
                         ).props("flat dense round size=sm color=negative")
+
+            with ui.row().classes("w-full items-center justify-end gap-2 pt-1"):
+                if state.get("deployment_id"):
+                    ui.button(
+                        "Save as Copy",
+                        icon="content_copy",
+                        on_click=lambda: _save_deployment(as_copy=True),
+                    ).props("outline no-caps")
+                ui.button(
+                    "Update Deployment" if state.get("deployment_id") else "Save Deployment to Redis",
+                    icon="save",
+                    on_click=lambda: _save_deployment(as_copy=False),
+                ).props("unelevated no-caps color=primary").classes("px-4")
 
     _rebuild_saved_list()
     _rebuild_form()

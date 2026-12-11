@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import time
 import uuid
@@ -280,13 +281,16 @@ class RedisStore:
         did = (deployment_id or "").strip() or str(uuid.uuid4())
         existing = self.get_deployment(did)
         now = utc_now_iso()
+        clean_ui_state = copy.deepcopy(ui_state) if ui_state else {}
+        if clean_ui_state:
+            clean_ui_state["deployment_id"] = did
         record = {
             "id": did,
             "name": name.strip() or f"{use_case}-{did[:8]}",
             "description": description.strip(),
             "use_case": use_case,
             "declaration": declaration,
-            "ui_state": ui_state or {},
+            "ui_state": clean_ui_state,
             "created_at": existing["created_at"] if existing else now,
             "updated_at": now,
         }

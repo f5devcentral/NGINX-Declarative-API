@@ -41,6 +41,11 @@ NAV_GROUPS: list[tuple[str, list[dict[str, str]]]] = [
             {"key": "apigw", "label": "API Gateway", "icon": "hub"},
             {"key": "rplb", "label": "Reverse Proxy / LB", "icon": "alt_route"},
             {"key": "stream", "label": "Stream (TCP / UDP)", "icon": "cable"},
+        ],
+    ),
+    (
+        "Composer",
+        [
             {"key": "deployments", "label": "Saved & Full Composer", "icon": "rocket_launch"},
         ],
     ),
