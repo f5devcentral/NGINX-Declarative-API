@@ -23,20 +23,20 @@ def _default_output_form() -> dict[str, Any]:
     return {
         "id": "",
         "name": "Production NIM Control Plane",
-        "description": "Primary NGINX Instance Manager target with GitOps autosync",
+        "description": "Primary NGINX Instance Manager target",
         "type": "nms",
         "synchronous": True,
         "nms_url": "https://nim.example.com",
         "nms_username": "admin",
         "nms_password": "changeme",
         "nms_instancegroup": "prod-edge-group",
-        "nms_synctime": 60,
+        "nms_synctime": 0,
         "nms_modules": ["ngx_http_js_module"],
         "n1_url": "https://console.nginxlab.net",
         "n1_namespace": "production",
         "n1_token": "api-token-placeholder",
         "n1_configsyncgroup": "edge-sync-group",
-        "n1_synctime": 60,
+        "n1_synctime": 0,
         "n1_modules": ["ngx_http_js_module"],
         "license_enabled": False,
         "license_endpoint": "product.connect.nginx.com",
@@ -283,12 +283,16 @@ def render_output_profiles_view(
                         "Profile Name *",
                         value=form["name"],
                         on_change=lambda e: form.update({"name": e.value}),
-                    ).props("outlined dense").classes("flex-1")
+                    ).props("outlined dense").classes("flex-1").tooltip(
+                        "Human-readable label stored in Redis for this Output Profile (e.g. Production NIM, Staging NGINX One)."
+                    )
                     ui.input(
                         "Description",
                         value=form["description"],
                         on_change=lambda e: form.update({"description": e.value}),
-                    ).props("outlined dense").classes("flex-1")
+                    ).props("outlined dense").classes("flex-1").tooltip(
+                        "Optional summary of the target cluster or environment (e.g. EU-West Edge Instance Group)."
+                    )
 
                 ui.separator()
 
@@ -308,13 +312,17 @@ def render_output_profiles_view(
                             },
                             value=form["type"],
                             on_change=_on_type_change,
-                        ).props("no-caps unelevated toggle-color=primary")
+                        ).props("no-caps unelevated toggle-color=primary").tooltip(
+                            "Select which F5 NGINX control plane receives the generated configuration: NIM 2.22+ ('nms') or SaaS NGINX One Console ('nginxone')."
+                        )
 
                     ui.switch(
                         "Synchronous Execution (.output.synchronous)",
                         value=form["synchronous"],
                         on_change=lambda e: (form.update({"synchronous": bool(e.value)}), _refresh_preview()),
-                    ).tooltip("When false, PATCH requests enqueue asynchronously in Redis (HTTP 202)")
+                    ).tooltip(
+                        "True: wait for control-plane deployment completion (HTTP 200). False: enqueue PATCH requests asynchronously in Redis (HTTP 202)."
+                    )
 
                 # Control-Plane Specific Parameters
                 if form["type"] == "nms":
@@ -326,27 +334,35 @@ def render_output_profiles_view(
                                 placeholder="https://nim.example.com",
                                 value=form["nms_url"],
                                 on_change=lambda e: (form.update({"nms_url": e.value}), _refresh_preview()),
-                            ).props("outlined dense").classes("flex-1")
+                            ).props("outlined dense").classes("flex-1").tooltip(
+                                "Base HTTP(S) URL of NGINX Instance Manager without trailing API path (e.g. https://nim.example.com or https://10.0.1.20:443)."
+                            )
                             ui.input(
                                 "Instance Group",
                                 placeholder="prod-apigw",
                                 value=form["nms_instancegroup"],
                                 on_change=lambda e: (form.update({"nms_instancegroup": e.value}), _refresh_preview()),
-                            ).props("outlined dense").classes("flex-1")
+                            ).props("outlined dense").classes("flex-1").tooltip(
+                                "Target NIM Instance Group name to publish NGINX configurations to (e.g. prod-edge-group)."
+                            )
 
                         with ui.row().classes("w-full gap-3"):
                             ui.input(
                                 "Username",
                                 value=form["nms_username"],
                                 on_change=lambda e: (form.update({"nms_username": e.value}), _refresh_preview()),
-                            ).props("outlined dense").classes("flex-1")
+                            ).props("outlined dense").classes("flex-1").tooltip(
+                                "NGINX Instance Manager username with permission to publish configurations (e.g. admin)."
+                            )
                             ui.input(
                                 "Password",
                                 password=True,
                                 password_toggle_button=True,
                                 value=form["nms_password"],
                                 on_change=lambda e: (form.update({"nms_password": e.value}), _refresh_preview()),
-                            ).props("outlined dense").classes("flex-1")
+                            ).props("outlined dense").classes("flex-1").tooltip(
+                                "Password for the NGINX Instance Manager user account."
+                            )
                             ui.number(
                                 "GitOps Sync Interval (s)",
                                 min=0,
@@ -356,7 +372,9 @@ def render_output_profiles_view(
                                     form.update({"nms_synctime": int(e.value or 0)}),
                                     _refresh_preview(),
                                 ),
-                            ).props("outlined dense").classes("w-48")
+                            ).props("outlined dense").classes("w-48").tooltip(
+                                "Polling interval in seconds to re-sync remote Source-of-Truth URLs (OpenAPI, WAF, TLS). Set to 0 (default) to disable periodic polling (e.g. 0, 30, 60)."
+                            )
 
                         ui.select(
                             options=COMMON_NGINX_MODULES,
@@ -365,7 +383,9 @@ def render_output_profiles_view(
                             value=form["nms_modules"],
                             new_value_mode="add-unique",
                             on_change=lambda e: (form.update({"nms_modules": list(e.value or [])}), _refresh_preview()),
-                        ).props("outlined dense use-chips").classes("w-full")
+                        ).props("outlined dense use-chips").classes("w-full").tooltip(
+                            "Dynamic modules loaded in nginx.conf via load_module (e.g. ngx_http_js_module for body validation, ngx_http_app_protect_module for F5 WAF)."
+                        )
                 else:
                     with ui.column().classes("w-full nd-subcard p-4 gap-3"):
                         ui.label("NGINX One Console Settings (.output.nginxone)").classes("text-xs font-bold uppercase tracking-wider text-sky-500")
@@ -375,13 +395,17 @@ def render_output_profiles_view(
                                 placeholder="https://console.nginxlab.net",
                                 value=form["n1_url"],
                                 on_change=lambda e: (form.update({"n1_url": e.value}), _refresh_preview()),
-                            ).props("outlined dense").classes("flex-1")
+                            ).props("outlined dense").classes("flex-1").tooltip(
+                                "Base HTTPS URL of F5 NGINX One Console (e.g. https://console.nginxlab.net or https://tenant.console.ves.volterra.io)."
+                            )
                             ui.input(
                                 "Namespace",
                                 placeholder="production",
                                 value=form["n1_namespace"],
                                 on_change=lambda e: (form.update({"n1_namespace": e.value}), _refresh_preview()),
-                            ).props("outlined dense").classes("w-56")
+                            ).props("outlined dense").classes("w-56").tooltip(
+                                "NGINX One namespace containing your Config Sync Group (e.g. default, production)."
+                            )
 
                         with ui.row().classes("w-full gap-3"):
                             ui.input(
@@ -389,14 +413,18 @@ def render_output_profiles_view(
                                 placeholder="edge-sync-group",
                                 value=form["n1_configsyncgroup"],
                                 on_change=lambda e: (form.update({"n1_configsyncgroup": e.value}), _refresh_preview()),
-                            ).props("outlined dense").classes("flex-1")
+                            ).props("outlined dense").classes("flex-1").tooltip(
+                                "Target NGINX One Config Sync Group name where configurations are pushed (e.g. edge-sync-group)."
+                            )
                             ui.input(
                                 "API Authentication Token",
                                 password=True,
                                 password_toggle_button=True,
                                 value=form["n1_token"],
                                 on_change=lambda e: (form.update({"n1_token": e.value}), _refresh_preview()),
-                            ).props("outlined dense").classes("flex-1")
+                            ).props("outlined dense").classes("flex-1").tooltip(
+                                "NGINX One Console API token used for Bearer authentication against the SaaS API."
+                            )
                             ui.number(
                                 "GitOps Sync Interval (s)",
                                 min=0,
@@ -406,7 +434,9 @@ def render_output_profiles_view(
                                     form.update({"n1_synctime": int(e.value or 0)}),
                                     _refresh_preview(),
                                 ),
-                            ).props("outlined dense").classes("w-48")
+                            ).props("outlined dense").classes("w-48").tooltip(
+                                "Polling interval in seconds to re-sync remote Source-of-Truth URLs (OpenAPI, WAF, TLS). Set to 0 (default) to disable periodic polling (e.g. 0, 30, 60)."
+                            )
 
                         ui.select(
                             options=COMMON_NGINX_MODULES,
@@ -415,7 +445,9 @@ def render_output_profiles_view(
                             value=form["n1_modules"],
                             new_value_mode="add-unique",
                             on_change=lambda e: (form.update({"n1_modules": list(e.value or [])}), _refresh_preview()),
-                        ).props("outlined dense use-chips").classes("w-full")
+                        ).props("outlined dense use-chips").classes("w-full").tooltip(
+                            "Dynamic modules loaded in nginx.conf via load_module (e.g. ngx_http_js_module, ngx_http_oidc_module)."
+                        )
 
                 # NGINX Plus Subscription Licensing (.output.license)
                 with ui.column().classes("w-full nd-subcard p-4 gap-3"):
@@ -428,6 +460,8 @@ def render_output_profiles_view(
                         "Configure NGINX Plus Subscription Reporting (.output.license)",
                         value=form["license_enabled"],
                         on_change=_toggle_license,
+                    ).tooltip(
+                        "Enable NGINX Plus R33+ mgmt block licensing and usage reporting settings."
                     )
                     if form["license_enabled"]:
                         with ui.row().classes("w-full gap-3"):
@@ -435,14 +469,18 @@ def render_output_profiles_view(
                                 "Reporting Endpoint",
                                 value=form["license_endpoint"],
                                 on_change=lambda e: (form.update({"license_endpoint": e.value}), _refresh_preview()),
-                            ).props("outlined dense").classes("flex-1")
+                            ).props("outlined dense").classes("flex-1").tooltip(
+                                "FQDN(:port) of F5 licensing endpoint or NIM usage receiver (e.g. product.connect.nginx.com or nim.internal:443)."
+                            )
                             ui.input(
                                 "JWT License Token",
                                 password=True,
                                 password_toggle_button=True,
                                 value=form["license_token"],
                                 on_change=lambda e: (form.update({"license_token": e.value}), _refresh_preview()),
-                            ).props("outlined dense").classes("flex-1")
+                            ).props("outlined dense").classes("flex-1").tooltip(
+                                "NGINX Plus subscription JWT string or Base64-encoded license token (e.g. eyJhbGciOiJFUzI1NiIs...)."
+                            )
 
                         with ui.row().classes("w-full gap-3 items-center"):
                             ui.checkbox(
@@ -452,6 +490,8 @@ def render_output_profiles_view(
                                     form.update({"license_ssl_verify": bool(e.value)}),
                                     _refresh_preview(),
                                 ),
+                            ).tooltip(
+                                "Validate the TLS server certificate of the usage reporting endpoint (recommended: enabled)."
                             )
                             ui.checkbox(
                                 "180-Day Grace Period (grace_period)",
@@ -460,6 +500,8 @@ def render_output_profiles_view(
                                     form.update({"license_grace_period": bool(e.value)}),
                                     _refresh_preview(),
                                 ),
+                            ).tooltip(
+                                "Enable offline reporting grace period if NGINX Plus temporarily loses connectivity to the license endpoint."
                             )
 
                         with ui.row().classes("w-full gap-3"):
@@ -467,7 +509,9 @@ def render_output_profiles_view(
                                 "Forward Proxy (IP:port or FQDN:port)",
                                 value=form["license_proxy"],
                                 on_change=lambda e: (form.update({"license_proxy": e.value}), _refresh_preview()),
-                            ).props("outlined dense").classes("flex-1")
+                            ).props("outlined dense").classes("flex-1").tooltip(
+                                "Optional HTTP proxy for outbound license reporting traffic (e.g. proxy.corp.internal:3128 or 10.0.0.50:8080)."
+                            )
                             ui.input(
                                 "Proxy Username",
                                 value=form["license_proxy_username"],
@@ -475,7 +519,9 @@ def render_output_profiles_view(
                                     form.update({"license_proxy_username": e.value}),
                                     _refresh_preview(),
                                 ),
-                            ).props("outlined dense").classes("w-44")
+                            ).props("outlined dense").classes("w-44").tooltip(
+                                "Optional username if the forward proxy requires authentication (e.g. svc-nginx)."
+                            )
                             ui.input(
                                 "Proxy Password",
                                 password=True,
@@ -485,7 +531,9 @@ def render_output_profiles_view(
                                     form.update({"license_proxy_password": e.value}),
                                     _refresh_preview(),
                                 ),
-                            ).props("outlined dense").classes("w-44")
+                            ).props("outlined dense").classes("w-44").tooltip(
+                                "Optional password for forward proxy authentication."
+                            )
 
                 with ui.row().classes("w-full items-center justify-end gap-2 pt-1"):
                     if form["id"]:

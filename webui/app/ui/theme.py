@@ -217,6 +217,24 @@ body.body--dark .nd-badge-neutral {
 .q-field__control {
   border-radius: 8px !important;
 }
+
+.q-tooltip {
+  max-width: 350px !important;
+  font-size: 0.75rem !important;
+  line-height: 1.4 !important;
+  padding: 7px 11px !important;
+  border-radius: 8px !important;
+  background-color: #0f172a !important;
+  color: #f8fafc !important;
+  border: 1px solid rgba(148, 163, 184, 0.28) !important;
+  box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.35) !important;
+}
+
+body.body--dark .q-tooltip {
+  background-color: #1e293b !important;
+  color: #f1f5f9 !important;
+  border: 1px solid rgba(148, 163, 184, 0.38) !important;
+}
 """
 
 

@@ -175,7 +175,9 @@ def render_deployments_view(
                             _rebuild_left(),
                             _refresh_composer_preview(),
                         ),
-                    ).props("outlined dense").classes("flex-1 min-w-[220px]")
+                    ).props("outlined dense").classes("flex-1 min-w-[220px]").tooltip(
+                        "Choose a persisted Output Profile (.output) defining the target NGINX Instance Manager or NGINX One Console control plane."
+                    )
 
                     ui.select(
                         options=dep_opts,
@@ -186,7 +188,9 @@ def render_deployments_view(
                             _rebuild_left(),
                             _refresh_composer_preview(),
                         ),
-                    ).props("outlined dense").classes("flex-1 min-w-[220px]")
+                    ).props("outlined dense").classes("flex-1 min-w-[220px]").tooltip(
+                        "Choose a persisted API Gateway or Reverse Proxy / LB deployment (.declaration) stored in Redis."
+                    )
 
                 # REST API Endpoints Summary Table
                 oid = composer_state["output_id"] or "<output_id>"
@@ -215,12 +219,16 @@ def render_deployments_view(
                             "Declarative API Base URL",
                             value=composer_state["dapi_url"],
                             on_change=lambda e: composer_state.update({"dapi_url": e.value}),
-                        ).props("outlined dense").classes("flex-1 min-w-[200px]")
+                        ).props("outlined dense").classes("flex-1 min-w-[200px]").tooltip(
+                            "Base HTTP(S) URL of your running NGINX Declarative API service (e.g. http://localhost:5000 or https://dapi.internal:5000)."
+                        )
                         ui.input(
                             "Existing configUid (optional, for PATCH)",
                             value=composer_state["config_uid"],
                             on_change=lambda e: composer_state.update({"config_uid": e.value}),
-                        ).props("outlined dense").classes("w-56")
+                        ).props("outlined dense").classes("w-56").tooltip(
+                            "Leave empty to create a new deployment via POST /v5.7/config, or enter an existing configUid to update via PATCH /v5.7/config/{configUid}."
+                        )
                         ui.button(
                             "Push to /v5.7/config",
                             icon="rocket_launch",

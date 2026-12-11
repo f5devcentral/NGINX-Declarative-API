@@ -414,19 +414,25 @@ def render_apigw_view(
                         "Deployment Name *",
                         value=state["deployment_name"],
                         on_change=lambda e: state.update({"deployment_name": e.value}),
-                    ).props("outlined dense").classes("flex-1")
+                    ).props("outlined dense").classes("flex-1").tooltip(
+                        "Human-readable deployment title stored in Redis (e.g. Petstore API Gateway, Orders Edge v1)."
+                    )
                     ui.input(
                         "Description",
                         value=state["deployment_description"],
                         on_change=lambda e: state.update({"deployment_description": e.value}),
-                    ).props("outlined dense").classes("flex-1")
+                    ).props("outlined dense").classes("flex-1").tooltip(
+                        "Optional summary notes describing this API Gateway deployment (e.g. OAS 3.1 contract-enforced gateway on /v1)."
+                    )
 
                 with ui.row().classes("w-full gap-3"):
                     ui.input(
                         "NGINX Server Name * (alphanumeric/_/-)",
                         value=state["server_name"],
                         on_change=lambda e: (state.update({"server_name": e.value}), _refresh_preview()),
-                    ).props("outlined dense").classes("w-56")
+                    ).props("outlined dense").classes("w-56").tooltip(
+                        "Internal NGINX server block identifier (.declaration.http.servers[].name; alphanumeric, '-', '_', e.g. petstore_apigw)."
+                    )
                     ui.input(
                         "Virtual Host FQDNs (comma-separated)",
                         placeholder="api.example.com, gw.example.com",
@@ -436,13 +442,17 @@ def render_apigw_view(
                             else state["server_names"]
                         ),
                         on_change=lambda e: (state.update({"server_names": e.value}), _refresh_preview()),
-                    ).props("outlined dense").classes("flex-1")
+                    ).props("outlined dense").classes("flex-1").tooltip(
+                        "Comma-separated HTTP Host header FQDNs matched by NGINX server_name (e.g. api.example.com, gw.example.com)."
+                    )
                     ui.input(
                         "Gateway Base URI *",
                         placeholder="/v1",
                         value=state["base_uri"],
                         on_change=lambda e: (state.update({"base_uri": e.value}), _refresh_preview()),
-                    ).props("outlined dense").classes("w-36")
+                    ).props("outlined dense").classes("w-36").tooltip(
+                        "Base URL path prefix mounting this API Gateway on NGINX (e.g. /v1, /api, or /)."
+                    )
 
                 res_opts = {"": "(None)"} | {r: r for r in resolver_names}
                 with ui.row().classes("w-full gap-3 items-center"):
@@ -451,18 +461,22 @@ def render_apigw_view(
                         placeholder="80 or 0.0.0.0:8443",
                         value=state["listen"]["address"],
                         on_change=lambda e: (state["listen"].update({"address": e.value}), _refresh_preview()),
-                    ).props("outlined dense").classes("w-48")
+                    ).props("outlined dense").classes("w-48").tooltip(
+                        "Socket port or IP:port where NGINX listens for incoming API traffic (e.g. 80, 443, 0.0.0.0:8443)."
+                    )
                     ui.select(
                         options=res_opts,
                         label="DNS Resolver Profile (from Redis)",
                         value=state["resolver_profile"] if state["resolver_profile"] in res_opts else "",
                         on_change=lambda e: (state.update({"resolver_profile": e.value or ""}), _refresh_preview()),
-                    ).props("outlined dense").classes("flex-1")
+                    ).props("outlined dense").classes("flex-1").tooltip(
+                        "Optional DNS Resolver profile from Redis used to resolve dynamic upstream or JWKS/OIDC FQDNs (e.g. coredns_internal)."
+                    )
                     ui.checkbox(
                         "HTTP/2",
                         value=state["listen"]["http2"],
                         on_change=lambda e: (state["listen"].update({"http2": bool(e.value)}), _refresh_preview()),
-                    )
+                    ).tooltip("Enable HTTP/2 multiplexing on this listener (`http2 on;`).")
                     ui.switch(
                         "TLS / HTTPS",
                         value=state["listen"]["tls_enabled"],
@@ -471,7 +485,7 @@ def render_apigw_view(
                             _rebuild_form(),
                             _refresh_preview(),
                         ),
-                    )
+                    ).tooltip("Enable HTTPS TLS termination on this listener using a TLS Certificate & Private Key from Redis.")
 
                 if state["listen"]["tls_enabled"]:
                     mtls_opts = {"": "(None)"} | {c: c for c in client_auth_names}
@@ -485,7 +499,9 @@ def render_apigw_view(
                                 state["listen"].update({"certificate": e.value or ""}),
                                 _refresh_preview(),
                             ),
-                        ).props("outlined dense").classes("flex-1")
+                        ).props("outlined dense").classes("flex-1").tooltip(
+                            "Select or type the TLS Certificate profile name configured under Profiles -> TLS (e.g. edge_tls_cert)."
+                        )
                         ui.select(
                             options=key_names or [],
                             label="TLS Private Key Name *",
@@ -495,7 +511,9 @@ def render_apigw_view(
                                 state["listen"].update({"key": e.value or ""}),
                                 _refresh_preview(),
                             ),
-                        ).props("outlined dense").classes("flex-1")
+                        ).props("outlined dense").classes("flex-1").tooltip(
+                            "Select or type the matching TLS Private Key profile name configured under Profiles -> TLS (e.g. edge_tls_key)."
+                        )
                         ui.select(
                             options=mtls_opts,
                             label="Listener Client mTLS Profile",
@@ -504,7 +522,9 @@ def render_apigw_view(
                                 state["listen"].update({"mtls_profile": e.value or ""}),
                                 _refresh_preview(),
                             ),
-                        ).props("outlined dense").classes("w-56")
+                        ).props("outlined dense").classes("w-56").tooltip(
+                            "Optional Client mTLS Authentication profile enforcing client certificate verification at TLS handshake."
+                        )
 
             # 2. OpenAPI Schema Import & Validation
             with ui.card().classes("nd-card w-full p-5 gap-3"):
@@ -555,7 +575,9 @@ def render_apigw_view(
                             _rebuild_form(),
                             _refresh_preview(),
                         ),
-                    ).props("no-caps unelevated toggle-color=primary")
+                    ).props("no-caps unelevated toggle-color=primary").tooltip(
+                        "Provide an OpenAPI 2.0–3.2 YAML/JSON contract inline (or via file upload) or reference a remote GitOps HTTP(S) URL."
+                    )
 
                     sauth_opts = {"": "(None - Public Source)"} | {a: a for a in server_auth_names}
                     ui.select(
@@ -570,7 +592,9 @@ def render_apigw_view(
                             state.update({"openapi_server_auth_profile": e.value or ""}),
                             _refresh_preview(),
                         ),
-                    ).props("outlined dense").classes("w-64")
+                    ).props("outlined dense").classes("w-64").tooltip(
+                        "Optional Upstream/SoT authentication profile from Redis used by the Declarative API when fetching protected OpenAPI URLs."
+                    )
 
                 if state["openapi_source_type"] == "inline":
                     ui.upload(
@@ -578,9 +602,13 @@ def render_apigw_view(
                         auto_upload=True,
                         max_files=1,
                         on_upload=_handle_spec_upload,
-                    ).props("flat bordered accept=.yaml,.yml,.json").classes("w-full")
+                    ).props("flat bordered accept=.yaml,.yml,.json").classes("w-full").tooltip(
+                        "Upload a local Swagger 2.0 or OpenAPI 3.0 / 3.1 / 3.2 .yaml, .yml, or .json specification file."
+                    )
 
-                    with ui.element("div").classes("w-full h-56 nd-code-box"):
+                    with ui.element("div").classes("w-full h-56 nd-code-box").tooltip(
+                        "Paste or edit your OpenAPI 2.0 / 3.0.x / 3.1.x / 3.2.x YAML or JSON contract (auto Base64-encoded in the declaration)."
+                    ):
                         spec_cm = ui.codemirror(
                             value=state["openapi_content"],
                             language="JSON" if state["openapi_content"].lstrip().startswith("{") else "YAML",
@@ -595,11 +623,15 @@ def render_apigw_view(
                             placeholder="https://gitops.example.com/apis/orders-v3.yaml",
                             value=state["openapi_content"],
                             on_change=lambda e: (state.update({"openapi_content": e.value}), _refresh_preview()),
-                        ).props("outlined dense").classes("flex-1")
+                        ).props("outlined dense").classes("flex-1").tooltip(
+                            "HTTP(S) URL serving your OpenAPI YAML or JSON contract (e.g. https://gitops.example.com/apis/orders-v3.yaml)."
+                        )
                         ui.checkbox(
                             "Live Fetch Remote URL on Validate",
                             value=state["fetch_remote"],
                             on_change=lambda e: state.update({"fetch_remote": bool(e.value)}),
+                        ).tooltip(
+                            "When checked, clicking 'Validate & Inspect Spec' downloads and parses the remote OpenAPI URL to populate discovered paths."
                         )
 
                 # Contract Inspection Summary Banner
@@ -664,11 +696,15 @@ def render_apigw_view(
                         placeholder="https://backend.internal.example.com:8443",
                         value=state["server_url"],
                         on_change=lambda e: (state.update({"server_url": e.value}), _refresh_preview()),
-                    ).props("outlined dense").classes("flex-1")
+                    ).props("outlined dense").classes("flex-1").tooltip(
+                        "Optional backend base URL overriding or supplying the OpenAPI 'servers' block (e.g. https://inventory.internal.example.com:8443)."
+                    )
                     ui.switch(
                         "Strip Location Base URI (strip_uri)",
                         value=enf["strip_uri"],
                         on_change=lambda e: (enf.update({"strip_uri": bool(e.value)}), _refresh_preview()),
+                    ).tooltip(
+                        "When enabled, strips the Gateway Base URI prefix (e.g. /v1) before forwarding requests to the upstream server."
                     )
 
                 with ui.element("div").classes("grid grid-cols-2 max-md:grid-cols-1 gap-3 w-full"):
@@ -716,7 +752,9 @@ def render_apigw_view(
                                 state["authentication"].update({"client_profiles": list(e.value or [])}),
                                 _refresh_preview(),
                             ),
-                        ).props("outlined dense use-chips").classes("flex-1")
+                        ).props("outlined dense use-chips").classes("flex-1").tooltip(
+                            "Select one or more Client Authentication profiles from Redis (JWT, OIDC, or mTLS) to enforce on API endpoints."
+                        )
                         ui.switch(
                             "Enforce Only on Selected Paths",
                             value=state["authentication"]["enforce_on_paths"],
@@ -735,7 +773,9 @@ def render_apigw_view(
                             state["authentication"].update({"paths": list(e.value or [])}),
                             _refresh_preview(),
                         ),
-                    ).props("outlined dense use-chips").classes("w-full")
+                    ).props("outlined dense use-chips").classes("w-full").tooltip(
+                        "OpenAPI relative paths included or excluded from authentication depending on the switch above (e.g. /pets, /pets/{petId})."
+                    )
 
                 # 4b. Authorization Rules
                 with ui.column().classes("w-full nd-subcard p-4 gap-2"):
@@ -763,7 +803,9 @@ def render_apigw_view(
                                 label="Authorization Profile",
                                 value=az_rule["profile"] if az_rule["profile"] in authz_names else None,
                                 on_change=lambda e, r=az_rule: (r.update({"profile": e.value or ""}), _refresh_preview()),
-                            ).props("outlined dense").classes("w-52")
+                            ).props("outlined dense").classes("w-52").tooltip(
+                                "JWT Claims Authorization profile from Redis enforcing RBAC claims (e.g. jwt_admin_rbac)."
+                            )
                             ui.select(
                                 options=discovered_paths,
                                 label="Target / Excluded Paths",
@@ -771,7 +813,9 @@ def render_apigw_view(
                                 new_value_mode="add-unique",
                                 value=az_rule["paths"],
                                 on_change=lambda e, r=az_rule: (r.update({"paths": list(e.value or [])}), _refresh_preview()),
-                            ).props("outlined dense use-chips").classes("flex-1")
+                            ).props("outlined dense use-chips").classes("flex-1").tooltip(
+                                "OpenAPI paths where this RBAC rule is applied or bypassed (e.g. /pets/{petId})."
+                            )
                             ui.checkbox(
                                 "Only Listed",
                                 value=az_rule["enforce_on_paths"],
@@ -779,7 +823,7 @@ def render_apigw_view(
                                     r.update({"enforce_on_paths": bool(e.value)}),
                                     _refresh_preview(),
                                 ),
-                            )
+                            ).tooltip("Checked: enforce RBAC only on listed paths. Unchecked: enforce on all paths except listed.")
                             ui.button(
                                 icon="delete_outline",
                                 on_click=lambda _, i=idx: (
@@ -818,7 +862,9 @@ def render_apigw_view(
                                 label="Rate Limit Profile",
                                 value=rl_rule["profile"] if rl_rule["profile"] in rl_names else None,
                                 on_change=lambda e, r=rl_rule: (r.update({"profile": e.value or ""}), _refresh_preview()),
-                            ).props("outlined dense").classes("w-48")
+                            ).props("outlined dense").classes("w-48").tooltip(
+                                "Rate Limit zone profile from Redis defining key variable, memory size, and rate (e.g. per_client_100rps)."
+                            )
                             ui.number(
                                 "HTTP Code",
                                 value=rl_rule["httpcode"],
@@ -826,7 +872,9 @@ def render_apigw_view(
                                     r.update({"httpcode": int(e.value or 429)}),
                                     _refresh_preview(),
                                 ),
-                            ).props("outlined dense").classes("w-24")
+                            ).props("outlined dense").classes("w-24").tooltip(
+                                "HTTP status code returned when clients exceed the permitted request rate (typically 429 Too Many Requests or 503)."
+                            )
                             ui.number(
                                 "Burst",
                                 min=0,
@@ -835,7 +883,9 @@ def render_apigw_view(
                                     r.update({"burst": int(e.value or 0)}),
                                     _refresh_preview(),
                                 ),
-                            ).props("outlined dense").classes("w-24")
+                            ).props("outlined dense").classes("w-24").tooltip(
+                                "Maximum burst queue size above the steady-state rate before rejecting requests (e.g. 20; 0 disables burst)."
+                            )
                             ui.select(
                                 options=discovered_paths,
                                 label="Paths",
@@ -843,7 +893,9 @@ def render_apigw_view(
                                 new_value_mode="add-unique",
                                 value=rl_rule["paths"],
                                 on_change=lambda e, r=rl_rule: (r.update({"paths": list(e.value or [])}), _refresh_preview()),
-                            ).props("outlined dense use-chips").classes("flex-1 min-w-[160px]")
+                            ).props("outlined dense use-chips").classes("flex-1 min-w-[160px]").tooltip(
+                                "OpenAPI paths targeted or excluded by this rate limit rule (e.g. /pets)."
+                            )
                             ui.checkbox(
                                 "Only Listed",
                                 value=rl_rule["enforce_on_paths"],
@@ -851,7 +903,7 @@ def render_apigw_view(
                                     r.update({"enforce_on_paths": bool(e.value)}),
                                     _refresh_preview(),
                                 ),
-                            )
+                            ).tooltip("Checked: rate-limit only listed paths. Unchecked: rate-limit all gateway paths except listed.")
                             ui.button(
                                 icon="delete_outline",
                                 on_click=lambda _, i=idx: (
@@ -874,14 +926,16 @@ def render_apigw_view(
                                 _rebuild_form(),
                                 _refresh_preview(),
                             ),
-                        )
+                        ).tooltip("Enable F5 App Protect WAF inspection (`app_protect_enable on;`) on this API Gateway location.")
                         if lwaf["enabled"]:
                             ui.select(
                                 options=waf_policy_names,
                                 label="WAF Policy (from Redis) *",
                                 value=lwaf["policy"] if lwaf["policy"] in waf_policy_names else None,
                                 on_change=lambda e: (lwaf.update({"policy": e.value or ""}), _refresh_preview()),
-                            ).props("outlined dense").classes("flex-1")
+                            ).props("outlined dense").classes("flex-1").tooltip(
+                                "Select a reusable F5 WAF Policy stored in Redis (e.g. strict_api_waf)."
+                            )
                             ui.checkbox(
                                 "Security Log",
                                 value=lwaf["log_enabled"],
@@ -890,7 +944,7 @@ def render_apigw_view(
                                     _rebuild_form(),
                                     _refresh_preview(),
                                 ),
-                            )
+                            ).tooltip("Enable streaming WAF security events to a syslog server, file, or stderr.")
                     if lwaf["enabled"] and lwaf["log_enabled"]:
                         with ui.row().classes("w-full gap-3"):
                             ui.select(
@@ -901,12 +955,16 @@ def render_apigw_view(
                                     lwaf.update({"log_profile_name": e.value or ""}),
                                     _refresh_preview(),
                                 ),
-                            ).props("outlined dense").classes("w-56")
+                            ).props("outlined dense").classes("w-56").tooltip(
+                                "Select a v5.7 WAF Log Profile from Redis or leave Default (e.g. sec_log_all)."
+                            )
                             ui.input(
                                 "Syslog / File Destination",
                                 value=lwaf["log_destination"],
                                 on_change=lambda e: (lwaf.update({"log_destination": e.value}), _refresh_preview()),
-                            ).props("outlined dense").classes("flex-1")
+                            ).props("outlined dense").classes("flex-1").tooltip(
+                                "NGINX App Protect log destination target (e.g. syslog:server=127.0.0.1:514, /var/log/app_protect/security.log, or stderr)."
+                            )
 
                 # 4e. Developer Portal (starts closed; stays open when enabled / portal type changed)
                 with ui.expansion(
@@ -931,7 +989,7 @@ def render_apigw_view(
                                         _render_devportal_inner(),
                                         _refresh_preview(),
                                     ),
-                                )
+                                ).tooltip("Automatically publish interactive OpenAPI documentation alongside this API Gateway.")
                                 if dp["enabled"]:
                                     ui.select(
                                         options={
@@ -947,32 +1005,42 @@ def render_apigw_view(
                                             _render_devportal_inner(),
                                             _refresh_preview(),
                                         ),
-                                    ).props("outlined dense").classes("w-64")
+                                    ).props("outlined dense").classes("w-64").tooltip(
+                                        "Choose NGINX-served Redocly HTML, Backstage catalog-info.yaml endpoint, or ReadMe.com v5.7 spec sync."
+                                    )
                             if dp["enabled"]:
                                 if dp["type"] == "redocly":
                                     ui.input(
                                         "Redocly Portal URI",
                                         value=dp["redocly_uri"],
                                         on_change=lambda e: (dp.update({"redocly_uri": e.value}), _refresh_preview()),
-                                    ).props("outlined dense").classes("w-full")
+                                    ).props("outlined dense").classes("w-full").tooltip(
+                                        "URI path on this NGINX virtual server serving rendered Redocly API documentation (e.g. /devportal.html)."
+                                    )
                                 elif dp["type"] == "backstage":
                                     with ui.row().classes("w-full gap-2 flex-wrap"):
                                         ui.input(
                                             "Component Name *",
                                             value=dp["backstage_name"],
                                             on_change=lambda e: (dp.update({"backstage_name": e.value}), _refresh_preview()),
-                                        ).props("outlined dense").classes("flex-1")
+                                        ).props("outlined dense").classes("flex-1").tooltip(
+                                            "Backstage API entity metadata.name identifier (e.g. petstore-api)."
+                                        )
                                         ui.input(
                                             "Owner *",
                                             value=dp["backstage_owner"],
                                             on_change=lambda e: (dp.update({"backstage_owner": e.value}), _refresh_preview()),
-                                        ).props("outlined dense").classes("flex-1")
+                                        ).props("outlined dense").classes("flex-1").tooltip(
+                                            "Backstage spec.owner team or group responsible for this API (e.g. platform-team)."
+                                        )
                                         ui.select(
                                             options=["production", "experimental", "deprecated"],
                                             label="Lifecycle",
                                             value=dp["backstage_lifecycle"],
                                             on_change=lambda e: (dp.update({"backstage_lifecycle": e.value}), _refresh_preview()),
-                                        ).props("outlined dense").classes("w-40")
+                                        ).props("outlined dense").classes("w-40").tooltip(
+                                            "Backstage spec.lifecycle stage ('production', 'experimental', or 'deprecated')."
+                                        )
                                 elif dp["type"] == "readme":
                                     with ui.row().classes("w-full gap-2 flex-wrap"):
                                         ui.input(
@@ -980,17 +1048,23 @@ def render_apigw_view(
                                             password=True,
                                             value=dp["readme_api_key"],
                                             on_change=lambda e: (dp.update({"readme_api_key": e.value}), _refresh_preview()),
-                                        ).props("outlined dense").classes("flex-1")
+                                        ).props("outlined dense").classes("flex-1").tooltip(
+                                            "ReadMe.com project API key starting with 'rdme_' used to publish the OpenAPI definition."
+                                        )
                                         ui.input(
                                             "Unique Spec ID *",
                                             value=dp["readme_unique_id"],
                                             on_change=lambda e: (dp.update({"readme_unique_id": e.value}), _refresh_preview()),
-                                        ).props("outlined dense").classes("flex-1")
+                                        ).props("outlined dense").classes("flex-1").tooltip(
+                                            "ReadMe.com API definition identifier or x-readme-id (e.g. 64f1a2b3c4d5e6f7a8b9c0d1)."
+                                        )
                                         ui.input(
                                             "Version Branch",
                                             value=dp["readme_branch"],
                                             on_change=lambda e: (dp.update({"readme_branch": e.value}), _refresh_preview()),
-                                        ).props("outlined dense").classes("w-36")
+                                        ).props("outlined dense").classes("w-36").tooltip(
+                                            "Target ReadMe documentation version branch (e.g. v1.0, stable)."
+                                        )
 
                     _render_devportal_inner()
 
@@ -1033,7 +1107,9 @@ def render_apigw_view(
                                             label="Cache Profile",
                                             value=cr["profile"] if cr["profile"] in cache_names else None,
                                             on_change=lambda e, r=cr: (r.update({"profile": e.value or ""}), _refresh_preview()),
-                                        ).props("outlined dense").classes("w-48")
+                                        ).props("outlined dense").classes("w-48").tooltip(
+                                            "Select a Cache Profile configured under Profiles -> Cache Profiles (e.g. edge_response_cache)."
+                                        )
                                         ui.select(
                                             options=discovered_paths,
                                             label="Cached Paths",
@@ -1041,7 +1117,9 @@ def render_apigw_view(
                                             new_value_mode="add-unique",
                                             value=cr["paths"],
                                             on_change=lambda e, r=cr: (r.update({"paths": list(e.value or [])}), _refresh_preview()),
-                                        ).props("outlined dense use-chips").classes("flex-1")
+                                        ).props("outlined dense use-chips").classes("flex-1").tooltip(
+                                            "OpenAPI GET endpoints whose upstream responses should be cached in NGINX (e.g. /pets)."
+                                        )
                                         ui.button(
                                             icon="delete_outline",
                                             on_click=lambda _, i=idx: (
@@ -1063,13 +1141,15 @@ def render_apigw_view(
                                         _render_telemetry_inner(),
                                         _refresh_preview(),
                                     ),
-                                )
+                                ).tooltip("Stream API request/response analytics and monetization telemetry to Moesif.")
                                 if vis["enabled"]:
                                     ui.input(
                                         "Moesif Collector Application ID *",
                                         value=vis["moesif_application_id"],
                                         on_change=lambda e: (vis.update({"moesif_application_id": e.value}), _refresh_preview()),
-                                    ).props("outlined dense").classes("flex-1")
+                                    ).props("outlined dense").classes("flex-1").tooltip(
+                                        "Moesif Collector Application ID token from your Moesif dashboard (e.g. eyJhcHAiOiI...)."
+                                    )
 
                     _render_telemetry_inner()
 
@@ -1079,8 +1159,8 @@ def render_apigw_view(
 
 
 def _enforcement_tile(title: str, desc: str, value: bool, on_toggle: Callable[[bool], None]) -> None:
-    with ui.row().classes("nd-subcard p-3 items-start justify-between gap-2 no-wrap"):
+    with ui.row().classes("nd-subcard p-3 items-start justify-between gap-2 no-wrap").tooltip(desc):
         with ui.column().classes("gap-0.5"):
             ui.label(title).classes("text-xs font-semibold")
             ui.label(desc).classes("text-[11px] nd-muted leading-snug")
-        ui.switch(value=value, on_change=lambda e: on_toggle(bool(e.value))).props("dense color=primary")
+        ui.switch(value=value, on_change=lambda e: on_toggle(bool(e.value))).props("dense color=primary").tooltip(desc)

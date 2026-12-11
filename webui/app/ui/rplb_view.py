@@ -331,12 +331,16 @@ def render_rplb_view(
                         "Deployment Name *",
                         value=state["deployment_name"],
                         on_change=lambda e: state.update({"deployment_name": e.value}),
-                    ).props("outlined dense").classes("flex-1")
+                    ).props("outlined dense").classes("flex-1").tooltip(
+                        "Human-readable deployment title stored in Redis (e.g. Web App Reverse Proxy & Load Balancer)."
+                    )
                     ui.input(
                         "Description",
                         value=state["deployment_description"],
                         on_change=lambda e: state.update({"deployment_description": e.value}),
-                    ).props("outlined dense").classes("flex-1")
+                    ).props("outlined dense").classes("flex-1").tooltip(
+                        "Optional summary notes describing this Reverse Proxy / Load Balancer topology."
+                    )
 
                 ui.toggle(
                     {
@@ -345,7 +349,9 @@ def render_rplb_view(
                     },
                     value=active_layer["tab"],
                     on_change=lambda e: (active_layer.update({"tab": e.value}), _rebuild_form()),
-                ).props("no-caps unelevated toggle-color=primary")
+                ).props("no-caps unelevated toggle-color=primary").tooltip(
+                    "Switch between Layer 7 HTTP/HTTPS reverse proxying (.declaration.http) and Layer 4 TCP/UDP streams (.declaration.layer4)."
+                )
 
             if active_layer["tab"] == "l7":
                 # ---------------- HTTP UPSTREAMS ----------------
@@ -391,19 +397,25 @@ def render_rplb_view(
                                     "Upstream Pool Name *",
                                     value=up["name"],
                                     on_change=lambda e, u=up: (u.update({"name": e.value}), _refresh_preview()),
-                                ).props("outlined dense").classes("w-56")
+                                ).props("outlined dense").classes("w-56").tooltip(
+                                    "Unique NGINX HTTP upstream block name referenced by locations as http://<name> or https://<name> (e.g. app_backend_pool)."
+                                )
                                 ui.select(
                                     options=res_opts,
                                     label="DNS Resolver Profile (Redis)",
                                     value=up.get("resolver", "") if up.get("resolver", "") in res_opts else "",
                                     on_change=lambda e, u=up: (u.update({"resolver": e.value or ""}), _refresh_preview()),
-                                ).props("outlined dense").classes("flex-1")
+                                ).props("outlined dense").classes("flex-1").tooltip(
+                                    "Required when origin servers use FQDNs instead of static IP addresses so NGINX Plus re-resolves DNS dynamically."
+                                )
                                 ui.input(
                                     "Sticky Session Cookie (optional)",
                                     placeholder="srv_id",
                                     value=up.get("sticky_cookie", ""),
                                     on_change=lambda e, u=up: (u.update({"sticky_cookie": e.value}), _refresh_preview()),
-                                ).props("outlined dense").classes("w-48")
+                                ).props("outlined dense").classes("w-48").tooltip(
+                                    "Optional session-affinity cookie name pinning client sessions to the same upstream origin (`sticky cookie <name>`; e.g. srv_id)."
+                                )
                                 ui.button(
                                     icon="delete_outline",
                                     on_click=lambda _, i=u_idx: (
@@ -442,7 +454,9 @@ def render_rplb_view(
                                         "Server (IP:port / FQDN:port) *",
                                         value=orig["server"],
                                         on_change=lambda e, o=orig: (o.update({"server": e.value}), _refresh_preview()),
-                                    ).props("outlined dense").classes("flex-1 min-w-[160px]")
+                                    ).props("outlined dense").classes("flex-1 min-w-[160px]").tooltip(
+                                        "Backend origin socket address as IPv4:port, [IPv6]:port, or FQDN:port (e.g. 10.0.10.11:8080 or api-1.internal:8443)."
+                                    )
                                     ui.number(
                                         "Weight",
                                         min=1,
@@ -451,7 +465,9 @@ def render_rplb_view(
                                             o.update({"weight": int(e.value or 1)}),
                                             _refresh_preview(),
                                         ),
-                                    ).props("outlined dense").classes("w-20")
+                                    ).props("outlined dense").classes("w-20").tooltip(
+                                        "Relative load-balancing weight; higher numbers receive proportionally more requests (default 1, e.g. 2)."
+                                    )
                                     ui.number(
                                         "Max Fails",
                                         min=0,
@@ -460,7 +476,9 @@ def render_rplb_view(
                                             o.update({"max_fails": int(e.value or 0)}),
                                             _refresh_preview(),
                                         ),
-                                    ).props("outlined dense").classes("w-24")
+                                    ).props("outlined dense").classes("w-24").tooltip(
+                                        "Unanswered connection attempts within Fail Timeout before marking origin unavailable (0 disables passive check, e.g. 2)."
+                                    )
                                     ui.input(
                                         "Fail Timeout",
                                         value=orig["fail_timeout"],
@@ -468,7 +486,9 @@ def render_rplb_view(
                                             o.update({"fail_timeout": e.value}),
                                             _refresh_preview(),
                                         ),
-                                    ).props("outlined dense").classes("w-24")
+                                    ).props("outlined dense").classes("w-24").tooltip(
+                                        "Window to count Max Fails and duration the origin stays marked unavailable (e.g. 10s, 30s)."
+                                    )
                                     ui.input(
                                         "Slow Start",
                                         value=orig["slow_start"],
@@ -476,7 +496,9 @@ def render_rplb_view(
                                             o.update({"slow_start": e.value}),
                                             _refresh_preview(),
                                         ),
-                                    ).props("outlined dense").classes("w-24")
+                                    ).props("outlined dense").classes("w-24").tooltip(
+                                        "NGINX Plus ramp-up time for a recovered origin to gradually reach full weight (e.g. 10s, 30s, or 0 to disable)."
+                                    )
                                     ui.checkbox(
                                         "Backup",
                                         value=orig["backup"],
@@ -484,7 +506,7 @@ def render_rplb_view(
                                             o.update({"backup": bool(e.value)}),
                                             _refresh_preview(),
                                         ),
-                                    )
+                                    ).tooltip("Send traffic to this origin only when all non-backup primary origins are unavailable.")
                                     if len(up["origins"]) > 1:
                                         ui.button(
                                             icon="remove_circle_outline",
@@ -521,7 +543,9 @@ def render_rplb_view(
                                     "Server Identifier *",
                                     value=srv["name"],
                                     on_change=lambda e, s=srv: (s.update({"name": e.value}), _refresh_preview()),
-                                ).props("outlined dense").classes("w-48")
+                                ).props("outlined dense").classes("w-48").tooltip(
+                                    "Unique NGINX virtual server block identifier (alphanumeric, '-', '_'; e.g. web_edge_proxy)."
+                                )
                                 ui.input(
                                     "Server Names / FQDNs (comma-separated)",
                                     value=(
@@ -530,13 +554,17 @@ def render_rplb_view(
                                         else srv["names"]
                                     ),
                                     on_change=lambda e, s=srv: (s.update({"names": e.value}), _refresh_preview()),
-                                ).props("outlined dense").classes("flex-1")
+                                ).props("outlined dense").classes("flex-1").tooltip(
+                                    "Comma-separated domain names matched against the HTTP Host header (e.g. app.example.com, www.example.com)."
+                                )
                                 ui.select(
                                     options=res_opts,
                                     label="DNS Resolver",
                                     value=srv.get("resolver", "") if srv.get("resolver", "") in res_opts else "",
                                     on_change=lambda e, s=srv: (s.update({"resolver": e.value or ""}), _refresh_preview()),
-                                ).props("outlined dense").classes("w-44")
+                                ).props("outlined dense").classes("w-44").tooltip(
+                                    "Optional DNS Resolver profile from Redis attached to this virtual server."
+                                )
                                 if len(state["http_servers"]) > 1:
                                     ui.button(
                                         icon="delete_outline",
@@ -557,7 +585,9 @@ def render_rplb_view(
                                         s["listen"].update({"address": e.value}),
                                         _refresh_preview(),
                                     ),
-                                ).props("outlined dense").classes("w-44")
+                                ).props("outlined dense").classes("w-44").tooltip(
+                                    "Port or IP:port where this virtual server listens (e.g. 80, 443, 0.0.0.0:8443)."
+                                )
                                 ui.checkbox(
                                     "HTTP/2",
                                     value=srv["listen"]["http2"],
@@ -565,7 +595,7 @@ def render_rplb_view(
                                         s["listen"].update({"http2": bool(e.value)}),
                                         _refresh_preview(),
                                     ),
-                                )
+                                ).tooltip("Enable HTTP/2 protocol support (`http2 on;`) on this virtual server.")
                                 ui.switch(
                                     "TLS Termination",
                                     value=srv["listen"]["tls_enabled"],
@@ -574,7 +604,7 @@ def render_rplb_view(
                                         _rebuild_form(),
                                         _refresh_preview(),
                                     ),
-                                )
+                                ).tooltip("Enable HTTPS TLS termination using a Certificate & Private Key profile from Redis.")
                                 waf_opts = {"": "(Disabled)"} | {w: w for w in waf_policy_names}
                                 ui.select(
                                     options=waf_opts,
@@ -584,7 +614,9 @@ def render_rplb_view(
                                         s["waf"].update({"enabled": bool(e.value), "policy": e.value or ""}),
                                         _refresh_preview(),
                                     ),
-                                ).props("outlined dense").classes("flex-1 min-w-[180px]")
+                                ).props("outlined dense").classes("flex-1 min-w-[180px]").tooltip(
+                                    "Optional server-wide F5 WAF Policy from Redis protecting all locations in this server."
+                                )
 
                             if srv["listen"]["tls_enabled"]:
                                 with ui.row().classes("w-full gap-3"):
@@ -597,7 +629,9 @@ def render_rplb_view(
                                             s["listen"].update({"certificate": e.value or ""}),
                                             _refresh_preview(),
                                         ),
-                                    ).props("outlined dense").classes("flex-1")
+                                    ).props("outlined dense").classes("flex-1").tooltip(
+                                        "TLS Certificate profile name from Profiles -> TLS (e.g. edge_tls_cert)."
+                                    )
                                     ui.select(
                                         options=key_names,
                                         label="TLS Private Key Name *",
@@ -607,7 +641,9 @@ def render_rplb_view(
                                             s["listen"].update({"key": e.value or ""}),
                                             _refresh_preview(),
                                         ),
-                                    ).props("outlined dense").classes("flex-1")
+                                    ).props("outlined dense").classes("flex-1").tooltip(
+                                        "TLS Private Key profile name from Profiles -> TLS (e.g. edge_tls_key)."
+                                    )
 
                             # Locations inside Server
                             ui.separator()
@@ -654,19 +690,25 @@ def render_rplb_view(
                                             label="Match Modifier",
                                             value=loc.get("urimatch", "prefix"),
                                             on_change=lambda e, lc=loc: (lc.update({"urimatch": e.value}), _refresh_preview()),
-                                        ).props("outlined dense").classes("w-36")
+                                        ).props("outlined dense").classes("w-36").tooltip(
+                                            "NGINX location modifier: 'prefix' (none), 'exact' (=), 'best' (^~), 'regex' (~), or 'iregex' (~*)."
+                                        )
                                         ui.input(
                                             "Location URI *",
                                             value=loc["uri"],
                                             on_change=lambda e, lc=loc: (lc.update({"uri": e.value}), _refresh_preview()),
-                                        ).props("outlined dense").classes("w-40")
+                                        ).props("outlined dense").classes("w-40").tooltip(
+                                            "Request URI path or regex pattern matched by this location (e.g. /, /api, or ^/static/.*\\.js$)."
+                                        )
                                         ui.select(
                                             options=upstream_url_opts,
                                             label="Target Upstream (http:// or https://) *",
                                             value=loc.get("upstream", ""),
                                             new_value_mode="add-unique",
                                             on_change=lambda e, lc=loc: (lc.update({"upstream": e.value or ""}), _refresh_preview()),
-                                        ).props("outlined dense").classes("flex-1 min-w-[200px]")
+                                        ).props("outlined dense").classes("flex-1 min-w-[200px]").tooltip(
+                                            "proxy_pass upstream URL referencing a defined HTTP Upstream Pool (e.g. http://app_backend_pool or https://app_backend_pool)."
+                                        )
                                         if len(srv["locations"]) > 1:
                                             ui.button(
                                                 icon="delete_outline",
@@ -693,7 +735,9 @@ def render_rplb_view(
                                                 lc.update({"client_auth_profiles": list(e.value or [])}),
                                                 _refresh_preview(),
                                             ),
-                                        ).props("outlined dense use-chips").classes("flex-1 min-w-[160px]")
+                                        ).props("outlined dense use-chips").classes("flex-1 min-w-[160px]").tooltip(
+                                            "Optional Client Authentication profiles from Redis (JWT, OIDC, mTLS) enforced on this location."
+                                        )
                                         ui.select(
                                             options=az_opts,
                                             label="Authorization (Redis)",
@@ -702,7 +746,9 @@ def render_rplb_view(
                                                 lc.update({"authorization_profile": e.value or ""}),
                                                 _refresh_preview(),
                                             ),
-                                        ).props("outlined dense").classes("w-44")
+                                        ).props("outlined dense").classes("w-44").tooltip(
+                                            "Optional JWT Claims Authorization profile from Redis enforced on this location."
+                                        )
                                         ui.select(
                                             options=rl_opts,
                                             label="Rate Limit (Redis)",
@@ -711,7 +757,9 @@ def render_rplb_view(
                                                 lc.update({"rate_limit_profile": e.value or ""}),
                                                 _refresh_preview(),
                                             ),
-                                        ).props("outlined dense").classes("w-44")
+                                        ).props("outlined dense").classes("w-44").tooltip(
+                                            "Optional Rate Limiting zone profile from Redis throttling requests on this location."
+                                        )
                                         ui.select(
                                             options=wf_opts,
                                             label="Location WAF (Redis)",
@@ -724,7 +772,9 @@ def render_rplb_view(
                                                 lc["waf"].update({"enabled": bool(e.value), "policy": e.value or ""}),
                                                 _refresh_preview(),
                                             ),
-                                        ).props("outlined dense").classes("w-44")
+                                        ).props("outlined dense").classes("w-44").tooltip(
+                                            "Optional location-specific F5 WAF Policy overriding or supplementing the server WAF policy."
+                                        )
 
                                     with ui.expansion("Active Health Check, Upstream Auth, Cache & HTTP Headers", icon="settings_ethernet").classes("w-full text-xs"):
                                         with ui.column().classes("w-full gap-2 pt-2"):
@@ -740,12 +790,14 @@ def render_rplb_view(
                                                         h.update({"enabled": bool(e.value)}),
                                                         _refresh_preview(),
                                                     ),
-                                                )
+                                                ).tooltip("Enable NGINX Plus active out-of-band HTTP health probes (`health_check`) against the upstream pool.")
                                                 ui.input(
                                                     "Probe URI",
                                                     value=hc["uri"],
                                                     on_change=lambda e, h=hc: (h.update({"uri": e.value}), _refresh_preview()),
-                                                ).props("outlined dense").classes("w-36")
+                                                ).props("outlined dense").classes("w-36").tooltip(
+                                                    "HTTP path probed periodically by NGINX Plus active health checks (e.g. /healthz, /ready)."
+                                                )
                                                 ui.number(
                                                     "Interval (s)",
                                                     min=1,
@@ -754,7 +806,9 @@ def render_rplb_view(
                                                         h.update({"interval": int(e.value or 5)}),
                                                         _refresh_preview(),
                                                     ),
-                                                ).props("outlined dense").classes("w-28")
+                                                ).props("outlined dense").classes("w-28").tooltip(
+                                                    "Interval in seconds between active health check probes (e.g. 5)."
+                                                )
                                                 ui.select(
                                                     options=sa_opts,
                                                     label="Upstream Server Auth",
@@ -763,7 +817,9 @@ def render_rplb_view(
                                                         lc.update({"server_auth_profile": e.value or ""}),
                                                         _refresh_preview(),
                                                     ),
-                                                ).props("outlined dense").classes("w-44")
+                                                ).props("outlined dense").classes("w-44").tooltip(
+                                                    "Optional Upstream/SoT Auth profile from Redis injecting Bearer/Header/Basic credentials or mTLS into backend requests."
+                                                )
                                                 ui.select(
                                                     options=ca_opts,
                                                     label="Cache Zone",
@@ -772,7 +828,9 @@ def render_rplb_view(
                                                         lc.update({"cache_profile": e.value or ""}),
                                                         _refresh_preview(),
                                                     ),
-                                                ).props("outlined dense").classes("w-40")
+                                                ).props("outlined dense").classes("w-40").tooltip(
+                                                    "Optional Cache Profile from Redis enabling proxy_cache on this location (e.g. edge_response_cache)."
+                                                )
 
                                             # Header manipulation quick editor
                                             hdrs = loc.setdefault(
@@ -802,12 +860,16 @@ def render_rplb_view(
                                                         "Header Name",
                                                         value=h_item["name"],
                                                         on_change=lambda e, hi=h_item: (hi.update({"name": e.value}), _refresh_preview()),
-                                                    ).props("outlined dense").classes("w-48")
+                                                    ).props("outlined dense").classes("w-48").tooltip(
+                                                        "HTTP request header name forwarded to the upstream via proxy_set_header (e.g. X-Forwarded-Proto, X-Real-IP)."
+                                                    )
                                                     ui.input(
                                                         "Value / NGINX Variable",
                                                         value=h_item["value"],
                                                         on_change=lambda e, hi=h_item: (hi.update({"value": e.value}), _refresh_preview()),
-                                                    ).props("outlined dense").classes("flex-1")
+                                                    ).props("outlined dense").classes("flex-1").tooltip(
+                                                        "Static string or NGINX variable assigned to the upstream request header (e.g. $scheme, $remote_addr, $host)."
+                                                    )
                                                     ui.button(
                                                         icon="close",
                                                         on_click=lambda _, hd=hdrs, i=h_idx: (
@@ -834,12 +896,16 @@ def render_rplb_view(
                                                         "Header Name",
                                                         value=h_item["name"],
                                                         on_change=lambda e, hi=h_item: (hi.update({"name": e.value}), _refresh_preview()),
-                                                    ).props("outlined dense").classes("w-48")
+                                                    ).props("outlined dense").classes("w-48").tooltip(
+                                                        "HTTP response header returned to clients via add_header (e.g. X-Served-By, Strict-Transport-Security)."
+                                                    )
                                                     ui.input(
                                                         "Value",
                                                         value=h_item["value"],
                                                         on_change=lambda e, hi=h_item: (hi.update({"value": e.value}), _refresh_preview()),
-                                                    ).props("outlined dense").classes("flex-1")
+                                                    ).props("outlined dense").classes("flex-1").tooltip(
+                                                        "Response header value or NGINX variable (e.g. nginx-plus-edge, max-age=31536000)."
+                                                    )
                                                     ui.button(
                                                         icon="close",
                                                         on_click=lambda _, hd=hdrs, i=h_idx: (
@@ -893,13 +959,17 @@ def render_rplb_view(
                                     "L4 Upstream Name *",
                                     value=up["name"],
                                     on_change=lambda e, u=up: (u.update({"name": e.value}), _refresh_preview()),
-                                ).props("outlined dense").classes("flex-1")
+                                ).props("outlined dense").classes("flex-1").tooltip(
+                                    "Unique NGINX stream upstream pool identifier referenced by Layer 4 listeners (e.g. tcp_pool_1, pg_cluster)."
+                                )
                                 ui.select(
                                     options=res_opts,
                                     label="DNS Resolver (Redis)",
                                     value=up.get("resolver", "") if up.get("resolver", "") in res_opts else "",
                                     on_change=lambda e, u=up: (u.update({"resolver": e.value or ""}), _refresh_preview()),
-                                ).props("outlined dense").classes("w-56")
+                                ).props("outlined dense").classes("w-56").tooltip(
+                                    "Optional DNS Resolver profile from Redis for resolving FQDN stream origins."
+                                )
                                 ui.button(
                                     "Add Origin",
                                     icon="add",
@@ -926,18 +996,22 @@ def render_rplb_view(
                                         "Origin host:port *",
                                         value=orig["server"],
                                         on_change=lambda e, o=orig: (o.update({"server": e.value}), _refresh_preview()),
-                                    ).props("outlined dense").classes("flex-1")
+                                    ).props("outlined dense").classes("flex-1").tooltip(
+                                        "Backend TCP/UDP server IP:port or FQDN:port (e.g. 10.0.30.10:5432 or db-primary.internal:5432)."
+                                    )
                                     ui.number(
                                         "Weight",
                                         min=1,
                                         value=orig["weight"],
                                         on_change=lambda e, o=orig: (o.update({"weight": int(e.value or 1)}), _refresh_preview()),
-                                    ).props("outlined dense").classes("w-24")
+                                    ).props("outlined dense").classes("w-24").tooltip(
+                                        "Relative connection load-balancing weight (default 1, e.g. 2)."
+                                    )
                                     ui.checkbox(
                                         "Backup",
                                         value=orig["backup"],
                                         on_change=lambda e, o=orig: (o.update({"backup": bool(e.value)}), _refresh_preview()),
-                                    )
+                                    ).tooltip("Mark origin as standby backup used only when primary origins are down.")
                                     if len(up["origins"]) > 1:
                                         ui.button(
                                             icon="close",
@@ -976,7 +1050,9 @@ def render_rplb_view(
                                 "Server Name *",
                                 value=lsrv["name"],
                                 on_change=lambda e, s=lsrv: (s.update({"name": e.value}), _refresh_preview()),
-                            ).props("outlined dense").classes("w-44")
+                            ).props("outlined dense").classes("w-44").tooltip(
+                                "Unique Layer 4 stream server identifier (e.g. l4_srv_1, pg_listener)."
+                            )
                             ui.input(
                                 "Listen Address:Port *",
                                 placeholder="5432 or 0.0.0.0:5432",
@@ -985,7 +1061,9 @@ def render_rplb_view(
                                     s["listen"].update({"address": e.value}),
                                     _refresh_preview(),
                                 ),
-                            ).props("outlined dense").classes("w-44")
+                            ).props("outlined dense").classes("w-44").tooltip(
+                                "Port or IP:port bound by the stream listener; port is mandatory for Layer 4 (e.g. 5432 or 0.0.0.0:5353)."
+                            )
                             ui.select(
                                 options=["tcp", "udp"],
                                 label="Protocol",
@@ -994,14 +1072,18 @@ def render_rplb_view(
                                     s["listen"].update({"protocol": e.value}),
                                     _refresh_preview(),
                                 ),
-                            ).props("outlined dense").classes("w-28")
+                            ).props("outlined dense").classes("w-28").tooltip(
+                                "Transport-layer protocol handled by this stream listener: 'tcp' or 'udp'."
+                            )
                             ui.select(
                                 options=l4_pool_names,
                                 label="Target L4 Upstream *",
                                 value=lsrv["upstream"],
                                 new_value_mode="add-unique",
                                 on_change=lambda e, s=lsrv: (s.update({"upstream": e.value or ""}), _refresh_preview()),
-                            ).props("outlined dense").classes("flex-1 min-w-[160px]")
+                            ).props("outlined dense").classes("flex-1 min-w-[160px]").tooltip(
+                                "Name of a Layer 4 Upstream Pool defined above (without http:// prefix, e.g. tcp_pool_1)."
+                            )
                             ui.button(
                                 icon="delete_outline",
                                 on_click=lambda _, i=s_idx: (

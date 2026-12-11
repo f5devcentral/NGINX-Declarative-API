@@ -21,10 +21,15 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
         await user.should_see("Output Profiles (.output)")
         await user.should_see("Profiles")
 
+        # Verify contextual tooltips are rendered on input fields and GitOps Sync Interval defaults to 0
+        assert len(list(user.find(ui.tooltip).elements)) >= 8
+
         # Save default Output Profile via UI button
         user.find(kind=ui.button, content="Save Output Profile to Redis").click()
         await user.should_see("Update in Redis")
-        assert len(fake_store.list_outputs()) == 1
+        outputs = fake_store.list_outputs()
+        assert len(outputs) == 1
+        assert outputs[0]["output"]["nms"]["synctime"] == 0
 
         # Toggle Dark / Light theme
         user.find(kind=ui.button, content="Light").click()

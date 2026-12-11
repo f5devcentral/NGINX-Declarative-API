@@ -304,7 +304,9 @@ def render_profiles_view(
                     "Description / Notes (stored in Redis metadata)",
                     value=state.get("description", ""),
                     on_change=lambda e: state.update({"description": e.value}),
-                ).props("outlined dense").classes("w-full")
+                ).props("outlined dense").classes("w-full").tooltip(
+                    "Optional human-readable notes saved alongside this profile in Redis (e.g. Corporate Okta JWT verifier for /v1 APIs)."
+                )
 
                 with ui.row().classes("w-full items-center justify-end gap-2"):
                     ui.button(
@@ -803,14 +805,18 @@ def _render_auth_fields(s: dict[str, Any], rebuild: Callable[[], None], refresh:
             },
             value=s["subtype"],
             on_change=lambda e: (s.update({"subtype": e.value}), rebuild(), refresh()),
-        ).props("no-caps unelevated toggle-color=primary")
+        ).props("no-caps unelevated toggle-color=primary").tooltip(
+            "Client Auth validates incoming API/web callers (JWT, mTLS, OIDC). Upstream / SoT Auth authenticates NGINX or GitOps fetches to backend/remote servers."
+        )
 
     with ui.row().classes("w-full gap-3"):
         ui.input(
             "Profile Name * (alphanumeric, '-', '_')",
             value=s["name"],
             on_change=lambda e: (s.update({"name": e.value}), refresh()),
-        ).props("outlined dense").classes("flex-1")
+        ).props("outlined dense").classes("flex-1").tooltip(
+            "Unique authentication profile identifier referenced in deployments (e.g. corp_jwt_auth or gitops_bearer)."
+        )
 
         if s["subtype"] == "client":
             ui.select(
@@ -818,14 +824,18 @@ def _render_auth_fields(s: dict[str, Any], rebuild: Callable[[], None], refresh:
                 label="Mechanism",
                 value=s["client_type"],
                 on_change=lambda e: (s.update({"client_type": e.value}), rebuild(), refresh()),
-            ).props("outlined dense").classes("w-64")
+            ).props("outlined dense").classes("w-64").tooltip(
+                "Client authentication method: stateless JWT verification, Mutual TLS client certificates, or browser-based OpenID Connect."
+            )
         else:
             ui.select(
                 options={"token": "Token / Basic / Header", "mtls": "Upstream Client mTLS"},
                 label="Mechanism",
                 value=s["server_type"],
                 on_change=lambda e: (s.update({"server_type": e.value}), rebuild(), refresh()),
-            ).props("outlined dense").classes("w-64")
+            ).props("outlined dense").classes("w-64").tooltip(
+                "Credential mechanism presented to upstreams or Source-of-Truth URLs: HTTP token/header/Basic auth or mTLS certificate pair."
+            )
 
     with ui.column().classes("w-full nd-subcard p-4 gap-3"):
         if s["subtype"] == "client":
@@ -835,31 +845,41 @@ def _render_auth_fields(s: dict[str, Any], rebuild: Callable[[], None], refresh:
                         "Authentication Realm",
                         value=s["jwt_realm"],
                         on_change=lambda e: (s.update({"jwt_realm": e.value}), refresh()),
-                    ).props("outlined dense").classes("flex-1")
+                    ).props("outlined dense").classes("flex-1").tooltip(
+                        "Realm string returned in the WWW-Authenticate response header on HTTP 401 challenges (e.g. API Gateway Realm)."
+                    )
                     ui.select(
                         options=["signed", "encrypted", "nested"],
                         label="JWT Type",
                         value=s["jwt_type"],
                         on_change=lambda e: (s.update({"jwt_type": e.value}), refresh()),
-                    ).props("outlined dense").classes("w-44")
+                    ).props("outlined dense").classes("w-44").tooltip(
+                        "Token structure expected by NGINX Plus: 'signed' (JWS), 'encrypted' (JWE), or 'nested' (JWS inside JWE)."
+                    )
                 ui.input(
                     "JWKS URL or Inline JWK / Base64 Key *",
                     value=s["jwt_key"],
                     on_change=lambda e: (s.update({"jwt_key": e.value}), refresh()),
-                ).props("outlined dense").classes("w-full")
+                ).props("outlined dense").classes("w-full").tooltip(
+                    "HTTPS JWKS endpoint URL or inline/Base64 JWK set used to verify signatures (e.g. https://idp.example.com/.well-known/jwks.json)."
+                )
                 with ui.row().classes("w-full gap-3"):
                     ui.number(
                         "JWKS Cache Time (seconds)",
                         min=0,
                         value=s["jwt_cachetime"],
                         on_change=lambda e: (s.update({"jwt_cachetime": int(e.value or 0)}), refresh()),
-                    ).props("outlined dense").classes("w-52")
+                    ).props("outlined dense").classes("w-52").tooltip(
+                        "Time in seconds NGINX caches remote JWKS keys in memory before refreshing (e.g. 300; set 0 to disable caching)."
+                    )
                     ui.input(
                         "Token Location Variable (optional)",
                         placeholder="$http_authorization or $cookie_auth",
                         value=s["jwt_token_location"],
                         on_change=lambda e: (s.update({"jwt_token_location": e.value}), refresh()),
-                    ).props("outlined dense").classes("flex-1")
+                    ).props("outlined dense").classes("flex-1").tooltip(
+                        "Optional NGINX variable holding the JWT; leave empty or '$http_authorization' for Bearer header (e.g. $cookie_auth_token, $arg_jwt)."
+                    )
 
             elif s["client_type"] == "mtls":
                 with ui.row().classes("w-full gap-3"):
@@ -868,29 +888,39 @@ def _render_auth_fields(s: dict[str, Any], rebuild: Callable[[], None], refresh:
                         label="Verification Mode",
                         value=s["mtls_enabled"],
                         on_change=lambda e: (s.update({"mtls_enabled": e.value}), refresh()),
-                    ).props("outlined dense").classes("w-48")
+                    ).props("outlined dense").classes("w-48").tooltip(
+                        "NGINX ssl_verify_client directive: 'on' (require valid client cert), 'optional', 'optional_no_ca', or 'off'."
+                    )
                     ui.input(
                         "Client CA Certificate Object Name *",
                         value=s["mtls_client_cert"],
                         on_change=lambda e: (s.update({"mtls_client_cert": e.value}), refresh()),
-                    ).props("outlined dense").classes("flex-1")
+                    ).props("outlined dense").classes("flex-1").tooltip(
+                        "Name of a TLS Certificate profile containing the CA bundle used to verify client certs (e.g. client_ca_bundle)."
+                    )
                     ui.input(
                         "Trusted CA Object Name",
                         value=s["mtls_trusted_ca"],
                         on_change=lambda e: (s.update({"mtls_trusted_ca": e.value}), refresh()),
-                    ).props("outlined dense").classes("flex-1")
+                    ).props("outlined dense").classes("flex-1").tooltip(
+                        "Optional TLS Certificate profile name for intermediate/root chain verification via ssl_trusted_certificate (e.g. corp_root_ca)."
+                    )
                 with ui.row().classes("w-full gap-3"):
                     ui.select(
                         options=["off", "on", "leaf"],
                         label="OCSP Validation",
                         value=s["mtls_ocsp_enabled"],
                         on_change=lambda e: (s.update({"mtls_ocsp_enabled": e.value}), refresh()),
-                    ).props("outlined dense").classes("w-48")
+                    ).props("outlined dense").classes("w-48").tooltip(
+                        "Enable Online Certificate Status Protocol revocation checks: 'off', 'on' (entire chain), or 'leaf' (client cert only)."
+                    )
                     ui.input(
                         "OCSP Responder URL",
                         value=s["mtls_ocsp_responder"],
                         on_change=lambda e: (s.update({"mtls_ocsp_responder": e.value}), refresh()),
-                    ).props("outlined dense").classes("flex-1")
+                    ).props("outlined dense").classes("flex-1").tooltip(
+                        "Optional override URL for the OCSP responder service (e.g. http://ocsp.internal.example.com:8080)."
+                    )
 
             elif s["client_type"] == "oidc":
                 with ui.row().classes("w-full gap-3"):
@@ -898,50 +928,68 @@ def _render_auth_fields(s: dict[str, Any], rebuild: Callable[[], None], refresh:
                         "OIDC Issuer URL *",
                         value=s["oidc_issuer"],
                         on_change=lambda e: (s.update({"oidc_issuer": e.value}), refresh()),
-                    ).props("outlined dense").classes("flex-1")
+                    ).props("outlined dense").classes("flex-1").tooltip(
+                        "Exact OpenID Connect Provider issuer URL (e.g. https://idp.example.com/realms/prod or https://accounts.google.com)."
+                    )
                     ui.input(
                         "Discovery Config URL (optional)",
                         value=s["oidc_config_url"],
                         on_change=lambda e: (s.update({"oidc_config_url": e.value}), refresh()),
-                    ).props("outlined dense").classes("flex-1")
+                    ).props("outlined dense").classes("flex-1").tooltip(
+                        "Optional override URL if OIDC metadata is hosted outside <issuer>/.well-known/openid-configuration."
+                    )
                 with ui.row().classes("w-full gap-3"):
                     ui.input(
                         "Client ID *",
                         value=s["oidc_client_id"],
                         on_change=lambda e: (s.update({"oidc_client_id": e.value}), refresh()),
-                    ).props("outlined dense").classes("flex-1")
+                    ).props("outlined dense").classes("flex-1").tooltip(
+                        "OAuth 2.0 / OIDC client_id registered with the Identity Provider (e.g. nginx-gateway)."
+                    )
                     ui.input(
                         "Client Secret *",
                         password=True,
                         password_toggle_button=True,
                         value=s["oidc_client_secret"],
                         on_change=lambda e: (s.update({"oidc_client_secret": e.value}), refresh()),
-                    ).props("outlined dense").classes("flex-1")
+                    ).props("outlined dense").classes("flex-1").tooltip(
+                        "Confidential OAuth 2.0 client_secret issued by the Identity Provider."
+                    )
                     ui.input(
                         "Scopes",
                         value=s["oidc_scope"],
                         on_change=lambda e: (s.update({"oidc_scope": e.value}), refresh()),
-                    ).props("outlined dense").classes("w-52")
+                    ).props("outlined dense").classes("w-52").tooltip(
+                        "Space-separated OIDC scopes requested during authorization (e.g. openid profile email)."
+                    )
                 with ui.row().classes("w-full gap-3 items-center"):
                     ui.input(
                         "Redirect URI",
                         value=s["oidc_redirect_uri"],
                         on_change=lambda e: (s.update({"oidc_redirect_uri": e.value}), refresh()),
-                    ).props("outlined dense").classes("flex-1")
+                    ).props("outlined dense").classes("flex-1").tooltip(
+                        "Relative callback URI handled by NGINX after IdP login redirect (e.g. /oidc_callback)."
+                    )
                     ui.input(
                         "Logout URI",
                         value=s["oidc_logout_uri"],
                         on_change=lambda e: (s.update({"oidc_logout_uri": e.value}), refresh()),
-                    ).props("outlined dense").classes("w-40")
+                    ).props("outlined dense").classes("w-40").tooltip(
+                        "Application path triggering OIDC session termination (e.g. /logout)."
+                    )
                     ui.input(
                         "Session Timeout",
                         value=s["oidc_session_timeout"],
                         on_change=lambda e: (s.update({"oidc_session_timeout": e.value}), refresh()),
-                    ).props("outlined dense").classes("w-36")
+                    ).props("outlined dense").classes("w-36").tooltip(
+                        "Maximum lifetime of established OIDC user sessions using NGINX time units (e.g. 8h, 30m, 1d)."
+                    )
                     ui.checkbox(
                         "Fetch UserInfo",
                         value=s["oidc_userinfo"],
                         on_change=lambda e: (s.update({"oidc_userinfo": bool(e.value)}), refresh()),
+                    ).tooltip(
+                        "Enable querying the IdP UserInfo endpoint to enrich user claims after login."
                     )
         else:
             if s["server_type"] == "token":
@@ -950,7 +998,9 @@ def _render_auth_fields(s: dict[str, Any], rebuild: Callable[[], None], refresh:
                     label="Token Format",
                     value=s["token_type"],
                     on_change=lambda e: (s.update({"token_type": e.value}), rebuild(), refresh()),
-                ).props("outlined dense").classes("w-64")
+                ).props("outlined dense").classes("w-64").tooltip(
+                    "How credentials are injected into upstream or Source-of-Truth HTTP requests: Authorization Bearer, custom header, or Basic auth."
+                )
                 if s["token_type"] in ("bearer", "header"):
                     with ui.row().classes("w-full gap-3"):
                         if s["token_type"] == "header":
@@ -959,40 +1009,52 @@ def _render_auth_fields(s: dict[str, Any], rebuild: Callable[[], None], refresh:
                                 placeholder="X-API-Key",
                                 value=s["token_location"],
                                 on_change=lambda e: (s.update({"token_location": e.value}), refresh()),
-                            ).props("outlined dense").classes("w-56")
+                            ).props("outlined dense").classes("w-56").tooltip(
+                                "HTTP request header name carrying the token (e.g. X-API-Key, Private-Token, X-Vault-Token)."
+                            )
                         ui.input(
                             "Secret Token Value *",
                             password=True,
                             password_toggle_button=True,
                             value=s["token_value"],
                             on_change=lambda e: (s.update({"token_value": e.value}), refresh()),
-                        ).props("outlined dense").classes("flex-1")
+                        ).props("outlined dense").classes("flex-1").tooltip(
+                            "Raw secret token or API key sent to the upstream or GitOps Source-of-Truth server (e.g. ghp_xxx or glpat-xxx)."
+                        )
                 else:
                     with ui.row().classes("w-full gap-3"):
                         ui.input(
                             "Username *",
                             value=s["token_username"],
                             on_change=lambda e: (s.update({"token_username": e.value}), refresh()),
-                        ).props("outlined dense").classes("flex-1")
+                        ).props("outlined dense").classes("flex-1").tooltip(
+                            "HTTP Basic authentication username sent to the upstream or Source-of-Truth server (e.g. gitops-bot)."
+                        )
                         ui.input(
                             "Password * (auto Base64-encoded)",
                             password=True,
                             password_toggle_button=True,
                             value=s["token_password"],
                             on_change=lambda e: (s.update({"token_password": e.value}), refresh()),
-                        ).props("outlined dense").classes("flex-1")
+                        ).props("outlined dense").classes("flex-1").tooltip(
+                            "HTTP Basic authentication password (plain text is automatically Base64-encoded in the declaration)."
+                        )
             else:
                 with ui.row().classes("w-full gap-3"):
                     ui.input(
                         "Client Certificate Name *",
                         value=s["srv_mtls_cert"],
                         on_change=lambda e: (s.update({"srv_mtls_cert": e.value}), refresh()),
-                    ).props("outlined dense").classes("flex-1")
+                    ).props("outlined dense").classes("flex-1").tooltip(
+                        "Name of a TLS Certificate profile presented by NGINX to the upstream server via proxy_ssl_certificate (e.g. upstream_client_cert)."
+                    )
                     ui.input(
                         "Client Key Name *",
                         value=s["srv_mtls_key"],
                         on_change=lambda e: (s.update({"srv_mtls_key": e.value}), refresh()),
-                    ).props("outlined dense").classes("flex-1")
+                    ).props("outlined dense").classes("flex-1").tooltip(
+                        "Name of the matching TLS Private Key profile via proxy_ssl_certificate_key (e.g. upstream_client_key)."
+                    )
 
 
 def _render_authz_fields(s: dict[str, Any], rebuild: Callable[[], None], refresh: Callable[[], None]) -> None:
@@ -1000,7 +1062,9 @@ def _render_authz_fields(s: dict[str, Any], rebuild: Callable[[], None], refresh
         "Authorization Profile Name *",
         value=s["name"],
         on_change=lambda e: (s.update({"name": e.value}), refresh()),
-    ).props("outlined dense").classes("w-full")
+    ).props("outlined dense").classes("w-full").tooltip(
+        "Unique JWT RBAC profile identifier referenced in servers, locations, or API Gateways (e.g. jwt_admin_rbac)."
+    )
 
     with ui.column().classes("w-full nd-subcard p-4 gap-3"):
         with ui.row().classes("w-full items-center justify-between"):
@@ -1022,19 +1086,25 @@ def _render_authz_fields(s: dict[str, Any], rebuild: Callable[[], None], refresh
                     placeholder="roles / sub / aud",
                     value=claim["name"],
                     on_change=lambda e, c=claim: (c.update({"name": e.value}), refresh()),
-                ).props("outlined dense").classes("w-44")
+                ).props("outlined dense").classes("w-44").tooltip(
+                    "JWT payload claim field to inspect (e.g. roles, scope, sub, aud, groups)."
+                )
                 ui.input(
                     "Authorized Values / Regexes (comma-separated)",
                     placeholder="admin, ~^ops-.*",
                     value=claim["values_csv"],
                     on_change=lambda e, c=claim: (c.update({"values_csv": e.value}), refresh()),
-                ).props("outlined dense").classes("flex-1")
+                ).props("outlined dense").classes("flex-1").tooltip(
+                    "Comma-separated allowed claim values or NGINX regular expressions prefixed with '~' (e.g. admin, platform-ops, ~^ops-.*)."
+                )
                 ui.select(
                     options=[401, 403],
                     label="Deny Code",
                     value=claim["errorcode"],
                     on_change=lambda e, c=claim: (c.update({"errorcode": int(e.value)}), refresh()),
-                ).props("outlined dense").classes("w-28")
+                ).props("outlined dense").classes("w-28").tooltip(
+                    "HTTP status code returned when claim authorization fails: 401 Unauthorized or 403 Forbidden."
+                )
                 if len(s["claims"]) > 1:
                     ui.button(
                         icon="remove_circle_outline",
@@ -1048,7 +1118,9 @@ def _render_ratelimit_fields(s: dict[str, Any], refresh: Callable[[], None]) -> 
             "Rate Limit Zone Name *",
             value=s["name"],
             on_change=lambda e: (s.update({"name": e.value}), refresh()),
-        ).props("outlined dense").classes("flex-1")
+        ).props("outlined dense").classes("flex-1").tooltip(
+            "Unique limit_req_zone identifier referenced in locations or API Gateway rules (e.g. per_client_100rps)."
+        )
         ui.select(
             options=[
                 "$binary_remote_addr",
@@ -1061,19 +1133,25 @@ def _render_ratelimit_fields(s: dict[str, Any], refresh: Callable[[], None]) -> 
             value=s["key"],
             new_value_mode="add-unique",
             on_change=lambda e: (s.update({"key": e.value or ""}), refresh()),
-        ).props("outlined dense").classes("flex-1")
+        ).props("outlined dense").classes("flex-1").tooltip(
+            "NGINX variable partitioning rate buckets (e.g. $binary_remote_addr per IP, $http_x_api_key per key, $jwt_claim_sub per user)."
+        )
 
     with ui.row().classes("w-full gap-3"):
         ui.input(
             "Shared Memory Zone Size (e.g. 10m)",
             value=s["size"],
             on_change=lambda e: (s.update({"size": e.value}), refresh()),
-        ).props("outlined dense").classes("flex-1")
+        ).props("outlined dense").classes("flex-1").tooltip(
+            "Shared memory allocated to store client counters (e.g. 10m stores ~160,000 IP addresses; 20m, 50m)."
+        )
         ui.input(
             "Permitted Rate (e.g. 100r/s or 60r/m)",
             value=s["rate"],
             on_change=lambda e: (s.update({"rate": e.value}), refresh()),
-        ).props("outlined dense").classes("flex-1")
+        ).props("outlined dense").classes("flex-1").tooltip(
+            "Maximum sustained request rate expressed in requests/sec ('r/s') or requests/min ('r/m') (e.g. 100r/s, 300r/m)."
+        )
 
 
 def _render_resolver_fields(s: dict[str, Any], refresh: Callable[[], None]) -> None:
@@ -1082,13 +1160,17 @@ def _render_resolver_fields(s: dict[str, Any], refresh: Callable[[], None]) -> N
             "Resolver Profile Name *",
             value=s["name"],
             on_change=lambda e: (s.update({"name": e.value}), refresh()),
-        ).props("outlined dense").classes("flex-1")
+        ).props("outlined dense").classes("flex-1").tooltip(
+            "Unique DNS resolver identifier referenced by HTTP/L4 servers and dynamic upstreams (e.g. coredns_internal)."
+        )
         ui.input(
             "DNS Server IP or Hostname * (optional :port)",
             placeholder="8.8.8.8 or dns.corp.internal:53",
             value=s["address"],
             on_change=lambda e: (s.update({"address": e.value}), refresh()),
-        ).props("outlined dense").classes("flex-1")
+        ).props("outlined dense").classes("flex-1").tooltip(
+            "DNS server IPv4/IPv6 address or FQDN with optional ':port' (e.g. 1.1.1.1, 10.96.0.10:53, or kube-dns.kube-system.svc.cluster.local)."
+        )
 
     with ui.row().classes("w-full gap-3 items-center"):
         ui.input(
@@ -1096,23 +1178,27 @@ def _render_resolver_fields(s: dict[str, Any], refresh: Callable[[], None]) -> N
             placeholder="10s",
             value=s["valid"],
             on_change=lambda e: (s.update({"valid": e.value}), refresh()),
-        ).props("outlined dense").classes("w-44")
+        ).props("outlined dense").classes("w-44").tooltip(
+            "Override DNS response caching duration using time units (e.g. 10s, 1m; leave empty to use DNS record TTL)."
+        )
         ui.input(
             "Resolution Timeout",
             placeholder="30s",
             value=s["timeout"],
             on_change=lambda e: (s.update({"timeout": e.value}), refresh()),
-        ).props("outlined dense").classes("w-44")
+        ).props("outlined dense").classes("w-44").tooltip(
+            "Maximum time NGINX waits for a DNS query answer before timing out (e.g. 5s, 15s, 30s)."
+        )
         ui.checkbox(
             "IPv4 Lookup",
             value=s["ipv4"],
             on_change=lambda e: (s.update({"ipv4": bool(e.value)}), refresh()),
-        )
+        ).tooltip("Enable resolving A (IPv4) records for dynamic upstream hostnames.")
         ui.checkbox(
             "IPv6 Lookup",
             value=s["ipv6"],
             on_change=lambda e: (s.update({"ipv6": bool(e.value)}), refresh()),
-        )
+        ).tooltip("Enable resolving AAAA (IPv6) records (`ipv6=off` when unchecked).")
 
 
 def _render_waf_fields(
@@ -1131,7 +1217,9 @@ def _render_waf_fields(
         },
         value=s["subtype"],
         on_change=lambda e: (s.update({"subtype": e.value}), rebuild(), refresh()),
-    ).props("no-caps unelevated toggle-color=primary")
+    ).props("no-caps unelevated toggle-color=primary").tooltip(
+        "Choose whether to configure an F5 App Protect WAF security policy or a v5.7 WAF event log profile."
+    )
 
     if s["subtype"] == "policy":
         with ui.row().classes("w-full gap-3"):
@@ -1139,13 +1227,17 @@ def _render_waf_fields(
                 "WAF Policy Name * (must match policy.name in JSON)",
                 value=s["name"],
                 on_change=lambda e: (s.update({"name": e.value}), refresh()),
-            ).props("outlined dense").classes("flex-1")
+            ).props("outlined dense").classes("flex-1").tooltip(
+                "Unique WAF policy identifier referenced in servers/locations; should match policy.name inside the JSON (e.g. strict_api_waf)."
+            )
             ui.input(
                 "Active Version Tag *",
                 placeholder="v1",
                 value=s["active_tag"],
                 on_change=lambda e: (s.update({"active_tag": e.value}), refresh()),
-            ).props("outlined dense").classes("w-44")
+            ).props("outlined dense").classes("w-44").tooltip(
+                "Version tag actively enforced by NGINX when this WAF policy is attached (must match one version tag below, e.g. v1)."
+            )
 
         with ui.column().classes("w-full nd-subcard p-4 gap-3"):
             with ui.row().classes("w-full items-center justify-between"):
@@ -1178,12 +1270,16 @@ def _render_waf_fields(
                             "Version Tag *",
                             value=ver["tag"],
                             on_change=lambda e, v=ver: (v.update({"tag": e.value}), refresh()),
-                        ).props("outlined dense").classes("w-32")
+                        ).props("outlined dense").classes("w-32").tooltip(
+                            "Unique revision tag within this WAF policy (e.g. v1, v2, prod-2026)."
+                        )
                         ui.input(
                             "Display Name",
                             value=ver["displayName"],
                             on_change=lambda e, v=ver: (v.update({"displayName": e.value}), refresh()),
-                        ).props("outlined dense").classes("flex-1 min-w-[160px]")
+                        ).props("outlined dense").classes("flex-1 min-w-[160px]").tooltip(
+                            "Human-readable label for this policy revision (e.g. Baseline Blocking v1)."
+                        )
                         ui.toggle(
                             {
                                 "inline": "Paste JSON Policy",
@@ -1191,7 +1287,9 @@ def _render_waf_fields(
                             },
                             value=v_mode,
                             on_change=lambda e, v=ver: (v.update({"source_mode": e.value}), rebuild(), refresh()),
-                        ).props("dense no-caps unelevated toggle-color=primary")
+                        ).props("dense no-caps unelevated toggle-color=primary").tooltip(
+                            "Paste a raw JSON WAF policy inline (auto Base64-encoded) or point to a remote HTTP(S) Source-of-Truth URL."
+                        )
                         if len(s["versions"]) > 1:
                             ui.button(
                                 icon="delete_outline",
@@ -1205,13 +1303,17 @@ def _render_waf_fields(
                                 placeholder="https://gitops.example.com/waf/strict_api_waf.json",
                                 value=ver.get("url", ""),
                                 on_change=lambda e, v=ver: (v.update({"url": e.value}), refresh()),
-                            ).props("outlined dense").classes("flex-1 min-w-[240px]")
+                            ).props("outlined dense").classes("flex-1 min-w-[240px]").tooltip(
+                                "HTTP(S) URL returning the F5 WAF policy JSON document (e.g. https://gitops.example.com/waf/strict_api_waf.json)."
+                            )
                             ui.select(
                                 options=auth_opts,
                                 label="Upstream / SoT Authentication Profile",
                                 value=ver.get("server_auth", "") if ver.get("server_auth", "") in auth_opts else "",
                                 on_change=lambda e, v=ver: (v.update({"server_auth": e.value or ""}), refresh()),
-                            ).props("outlined dense").classes("w-72")
+                            ).props("outlined dense").classes("w-72").tooltip(
+                                "Optional Upstream/SoT authentication profile from Redis (Bearer, Header, Basic, mTLS) used to fetch the policy URL."
+                            )
                     else:
                         with ui.row().classes("w-full items-center justify-between"):
                             ui.label("Paste WAF Policy JSON (automatically Base64-encoded in declaration)").classes(
@@ -1230,7 +1332,9 @@ def _render_waf_fields(
                             "WAF Policy JSON *",
                             value=ver["content"],
                             on_change=lambda e, v=ver: (v.update({"content": e.value}), refresh()),
-                        ).props("outlined dense rows=5").classes("w-full font-mono text-xs")
+                        ).props("outlined dense rows=5").classes("w-full font-mono text-xs").tooltip(
+                            "Declarative F5 WAF JSON policy document (e.g. {\"policy\": {\"name\": \"strict_api_waf\", \"enforcementMode\": \"blocking\", ...}})."
+                        )
     else:
         # v5.7 WAF Security Log Profile: Paste JSON OR Fetch from Source of Truth URL + SoT Auth
         lp_mode = s.get("lp_source_mode", "inline")
@@ -1239,7 +1343,9 @@ def _render_waf_fields(
                 "WAF Log Profile Name *",
                 value=s["lp_name"],
                 on_change=lambda e: (s.update({"lp_name": e.value}), refresh()),
-            ).props("outlined dense").classes("flex-1 min-w-[200px]")
+            ).props("outlined dense").classes("flex-1 min-w-[200px]").tooltip(
+                "Unique v5.7 WAF security log profile identifier referenced in WAF logging rules (e.g. sec_log_all)."
+            )
             ui.toggle(
                 {
                     "inline": "Paste JSON Log Profile",
@@ -1247,7 +1353,9 @@ def _render_waf_fields(
                 },
                 value=lp_mode,
                 on_change=lambda e: (s.update({"lp_source_mode": e.value}), rebuild(), refresh()),
-            ).props("dense no-caps unelevated toggle-color=primary")
+            ).props("dense no-caps unelevated toggle-color=primary").tooltip(
+                "Paste an F5 WAF Log Profile JSON document directly or fetch it from an HTTP(S) Source-of-Truth URL."
+            )
 
         with ui.column().classes("w-full nd-subcard p-4 gap-3"):
             if lp_mode == "url":
@@ -1271,19 +1379,25 @@ def _render_waf_fields(
                         placeholder="https://gitops.example.com/waf/sec_log_all.json",
                         value=s.get("lp_url", ""),
                         on_change=lambda e: s.update({"lp_url": e.value}),
-                    ).props("outlined dense").classes("flex-1 min-w-[240px]")
+                    ).props("outlined dense").classes("flex-1 min-w-[240px]").tooltip(
+                        "HTTP(S) URL serving the F5 WAF security log profile JSON (e.g. https://gitops.example.com/waf/sec_log_all.json)."
+                    )
                     ui.select(
                         options=auth_opts,
                         label="Upstream / SoT Authentication Profile",
                         value=s.get("lp_server_auth", "") if s.get("lp_server_auth", "") in auth_opts else "",
                         on_change=lambda e: s.update({"lp_server_auth": e.value or ""}),
-                    ).props("outlined dense").classes("w-72")
+                    ).props("outlined dense").classes("w-72").tooltip(
+                        "Optional Upstream/SoT authentication profile from Redis used when downloading the log profile JSON."
+                    )
 
                 with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
                     ui.checkbox(
                         "Fetch JSON from URL automatically on Save",
                         value=bool(s.get("lp_fetch_on_save", True)),
                         on_change=lambda e: s.update({"lp_fetch_on_save": bool(e.value)}),
+                    ).tooltip(
+                        "When enabled, saving this profile fetches the latest JSON from the Source-of-Truth URL and compiles it into v5.7 format."
                     )
                     ui.button(
                         "Fetch & Preview JSON Now",
@@ -1295,7 +1409,9 @@ def _render_waf_fields(
                     "Fetched / Cached Log Profile JSON",
                     value=s.get("lp_json", SAMPLE_WAF_LOG_PROFILE_JSON),
                     on_change=lambda e: (s.update({"lp_json": e.value}), refresh()),
-                ).props("outlined dense rows=5").classes("w-full font-mono text-xs")
+                ).props("outlined dense rows=5").classes("w-full font-mono text-xs").tooltip(
+                    "F5 WAF Log Profile JSON defining filter.request_type ('all', 'illegal', 'blocked') and content format ('default', 'grpc', 'arcsight', 'user-defined')."
+                )
             else:
                 with ui.row().classes("w-full items-center justify-between"):
                     ui.label("Paste F5 App Protect Log Profile JSON or Declarative app_protect JSON").classes(
@@ -1314,7 +1430,9 @@ def _render_waf_fields(
                     "WAF Log Profile JSON *",
                     value=s.get("lp_json", SAMPLE_WAF_LOG_PROFILE_JSON),
                     on_change=lambda e: (s.update({"lp_json": e.value}), refresh()),
-                ).props("outlined dense rows=6").classes("w-full font-mono text-xs")
+                ).props("outlined dense rows=6").classes("w-full font-mono text-xs").tooltip(
+                    "F5 WAF Log Profile JSON defining filter.request_type ('all', 'illegal', 'blocked') and content format ('default', 'grpc', 'arcsight', 'user-defined')."
+                )
 
 
 def _render_tls_fields(
@@ -1352,7 +1470,9 @@ def _render_tls_fields(
             },
             value=s["asset_kind"] if s["asset_kind"] in ("certificate", "key") else "certificate",
             on_change=_switch_kind,
-        ).props("no-caps unelevated toggle-color=primary")
+        ).props("no-caps unelevated toggle-color=primary").tooltip(
+            "Choose whether this entry stores a public X.509 Certificate/CA chain ('certificate') or a Private Key ('key')."
+        )
 
         ui.toggle(
             {
@@ -1361,13 +1481,17 @@ def _render_tls_fields(
             },
             value=s.get("cert_source_mode", "inline"),
             on_change=lambda e: (s.update({"cert_source_mode": e.value}), rebuild(), refresh()),
-        ).props("dense no-caps unelevated toggle-color=primary")
+        ).props("dense no-caps unelevated toggle-color=primary").tooltip(
+            "Paste PEM-encoded certificate/key text directly or fetch from a remote HTTP(S) Source-of-Truth URL."
+        )
 
     ui.input(
         "TLS Asset Name * (referenced in HTTPS listener or mTLS profile)",
         value=s["cert_name"],
         on_change=lambda e: (s.update({"cert_name": e.value}), refresh()),
-    ).props("outlined dense").classes("w-full")
+    ).props("outlined dense").classes("w-full").tooltip(
+        "Unique TLS asset identifier referenced by HTTPS server listeners or mTLS profiles (e.g. edge_tls_cert, edge_tls_key)."
+    )
 
     with ui.column().classes("w-full nd-subcard p-4 gap-3"):
         if s.get("cert_source_mode", "inline") == "url":
@@ -1377,13 +1501,17 @@ def _render_tls_fields(
                     placeholder="https://gitops.example.com/certs/edge.crt",
                     value=s.get("cert_url", ""),
                     on_change=lambda e: (s.update({"cert_url": e.value}), refresh()),
-                ).props("outlined dense").classes("flex-1 min-w-[240px]")
+                ).props("outlined dense").classes("flex-1 min-w-[240px]").tooltip(
+                    "HTTP(S) URL returning the PEM-encoded certificate or private key (e.g. https://vault.example.com/pki/edge.crt)."
+                )
                 ui.select(
                     options=auth_opts,
                     label="Upstream / SoT Authentication Profile",
                     value=s.get("cert_server_auth", "") if s.get("cert_server_auth", "") in auth_opts else "",
                     on_change=lambda e: (s.update({"cert_server_auth": e.value or ""}), refresh()),
-                ).props("outlined dense").classes("w-72")
+                ).props("outlined dense").classes("w-72").tooltip(
+                    "Optional Upstream/SoT authentication profile from Redis used to authenticate requests to the certificate/key URL."
+                )
         else:
             sample_pem = SAMPLE_PEM_CERT if s["asset_kind"] == "certificate" else SAMPLE_PEM_KEY
             with ui.row().classes("w-full items-center justify-between"):
@@ -1399,7 +1527,9 @@ def _render_tls_fields(
                 "PEM Certificate / Private Key *",
                 value=s.get("cert_pem", sample_pem),
                 on_change=lambda e: (s.update({"cert_pem": e.value}), refresh()),
-            ).props("outlined dense rows=6").classes("w-full font-mono text-xs")
+            ).props("outlined dense rows=6").classes("w-full font-mono text-xs").tooltip(
+                "PEM block starting with '-----BEGIN CERTIFICATE-----' or '-----BEGIN PRIVATE KEY-----' (auto Base64-encoded in declaration)."
+            )
 
 
 def _render_cache_fields(s: dict[str, Any], refresh: Callable[[], None]) -> None:
@@ -1408,13 +1538,17 @@ def _render_cache_fields(s: dict[str, Any], refresh: Callable[[], None]) -> None
             "Cache Profile Name * (alphanumeric, '-', '_')",
             value=s["cache_name"],
             on_change=lambda e: (s.update({"cache_name": e.value}), refresh()),
-        ).props("outlined dense").classes("flex-1")
+        ).props("outlined dense").classes("flex-1").tooltip(
+            "Unique NGINX proxy_cache_path zone identifier referenced by servers, locations, or API Gateways (e.g. edge_response_cache)."
+        )
         ui.input(
             "Disk Cache Base Path (basepath)",
             placeholder="/var/cache/nginx or /tmp",
             value=s["cache_basepath"],
             on_change=lambda e: (s.update({"cache_basepath": e.value}), refresh()),
-        ).props("outlined dense").classes("flex-1")
+        ).props("outlined dense").classes("flex-1").tooltip(
+            "Filesystem directory path on NGINX instances where cached responses are stored on disk (e.g. /var/cache/nginx or /tmp)."
+        )
 
     with ui.row().classes("w-full gap-3 flex-wrap"):
         ui.input(
@@ -1422,22 +1556,30 @@ def _render_cache_fields(s: dict[str, Any], refresh: Callable[[], None]) -> None
             placeholder="20m",
             value=s["cache_size"],
             on_change=lambda e: (s.update({"cache_size": e.value}), refresh()),
-        ).props("outlined dense").classes("flex-1 min-w-[160px]")
+        ).props("outlined dense").classes("flex-1 min-w-[160px]").tooltip(
+            "Shared memory size allocated for cache keys and metadata (e.g. 10m, 20m; 1m holds ~8,000 cache keys)."
+        )
         ui.input(
             "Inactive Entry Eviction TTL (ttl)",
             placeholder="10m",
             value=s["cache_ttl"],
             on_change=lambda e: (s.update({"cache_ttl": e.value}), refresh()),
-        ).props("outlined dense").classes("flex-1 min-w-[160px]")
+        ).props("outlined dense").classes("flex-1 min-w-[160px]").tooltip(
+            "Duration after which unaccessed cached items are removed from disk (`inactive=`, e.g. 10m, 1h, 24h)."
+        )
         ui.input(
             "Max Disk Cache Size (max_size, optional)",
             placeholder="1g",
             value=s["cache_max_size"],
             on_change=lambda e: (s.update({"cache_max_size": e.value}), refresh()),
-        ).props("outlined dense").classes("flex-1 min-w-[160px]")
+        ).props("outlined dense").classes("flex-1 min-w-[160px]").tooltip(
+            "Optional upper disk-usage limit before NGINX cache manager evicts least-recently-used responses (e.g. 500m, 2g)."
+        )
         ui.input(
             "Minimum Free Disk Space (min_free, optional)",
             placeholder="100m",
             value=s["cache_min_free"],
             on_change=lambda e: (s.update({"cache_min_free": e.value}), refresh()),
-        ).props("outlined dense").classes("flex-1 min-w-[160px]")
+        ).props("outlined dense").classes("flex-1 min-w-[160px]").tooltip(
+            "Optional minimum free filesystem space threshold before automatic cache pruning begins (e.g. 100m, 1g)."
+        )
