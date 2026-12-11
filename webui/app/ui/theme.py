@@ -98,6 +98,21 @@ body {
   transition: all 0.14s ease;
 }
 
+.nd-nav-btn .q-btn__content {
+  width: 100% !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: flex-start !important;
+}
+
+.nd-nav-badge {
+  margin-left: auto !important;
+  font-size: 0.68rem !important;
+  font-weight: 600 !important;
+  padding: 2px 7px !important;
+  border-radius: 9999px !important;
+}
+
 .nd-nav-btn:hover {
   background: var(--nd-accent-soft) !important;
   color: var(--nd-text) !important;

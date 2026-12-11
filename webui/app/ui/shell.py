@@ -30,7 +30,7 @@ NAV_GROUPS: list[tuple[str, list[dict[str, str]]]] = [
             {"key": "prof_rate_limit", "label": "Rate Limiting", "icon": "speed"},
             {"key": "prof_resolvers", "label": "DNS Resolvers", "icon": "dns"},
             {"key": "prof_waf", "label": "WAF Policies", "icon": "shield"},
-            {"key": "prof_certificates", "label": "TLS & Cache Zones", "icon": "lock"},
+            {"key": "prof_certificates", "label": "TLS", "icon": "lock"},
         ],
     ),
     (
@@ -64,6 +64,7 @@ def mount_spa_page(store: RedisStore) -> None:
         }
         active_editors: list[Any] = []
         nav_buttons: dict[str, ui.button] = {}
+        nav_badges: dict[str, ui.badge] = {}
 
         def _register_editor(ed: Any) -> None:
             active_editors.append(ed)
@@ -150,11 +151,29 @@ def mount_spa_page(store: RedisStore) -> None:
                         f"({counts['deployments_api_gateway']} AGW · {counts['deployments_reverse_proxy']} LB)"
                     ).classes("text-[11px]")
 
-            # Also update sidebar badge counts if rendered
+            # Update left-hand sidebar category count badges
+            by_cat = counts.get("profiles_by_category") or {}
+            badge_counts = {
+                "outputs": counts.get("outputs", 0),
+                "prof_authentication": by_cat.get("authentication", 0),
+                "prof_authorization": by_cat.get("authorization", 0),
+                "prof_rate_limit": by_cat.get("rate_limit", 0),
+                "prof_resolvers": by_cat.get("resolvers", 0),
+                "prof_waf": by_cat.get("waf", 0),
+                "prof_certificates": by_cat.get("certificates", 0),
+                "apigw": counts.get("deployments_api_gateway", 0),
+                "rplb": counts.get("deployments_reverse_proxy", 0),
+                "deployments": counts.get("deployments_total", 0),
+            }
+            for nav_key, bdg in nav_badges.items():
+                val = int(badge_counts.get(nav_key, 0))
+                bdg.set_text(str(val))
+                bdg.props(f"color={'emerald' if val > 0 else 'grey'}")
+
             _update_nav_highlights()
 
         # ---------------- LEFT NAVIGATION SIDEBAR ----------------
-        with ui.left_drawer(value=True, fixed=True, bordered=False).props("width=256 breakpoint=900").classes(
+        with ui.left_drawer(value=True, fixed=True, bordered=False).props("width=268 breakpoint=900").classes(
             "nd-sidebar p-3 flex flex-col justify-between"
         ) as left_drawer:
             with ui.column().classes("w-full gap-1"):
@@ -162,11 +181,16 @@ def mount_spa_page(store: RedisStore) -> None:
                     ui.label(group_title).classes("nd-section-label")
                     for item in items:
                         k = item["key"]
-                        btn = ui.button(
+                        with ui.button(
                             item["label"],
                             icon=item["icon"],
                             on_click=lambda _, key=k: _navigate(key),
-                        ).props("flat no-caps align=left").classes("nd-nav-btn")
+                        ).props("flat no-caps align=left").classes("nd-nav-btn") as btn:
+                            nav_badges[k] = (
+                                ui.badge("0", color="grey")
+                                .props("outline")
+                                .classes("nd-nav-badge font-mono")
+                            )
                         nav_buttons[k] = btn
 
             with ui.column().classes("w-full nd-subcard p-3 gap-1 mt-4"):

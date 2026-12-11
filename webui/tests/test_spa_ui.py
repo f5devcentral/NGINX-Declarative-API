@@ -1,4 +1,4 @@
-"""Automated NiceGUI SPA UI interaction tests across all navigation views and Dark/Light theme."""
+"""Automated NiceGUI SPA UI interaction tests across all navigation views, badges, WAF/TLS SoT, and Developer Portal."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from app.ui.shell import mount_spa_page
 
 
 @pytest.mark.asyncio
-async def test_spa_navigation_and_persistence_flows(fake_store: RedisStore) -> None:
+async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: RedisStore) -> None:
     async with user_simulation() as user:
         mount_spa_page(fake_store)
         await user.open("/")
@@ -31,14 +31,14 @@ async def test_spa_navigation_and_persistence_flows(fake_store: RedisStore) -> N
         user.find(kind=ui.button, content="Dark").click()
         await user.should_see("Light")
 
-        # Navigate through all Reusable Profile sections and save each default profile
+        # Navigate through all Reusable Profile sections (including renamed "TLS") and save each default profile
         for nav_label, expected_heading, cat_key in [
             ("Authentication", "Authentication Profiles", "authentication"),
             ("Authorization", "Authorization Profiles", "authorization"),
             ("Rate Limiting", "Rate Limiting Profiles", "rate_limit"),
             ("DNS Resolvers", "DNS Resolver Profiles", "resolvers"),
             ("WAF Policies", "F5 WAF Policies & Log Profiles", "waf"),
-            ("TLS & Cache Zones", "TLS Certificates & Cache Zones", "certificates"),
+            ("TLS", "TLS", "certificates"),
         ]:
             user.find(kind=ui.button, content=nav_label).click()
             await user.should_see(expected_heading)
@@ -46,10 +46,32 @@ async def test_spa_navigation_and_persistence_flows(fake_store: RedisStore) -> N
             await user.should_see("Update Profile in Redis")
             assert len(fake_store.list_profiles(cat_key)) == 1
 
-        # Navigate to API Gateway Builder, inspect OpenAPI, and save deployment
+        # Navigate to API Gateway Builder, verify Developer Portal starts closed and stays open when enabled & type changed
         user.find(kind=ui.button, content="API Gateway").click()
         await user.should_see("API Gateway Builder")
         await user.should_see("Petstore Inventory API")
+
+        devportal_exp = next(
+            el for el in user.find(ui.expansion).elements if el._props.get("label") == "Developer Portal"
+        )
+        assert devportal_exp.value is False  # starts closed by default
+
+        devportal_exp.open()
+        assert devportal_exp.value is True
+
+        user.find(kind=ui.switch, content="Publish Developer Portal").click()
+        await user.should_see("Portal Type")
+        assert devportal_exp.value is True  # stays open after enabling!
+
+        # Select another portal type and confirm expansion remains open
+        portal_select = next(
+            el for el in user.find(ui.select).elements if el._props.get("label") == "Portal Type"
+        )
+        portal_select.set_value("backstage")
+        await user.should_see("Component Name *")
+        assert devportal_exp.value is True  # stays open after changing portal type!
+
+        # Reset portal to disabled so sample deployment saves without extra required fields if needed, or keep valid backstage
         user.find(kind=ui.button, content="Save Deployment to Redis").click()
         await user.should_see("Update Deployment")
         assert len(fake_store.list_deployments("api_gateway")) == 1

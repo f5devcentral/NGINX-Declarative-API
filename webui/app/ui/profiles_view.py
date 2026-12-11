@@ -8,7 +8,7 @@ from typing import Any, Callable
 
 from nicegui import ui
 
-from app.builder import validate_reusable_profile
+from app.builder import fetch_sot_text, validate_reusable_profile
 from app.schemas_v57 import is_base64
 from app.store import RedisStore
 from app.ui.theme import LiveJsonPanel, copy_to_clipboard, page_title_bar
@@ -23,6 +23,33 @@ SAMPLE_WAF_POLICY_JSON = json.dumps(
         }
     },
     indent=2,
+)
+
+SAMPLE_WAF_LOG_PROFILE_JSON = json.dumps(
+    {
+        "name": "sec_log_all",
+        "filter": {"request_type": "blocked"},
+        "content": {
+            "format": "default",
+            "format_string": "",
+            "max_request_size": "any",
+            "max_message_size": "5k",
+            "list_delimiter": ",",
+        },
+    },
+    indent=2,
+)
+
+SAMPLE_PEM_CERT = (
+    "-----BEGIN CERTIFICATE-----\n"
+    "MIIDXTCCAkWgAwIBAgIJALa8X9kexampleMA0GCSqGSIb3DQEBCwUAMEUxCzAJ\n"
+    "-----END CERTIFICATE-----"
+)
+
+SAMPLE_PEM_KEY = (
+    "-----BEGIN PRIVATE KEY-----\n"
+    "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCexampleKey\n"
+    "-----END PRIVATE KEY-----"
 )
 
 CATEGORY_META: dict[str, dict[str, str]] = {
@@ -48,12 +75,12 @@ CATEGORY_META: dict[str, dict[str, str]] = {
     },
     "waf": {
         "title": "F5 WAF Policies & Log Profiles",
-        "subtitle": "Versioned F5 WAF for NGINX (App Protect) security policies and v5.7 security log profiles.",
+        "subtitle": "Paste JSON policies and log profiles directly or fetch them from a Source-of-Truth URL with Upstream/SoT authentication.",
         "icon": "shield",
     },
     "certificates": {
-        "title": "TLS Certificates & Cache Zones",
-        "subtitle": "Reusable TLS certificates/keys (.declaration.certificates[]) and HTTP response cache zones (.declaration.http.cache[]).",
+        "title": "TLS",
+        "subtitle": "Reusable TLS certificates and private keys (.declaration.certificates[]) from pasted PEM or Source-of-Truth URLs.",
         "icon": "lock",
     },
 }
@@ -127,6 +154,29 @@ def render_profiles_view(
 
     def _save_to_redis() -> None:
         try:
+            eff_cat = state.get("effective_category", category)
+            ui_meta: dict[str, Any] = {}
+            if eff_cat == "waf" and state.get("subtype") == "log_profile":
+                if state.get("lp_source_mode") == "url":
+                    sot_url = str(state.get("lp_url") or "").strip()
+                    if not sot_url.lower().startswith(("http://", "https://")):
+                        raise ValueError("Source of Truth URL must start with http:// or https://")
+                    if state.get("lp_fetch_on_save", True):
+                        fetched = fetch_sot_text(
+                            url=sot_url,
+                            store=store,
+                            server_auth_profile=str(state.get("lp_server_auth") or ""),
+                        )
+                        state["lp_json"] = fetched
+                    ui_meta = {
+                        "source_mode": "url",
+                        "url": sot_url,
+                        "server_auth": str(state.get("lp_server_auth") or ""),
+                        "fetch_on_save": bool(state.get("lp_fetch_on_save", True)),
+                    }
+                else:
+                    ui_meta = {"source_mode": "inline", "raw_json": state.get("lp_json", "")}
+
             eff_cat, prof_name, resolved_sub, clean_data = _compile_profile()
             saved = store.save_profile(
                 category=eff_cat,
@@ -134,6 +184,7 @@ def render_profiles_view(
                 data=clean_data,
                 subtype=resolved_sub,
                 description=state.get("description", ""),
+                ui_meta=ui_meta,
                 profile_id=state.get("id") or None,
             )
             state["id"] = saved["id"]
@@ -163,11 +214,8 @@ def render_profiles_view(
     def _rebuild_list() -> None:
         list_container.clear()
         with list_container:
-            cats_to_list = ["certificates", "cache"] if category == "certificates" else [category]
-            items: list[dict[str, Any]] = []
             try:
-                for ck in cats_to_list:
-                    items.extend(store.list_profiles(ck))
+                items = store.list_profiles(category)
             except Exception as exc:
                 ui.label(f"Redis unavailable: {exc}").classes("text-xs text-red-400")
                 return
@@ -236,9 +284,14 @@ def render_profiles_view(
                         for p in store.list_profiles("authentication")
                         if p.get("subtype") == "server"
                     ]
-                    _render_waf_fields(state, server_auth_names, _rebuild_editor, _refresh_preview)
+                    _render_waf_fields(state, store, server_auth_names, _rebuild_editor, _refresh_preview)
                 elif category == "certificates":
-                    _render_cert_and_cache_fields(state, _rebuild_editor, _refresh_preview)
+                    server_auth_names = [
+                        p["name"]
+                        for p in store.list_profiles("authentication")
+                        if p.get("subtype") == "server"
+                    ]
+                    _render_tls_fields(state, server_auth_names, _rebuild_editor, _refresh_preview)
 
                 ui.input(
                     "Description / Notes (stored in Redis metadata)",
@@ -346,31 +399,30 @@ def _default_state_for(category: str) -> dict[str, Any]:
                     "tag": "v1",
                     "displayName": "Baseline Blocking v1",
                     "description": "Default F5 WAF blocking policy",
+                    "source_mode": "inline",
                     "content": SAMPLE_WAF_POLICY_JSON,
+                    "url": "https://gitops.example.com/waf/strict_api_waf.json",
                     "server_auth": "",
                 }
             ],
             "lp_name": "sec_log_all",
-            "lp_format": "default",
-            "lp_type": "blocked",
-            "lp_format_string": "",
-            "lp_max_req": "any",
-            "lp_max_msg": "5k",
+            "lp_source_mode": "inline",
+            "lp_json": SAMPLE_WAF_LOG_PROFILE_JSON,
+            "lp_url": "https://gitops.example.com/waf/sec_log_all.json",
+            "lp_server_auth": "",
+            "lp_fetch_on_save": True,
         }
-    # certificates & cache helper tab
+    # TLS certificates & keys
     return {
         "id": "",
         "description": "",
         "effective_category": "certificates",
         "asset_kind": "certificate",
         "cert_name": "edge_tls_cert",
-        "cert_content": "https://gitops.example.com/certs/edge.crt",
-        "cache_name": "edge_api_cache",
-        "cache_basepath": "/var/cache/nginx",
-        "cache_size": "20m",
-        "cache_ttl": "10m",
-        "cache_max_size": "1g",
-        "cache_min_free": "",
+        "cert_source_mode": "inline",
+        "cert_pem": SAMPLE_PEM_CERT,
+        "cert_url": "https://gitops.example.com/certs/edge.crt",
+        "cert_server_auth": "",
     }
 
 
@@ -478,22 +530,26 @@ def _extract_data_and_subtype(eff_cat: str, s: dict[str, Any]) -> tuple[dict[str
     if eff_cat == "waf":
         if s["subtype"] == "log_profile":
             return {
-                "type": "app_protect",
-                "app_protect": {
-                    "name": s["lp_name"].strip(),
-                    "format": s["lp_format"],
-                    "type": s["lp_type"],
-                    "format_string": s["lp_format_string"],
-                    "max_request_size": s["lp_max_req"].strip() or "any",
-                    "max_message_size": s["lp_max_msg"].strip() or "5k",
-                },
+                "name": s["lp_name"].strip(),
+                "raw_json": s["lp_json"],
             }, "log_profile"
 
         versions_out = []
         for v in s.get("versions") or []:
-            sot: dict[str, Any] = {"content": v.get("content", "")}
-            if v.get("server_auth"):
-                sot["authentication"] = [{"profile": v["server_auth"]}]
+            mode = v.get("source_mode", "inline")
+            if mode == "url":
+                raw_url = str(v.get("url") or "").strip()
+                if not raw_url.lower().startswith(("http://", "https://")):
+                    raise ValueError(f"Version '{v.get('tag', '')}' Source-of-Truth URL must start with http:// or https://")
+                sot: dict[str, Any] = {"content": raw_url}
+                if str(v.get("server_auth") or "").strip():
+                    sot["authentication"] = [{"profile": str(v["server_auth"]).strip()}]
+            else:
+                raw_inline = str(v.get("content") or "").strip()
+                # Also handle if user pasted a URL directly while in inline mode
+                sot = {"content": raw_inline}
+                if raw_inline.lower().startswith(("http://", "https://")) and str(v.get("server_auth") or "").strip():
+                    sot["authentication"] = [{"profile": str(v["server_auth"]).strip()}]
             versions_out.append(
                 {
                     "tag": str(v.get("tag") or "").strip(),
@@ -509,22 +565,27 @@ def _extract_data_and_subtype(eff_cat: str, s: dict[str, Any]) -> tuple[dict[str
             "versions": versions_out,
         }, "policy"
 
-    if eff_cat == "certificates":
-        return {
-            "type": s["asset_kind"],
-            "name": s["cert_name"].strip(),
-            "contents": {"content": s["cert_content"]},
-        }, s["asset_kind"]
-
-    # cache
+    # TLS certificates & private keys
+    mode = s.get("cert_source_mode", "inline")
+    if mode == "url":
+        c_url = str(s.get("cert_url") or "").strip()
+        if not c_url.lower().startswith(("http://", "https://")):
+            raise ValueError("TLS Source-of-Truth URL must start with http:// or https://")
+        cert_sot: dict[str, Any] = {"content": c_url}
+        if str(s.get("cert_server_auth") or "").strip():
+            cert_sot["authentication"] = [{"profile": str(s["cert_server_auth"]).strip()}]
+    else:
+        raw_pem = str(s.get("cert_pem") or "").strip()
+        if not raw_pem:
+            raise ValueError("PEM content cannot be empty.")
+        cert_sot = {"content": raw_pem}
+        if raw_pem.lower().startswith(("http://", "https://")) and str(s.get("cert_server_auth") or "").strip():
+            cert_sot["authentication"] = [{"profile": str(s["cert_server_auth"]).strip()}]
     return {
-        "name": s["cache_name"].strip(),
-        "basepath": s["cache_basepath"].strip() or "/tmp",
-        "size": s["cache_size"].strip() or "10m",
-        "ttl": s["cache_ttl"].strip() or "10m",
-        "max_size": s["cache_max_size"].strip(),
-        "min_free": s["cache_min_free"].strip(),
-    }, "http_cache"
+        "type": s["asset_kind"],
+        "name": s["cert_name"].strip(),
+        "contents": cert_sot,
+    }, s["asset_kind"]
 
 
 def _populate_state_from_record(view_cat: str, s: dict[str, Any], rec: dict[str, Any]) -> None:
@@ -615,49 +676,76 @@ def _populate_state_from_record(view_cat: str, s: dict[str, Any], rec: dict[str,
 
     elif rec["category"] == "waf":
         s["subtype"] = rec.get("subtype") or "policy"
+        ui_meta = rec.get("ui_meta") or {}
         if s["subtype"] == "log_profile":
             ap = d.get("app_protect") or {}
+            reconstructed_json = ui_meta.get("raw_json") or json.dumps(
+                {
+                    "name": ap.get("name", ""),
+                    "filter": {"request_type": ap.get("type", "blocked")},
+                    "content": {
+                        "format": ap.get("format", "default"),
+                        "format_string": ap.get("format_string", ""),
+                        "max_request_size": ap.get("max_request_size", "any"),
+                        "max_message_size": ap.get("max_message_size", "5k"),
+                        "list_delimiter": ap.get("list_delimiter", ","),
+                    },
+                },
+                indent=2,
+            )
             s.update(
                 {
                     "lp_name": ap.get("name", ""),
-                    "lp_format": ap.get("format", "default"),
-                    "lp_type": ap.get("type", "blocked"),
-                    "lp_format_string": ap.get("format_string", ""),
-                    "lp_max_req": ap.get("max_request_size", "any"),
-                    "lp_max_msg": ap.get("max_message_size", "5k"),
+                    "lp_source_mode": ui_meta.get("source_mode", "inline"),
+                    "lp_json": reconstructed_json,
+                    "lp_url": ui_meta.get("url", "https://gitops.example.com/waf/sec_log_all.json"),
+                    "lp_server_auth": ui_meta.get("server_auth", ""),
+                    "lp_fetch_on_save": bool(ui_meta.get("fetch_on_save", True)),
                 }
             )
         else:
             s["name"] = d.get("name", "")
             s["active_tag"] = d.get("active_tag", "")
-            s["versions"] = [
-                {
-                    "tag": v.get("tag", ""),
-                    "displayName": v.get("displayName", ""),
-                    "description": v.get("description", ""),
-                    "content": _decode_if_b64((v.get("contents") or {}).get("content", "")),
-                    "server_auth": (
-                        (v.get("contents") or {}).get("authentication", [{}])[0].get("profile", "")
-                        if (v.get("contents") or {}).get("authentication")
-                        else ""
-                    ),
-                }
-                for v in (d.get("versions") or [])
-            ]
+            loaded_versions = []
+            for v in d.get("versions") or []:
+                raw_c = (v.get("contents") or {}).get("content", "")
+                s_auth = (
+                    (v.get("contents") or {}).get("authentication", [{}])[0].get("profile", "")
+                    if (v.get("contents") or {}).get("authentication")
+                    else ""
+                )
+                is_remote = raw_c.lower().startswith(("http://", "https://"))
+                loaded_versions.append(
+                    {
+                        "tag": v.get("tag", ""),
+                        "displayName": v.get("displayName", ""),
+                        "description": v.get("description", ""),
+                        "source_mode": "url" if is_remote else "inline",
+                        "content": SAMPLE_WAF_POLICY_JSON if is_remote else _decode_if_b64(raw_c),
+                        "url": raw_c if is_remote else "https://gitops.example.com/waf/strict_api_waf.json",
+                        "server_auth": s_auth,
+                    }
+                )
+            s["versions"] = loaded_versions
 
     elif rec["category"] == "certificates":
         s["asset_kind"] = d.get("type", "certificate")
         s["cert_name"] = d.get("name", "")
-        s["cert_content"] = _decode_if_b64((d.get("contents") or {}).get("content", ""))
-
-    elif rec["category"] == "cache":
-        s["asset_kind"] = "cache"
-        s["cache_name"] = d.get("name", "")
-        s["cache_basepath"] = d.get("basepath", "/tmp")
-        s["cache_size"] = d.get("size", "10m")
-        s["cache_ttl"] = d.get("ttl", "10m")
-        s["cache_max_size"] = d.get("max_size", "")
-        s["cache_min_free"] = d.get("min_free", "")
+        raw_cert_c = (d.get("contents") or {}).get("content", "")
+        cert_auth = (
+            (d.get("contents") or {}).get("authentication", [{}])[0].get("profile", "")
+            if (d.get("contents") or {}).get("authentication")
+            else ""
+        )
+        is_remote_cert = raw_cert_c.lower().startswith(("http://", "https://"))
+        s["cert_source_mode"] = "url" if is_remote_cert else "inline"
+        s["cert_pem"] = (
+            (SAMPLE_PEM_CERT if s["asset_kind"] == "certificate" else SAMPLE_PEM_KEY)
+            if is_remote_cert
+            else _decode_if_b64(raw_cert_c)
+        )
+        s["cert_url"] = raw_cert_c if is_remote_cert else "https://gitops.example.com/certs/edge.crt"
+        s["cert_server_auth"] = cert_auth
 
 
 # ---------------------------------------------------------------------------
@@ -988,14 +1076,17 @@ def _render_resolver_fields(s: dict[str, Any], refresh: Callable[[], None]) -> N
 
 def _render_waf_fields(
     s: dict[str, Any],
+    store: RedisStore,
     server_auth_names: list[str],
     rebuild: Callable[[], None],
     refresh: Callable[[], None],
 ) -> None:
+    auth_opts = {"": "(None - Public / Unauthenticated URL)"} | {a: a for a in server_auth_names}
+
     ui.toggle(
         {
             "policy": "F5 WAF Policy (.http.policies[])",
-            "log_profile": "v5.7 WAF Security Log Profile (.http.log_profiles[])",
+            "log_profile": "v5.7 WAF Log Profile (.http.log_profiles[])",
         },
         value=s["subtype"],
         on_change=lambda e: (s.update({"subtype": e.value}), rebuild(), refresh()),
@@ -1027,7 +1118,9 @@ def _render_waf_fields(
                                 "tag": f"v{len(s['versions']) + 1}",
                                 "displayName": f"Revision v{len(s['versions']) + 1}",
                                 "description": "",
+                                "source_mode": "inline",
                                 "content": SAMPLE_WAF_POLICY_JSON,
+                                "url": "https://gitops.example.com/waf/strict_api_waf.json",
                                 "server_auth": "",
                             }
                         ),
@@ -1036,10 +1129,10 @@ def _render_waf_fields(
                     ),
                 ).props("outline dense no-caps size=sm")
 
-            auth_opts = {"": "(None - Public / Inline)"} | {a: a for a in server_auth_names}
             for idx, ver in enumerate(s["versions"]):
-                with ui.column().classes("w-full border border-slate-500/20 rounded-lg p-3 gap-2"):
-                    with ui.row().classes("w-full items-center gap-2"):
+                v_mode = ver.get("source_mode", "inline")
+                with ui.column().classes("w-full border border-slate-500/20 rounded-lg p-3 gap-3"):
+                    with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
                         ui.input(
                             "Version Tag *",
                             value=ver["tag"],
@@ -1049,123 +1142,220 @@ def _render_waf_fields(
                             "Display Name",
                             value=ver["displayName"],
                             on_change=lambda e, v=ver: (v.update({"displayName": e.value}), refresh()),
-                        ).props("outlined dense").classes("flex-1")
-                        ui.select(
-                            options=auth_opts,
-                            label="SoT Server Auth",
-                            value=ver.get("server_auth", ""),
-                            on_change=lambda e, v=ver: (v.update({"server_auth": e.value or ""}), refresh()),
-                        ).props("outlined dense").classes("w-48")
+                        ).props("outlined dense").classes("flex-1 min-w-[160px]")
+                        ui.toggle(
+                            {
+                                "inline": "Paste JSON Policy",
+                                "url": "Source of Truth URL",
+                            },
+                            value=v_mode,
+                            on_change=lambda e, v=ver: (v.update({"source_mode": e.value}), rebuild(), refresh()),
+                        ).props("dense no-caps unelevated toggle-color=primary")
                         if len(s["versions"]) > 1:
                             ui.button(
                                 icon="delete_outline",
                                 on_click=lambda _, i=idx: (s["versions"].pop(i), rebuild(), refresh()),
                             ).props("flat dense round color=negative")
 
-                    ui.textarea(
-                        "Inline WAF Policy JSON (auto Base64-encoded) OR Remote GitOps http(s):// URL *",
-                        value=ver["content"],
-                        on_change=lambda e, v=ver: (v.update({"content": e.value}), refresh()),
-                    ).props("outlined dense rows=4").classes("w-full font-mono text-xs")
+                    if v_mode == "url":
+                        with ui.row().classes("w-full items-center gap-3 flex-wrap"):
+                            ui.input(
+                                "Source of Truth URL (http:// or https://) *",
+                                placeholder="https://gitops.example.com/waf/strict_api_waf.json",
+                                value=ver.get("url", ""),
+                                on_change=lambda e, v=ver: (v.update({"url": e.value}), refresh()),
+                            ).props("outlined dense").classes("flex-1 min-w-[240px]")
+                            ui.select(
+                                options=auth_opts,
+                                label="Upstream / SoT Authentication Profile",
+                                value=ver.get("server_auth", "") if ver.get("server_auth", "") in auth_opts else "",
+                                on_change=lambda e, v=ver: (v.update({"server_auth": e.value or ""}), refresh()),
+                            ).props("outlined dense").classes("w-72")
+                    else:
+                        with ui.row().classes("w-full items-center justify-between"):
+                            ui.label("Paste WAF Policy JSON (automatically Base64-encoded in declaration)").classes(
+                                "text-xs nd-muted"
+                            )
+                            ui.button(
+                                "Load Sample Policy JSON",
+                                icon="auto_fix_high",
+                                on_click=lambda _, v=ver: (
+                                    v.update({"content": SAMPLE_WAF_POLICY_JSON}),
+                                    rebuild(),
+                                    refresh(),
+                                ),
+                            ).props("flat dense no-caps size=xs color=primary")
+                        ui.textarea(
+                            "WAF Policy JSON *",
+                            value=ver["content"],
+                            on_change=lambda e, v=ver: (v.update({"content": e.value}), refresh()),
+                        ).props("outlined dense rows=5").classes("w-full font-mono text-xs")
     else:
-        with ui.row().classes("w-full gap-3"):
+        # v5.7 WAF Security Log Profile: Paste JSON OR Fetch from Source of Truth URL + SoT Auth
+        lp_mode = s.get("lp_source_mode", "inline")
+        with ui.row().classes("w-full items-center justify-between gap-3 flex-wrap"):
             ui.input(
                 "WAF Log Profile Name *",
                 value=s["lp_name"],
                 on_change=lambda e: (s.update({"lp_name": e.value}), refresh()),
-            ).props("outlined dense").classes("flex-1")
-            ui.select(
-                options=["default", "grpc", "arcsight", "splunk", "user-defined"],
-                label="Log Format",
-                value=s["lp_format"],
-                on_change=lambda e: (s.update({"lp_format": e.value}), rebuild(), refresh()),
-            ).props("outlined dense").classes("w-44")
-            ui.select(
-                options=["blocked", "illegal", "all"],
-                label="Logged Requests",
-                value=s["lp_type"],
-                on_change=lambda e: (s.update({"lp_type": e.value}), refresh()),
-            ).props("outlined dense").classes("w-40")
+            ).props("outlined dense").classes("flex-1 min-w-[200px]")
+            ui.toggle(
+                {
+                    "inline": "Paste JSON Log Profile",
+                    "url": "Source of Truth URL",
+                },
+                value=lp_mode,
+                on_change=lambda e: (s.update({"lp_source_mode": e.value}), rebuild(), refresh()),
+            ).props("dense no-caps unelevated toggle-color=primary")
 
-        if s["lp_format"] == "user-defined":
-            ui.input(
-                "Custom Format String * (required for user-defined)",
-                placeholder="%violation_details%",
-                value=s["lp_format_string"],
-                on_change=lambda e: (s.update({"lp_format_string": e.value}), refresh()),
-            ).props("outlined dense").classes("w-full")
+        with ui.column().classes("w-full nd-subcard p-4 gap-3"):
+            if lp_mode == "url":
+                def _fetch_lp_now() -> None:
+                    try:
+                        fetched_txt = fetch_sot_text(
+                            url=str(s.get("lp_url") or ""),
+                            store=store,
+                            server_auth_profile=str(s.get("lp_server_auth") or ""),
+                        )
+                        s["lp_json"] = fetched_txt
+                        ui.notify("Fetched WAF Log Profile JSON from Source of Truth URL.", type="positive")
+                        rebuild()
+                        refresh()
+                    except Exception as exc:
+                        ui.notify(f"Fetch failed: {exc}", type="negative")
 
-        with ui.row().classes("w-full gap-3"):
-            ui.input(
-                "Max Request Size",
-                value=s["lp_max_req"],
-                on_change=lambda e: (s.update({"lp_max_req": e.value}), refresh()),
-            ).props("outlined dense").classes("flex-1")
-            ui.input(
-                "Max Message Size",
-                value=s["lp_max_msg"],
-                on_change=lambda e: (s.update({"lp_max_msg": e.value}), refresh()),
-            ).props("outlined dense").classes("flex-1")
+                with ui.row().classes("w-full items-center gap-3 flex-wrap"):
+                    ui.input(
+                        "Source of Truth URL (http:// or https://) *",
+                        placeholder="https://gitops.example.com/waf/sec_log_all.json",
+                        value=s.get("lp_url", ""),
+                        on_change=lambda e: s.update({"lp_url": e.value}),
+                    ).props("outlined dense").classes("flex-1 min-w-[240px]")
+                    ui.select(
+                        options=auth_opts,
+                        label="Upstream / SoT Authentication Profile",
+                        value=s.get("lp_server_auth", "") if s.get("lp_server_auth", "") in auth_opts else "",
+                        on_change=lambda e: s.update({"lp_server_auth": e.value or ""}),
+                    ).props("outlined dense").classes("w-72")
+
+                with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
+                    ui.checkbox(
+                        "Fetch JSON from URL automatically on Save",
+                        value=bool(s.get("lp_fetch_on_save", True)),
+                        on_change=lambda e: s.update({"lp_fetch_on_save": bool(e.value)}),
+                    )
+                    ui.button(
+                        "Fetch & Preview JSON Now",
+                        icon="cloud_download",
+                        on_click=_fetch_lp_now,
+                    ).props("outline dense no-caps size=sm color=primary")
+
+                ui.textarea(
+                    "Fetched / Cached Log Profile JSON",
+                    value=s.get("lp_json", SAMPLE_WAF_LOG_PROFILE_JSON),
+                    on_change=lambda e: (s.update({"lp_json": e.value}), refresh()),
+                ).props("outlined dense rows=5").classes("w-full font-mono text-xs")
+            else:
+                with ui.row().classes("w-full items-center justify-between"):
+                    ui.label("Paste F5 App Protect Log Profile JSON or Declarative app_protect JSON").classes(
+                        "text-xs nd-muted"
+                    )
+                    ui.button(
+                        "Load Sample Log Profile JSON",
+                        icon="auto_fix_high",
+                        on_click=lambda: (
+                            s.update({"lp_json": SAMPLE_WAF_LOG_PROFILE_JSON}),
+                            rebuild(),
+                            refresh(),
+                        ),
+                    ).props("flat dense no-caps size=xs color=primary")
+                ui.textarea(
+                    "WAF Log Profile JSON *",
+                    value=s.get("lp_json", SAMPLE_WAF_LOG_PROFILE_JSON),
+                    on_change=lambda e: (s.update({"lp_json": e.value}), refresh()),
+                ).props("outlined dense rows=6").classes("w-full font-mono text-xs")
 
 
-def _render_cert_and_cache_fields(
+def _render_tls_fields(
     s: dict[str, Any],
+    server_auth_names: list[str],
     rebuild: Callable[[], None],
     refresh: Callable[[], None],
 ) -> None:
+    auth_opts = {"": "(None - Public / Unauthenticated URL)"} | {a: a for a in server_auth_names}
+
     def _switch_kind(e: Any) -> None:
-        s["asset_kind"] = e.value
-        s["effective_category"] = "cache" if e.value == "cache" else "certificates"
-        s["id"] = ""
+        new_kind = e.value
+        s["asset_kind"] = new_kind
+        s["effective_category"] = "certificates"
+        if new_kind == "key" and s.get("cert_pem") == SAMPLE_PEM_CERT:
+            s["cert_pem"] = SAMPLE_PEM_KEY
+            if s.get("cert_name") == "edge_tls_cert":
+                s["cert_name"] = "edge_tls_key"
+            if s.get("cert_url", "").endswith(".crt"):
+                s["cert_url"] = "https://gitops.example.com/certs/edge.key"
+        elif new_kind == "certificate" and s.get("cert_pem") == SAMPLE_PEM_KEY:
+            s["cert_pem"] = SAMPLE_PEM_CERT
+            if s.get("cert_name") == "edge_tls_key":
+                s["cert_name"] = "edge_tls_cert"
+            if s.get("cert_url", "").endswith(".key"):
+                s["cert_url"] = "https://gitops.example.com/certs/edge.crt"
         rebuild()
         refresh()
 
-    ui.toggle(
-        {
-            "certificate": "TLS Certificate (.certificates[])",
-            "key": "TLS Private Key (.certificates[])",
-            "cache": "HTTP Cache Zone (.http.cache[])",
-        },
-        value=s["asset_kind"],
-        on_change=_switch_kind,
-    ).props("no-caps unelevated toggle-color=primary")
+    with ui.row().classes("w-full items-center justify-between gap-3 flex-wrap"):
+        ui.toggle(
+            {
+                "certificate": "TLS Certificate (.certificates[])",
+                "key": "TLS Private Key (.certificates[])",
+            },
+            value=s["asset_kind"] if s["asset_kind"] in ("certificate", "key") else "certificate",
+            on_change=_switch_kind,
+        ).props("no-caps unelevated toggle-color=primary")
 
-    if s["asset_kind"] in ("certificate", "key"):
-        ui.input(
-            "Asset Name * (referenced in TLS listener or mTLS profile)",
-            value=s["cert_name"],
-            on_change=lambda e: (s.update({"cert_name": e.value}), refresh()),
-        ).props("outlined dense").classes("w-full")
-        ui.textarea(
-            "PEM Contents (auto Base64-encoded) OR Remote GitOps http(s):// URL *",
-            value=s["cert_content"],
-            on_change=lambda e: (s.update({"cert_content": e.value}), refresh()),
-        ).props("outlined dense rows=4").classes("w-full font-mono text-xs")
-    else:
-        with ui.row().classes("w-full gap-3"):
-            ui.input(
-                "Cache Profile Name *",
-                value=s["cache_name"],
-                on_change=lambda e: (s.update({"cache_name": e.value}), refresh()),
-            ).props("outlined dense").classes("flex-1")
-            ui.input(
-                "Disk Base Path",
-                value=s["cache_basepath"],
-                on_change=lambda e: (s.update({"cache_basepath": e.value}), refresh()),
-            ).props("outlined dense").classes("flex-1")
-        with ui.row().classes("w-full gap-3"):
-            ui.input(
-                "Keys Zone Size",
-                value=s["cache_size"],
-                on_change=lambda e: (s.update({"cache_size": e.value}), refresh()),
-            ).props("outlined dense").classes("flex-1")
-            ui.input(
-                "Inactive TTL",
-                value=s["cache_ttl"],
-                on_change=lambda e: (s.update({"cache_ttl": e.value}), refresh()),
-            ).props("outlined dense").classes("flex-1")
-            ui.input(
-                "Max Disk Size",
-                value=s["cache_max_size"],
-                on_change=lambda e: (s.update({"cache_max_size": e.value}), refresh()),
-            ).props("outlined dense").classes("flex-1")
+        ui.toggle(
+            {
+                "inline": "Paste PEM",
+                "url": "Source of Truth URL",
+            },
+            value=s.get("cert_source_mode", "inline"),
+            on_change=lambda e: (s.update({"cert_source_mode": e.value}), rebuild(), refresh()),
+        ).props("dense no-caps unelevated toggle-color=primary")
+
+    ui.input(
+        "TLS Asset Name * (referenced in HTTPS listener or mTLS profile)",
+        value=s["cert_name"],
+        on_change=lambda e: (s.update({"cert_name": e.value}), refresh()),
+    ).props("outlined dense").classes("w-full")
+
+    with ui.column().classes("w-full nd-subcard p-4 gap-3"):
+        if s.get("cert_source_mode", "inline") == "url":
+            with ui.row().classes("w-full items-center gap-3 flex-wrap"):
+                ui.input(
+                    "Source of Truth URL (http:// or https://) *",
+                    placeholder="https://gitops.example.com/certs/edge.crt",
+                    value=s.get("cert_url", ""),
+                    on_change=lambda e: (s.update({"cert_url": e.value}), refresh()),
+                ).props("outlined dense").classes("flex-1 min-w-[240px]")
+                ui.select(
+                    options=auth_opts,
+                    label="Upstream / SoT Authentication Profile",
+                    value=s.get("cert_server_auth", "") if s.get("cert_server_auth", "") in auth_opts else "",
+                    on_change=lambda e: (s.update({"cert_server_auth": e.value or ""}), refresh()),
+                ).props("outlined dense").classes("w-72")
+        else:
+            sample_pem = SAMPLE_PEM_CERT if s["asset_kind"] == "certificate" else SAMPLE_PEM_KEY
+            with ui.row().classes("w-full items-center justify-between"):
+                ui.label("Paste PEM-encoded certificate or private key (automatically Base64-encoded)").classes(
+                    "text-xs nd-muted"
+                )
+                ui.button(
+                    "Load Sample PEM",
+                    icon="auto_fix_high",
+                    on_click=lambda: (s.update({"cert_pem": sample_pem}), rebuild(), refresh()),
+                ).props("flat dense no-caps size=xs color=primary")
+            ui.textarea(
+                "PEM Certificate / Private Key *",
+                value=s.get("cert_pem", sample_pem),
+                on_change=lambda e: (s.update({"cert_pem": e.value}), refresh()),
+            ).props("outlined dense rows=6").classes("w-full font-mono text-xs")

@@ -11,8 +11,8 @@ Lightweight, modern Single-Page Application (SPA) and REST API written **100% in
   - **Authorization:** JWT claims RBAC with multi-value/regex matching (`401` / `403`)
   - **Rate Limiting:** Shared memory zones and request rates
   - **DNS Resolvers:** Dynamic IPv4/IPv6 resolver profiles
-  - **F5 WAF Policies & Log Profiles:** Versioned `app_protect` policies (inline JSON auto-Base64 or GitOps URL) and v5.7 security log profiles
-  - **TLS Certificates & HTTP Cache Zones:** Reusable certificates/keys and response cache zones
+  - **F5 WAF Policies & Log Profiles:** Versioned `app_protect` policies and v5.7 security log profiles (inline JSON paste or Source-of-Truth URL with Upstream/SoT authentication)
+  - **TLS:** Reusable TLS certificates and private keys (inline PEM paste or Source-of-Truth URL with Upstream/SoT authentication)
 - **API Gateway Visual Builder (`v5.7`):**
   - Import & validate **OAS 2.0 (Swagger 2.0)**, **OAS 3.0.x**, **OAS 3.1.x**, and **OAS 3.2.x** (YAML, JSON, file upload, or remote GitOps URL)
   - Toggle all v5.7 contract enforcement switches (`enforce_methods`, `enforce_bodies` `njs` JSON Schema validation, `enforce_parameters`, `enforce_response_codes`, `strip_uri`)

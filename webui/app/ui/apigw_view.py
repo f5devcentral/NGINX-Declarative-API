@@ -190,6 +190,7 @@ def render_apigw_view(
         state["deployment_description"] = initial_deployment.get("description", "")
 
     spec_report_holder: dict[str, Any] = {"report": None}
+    expansion_state: dict[str, bool] = {"devportal": False, "telemetry": False}
 
     def _run_spec_validation(notify_user: bool = False) -> dict[str, Any]:
         rep = validate_openapi_source(
@@ -216,6 +217,7 @@ def render_apigw_view(
     def _reset_new() -> None:
         state.clear()
         state.update(default_apigw_state())
+        expansion_state.update({"devportal": False, "telemetry": False})
         if save_btn_ref["btn"] is not None:
             save_btn_ref["btn"].set_text("Save Deployment to Redis")
         _run_spec_validation(False)
@@ -818,136 +820,165 @@ def render_apigw_view(
                                 on_change=lambda e: (lwaf.update({"log_destination": e.value}), _refresh_preview()),
                             ).props("outlined dense").classes("flex-1")
 
-                # 4e. Optional Cache, Developer Portal (Redocly / Backstage / ReadMe v5.7), Visibility (Moesif)
-                with ui.expansion("Developer Portal, API Visibility (Moesif), Response Caching & Logging", icon="tune").classes(
-                    "w-full nd-subcard px-2"
-                ):
-                    with ui.column().classes("w-full p-2 gap-3"):
-                        # Cache rules
-                        if cache_names:
-                            with ui.row().classes("w-full items-center justify-between"):
-                                ui.label("Per-URI Response Caching").classes("text-xs font-semibold")
-                                ui.button(
-                                    "Add Cache Rule",
-                                    icon="add",
-                                    on_click=lambda: (
-                                        state["cache_rules"].append(
-                                            {"profile": cache_names[0], "key": "$scheme$proxy_host$request_uri", "enforce_on_paths": True, "paths": []}
-                                        ),
-                                        _rebuild_form(),
-                                        _refresh_preview(),
-                                    ),
-                                ).props("outline dense no-caps size=xs")
-                            for idx, cr in enumerate(state["cache_rules"]):
-                                with ui.row().classes("w-full items-center gap-2"):
-                                    ui.select(
-                                        options=cache_names,
-                                        label="Cache Profile",
-                                        value=cr["profile"],
-                                        on_change=lambda e, r=cr: (r.update({"profile": e.value}), _refresh_preview()),
-                                    ).props("outlined dense").classes("w-48")
-                                    ui.select(
-                                        options=discovered_paths,
-                                        label="Cached Paths",
-                                        multiple=True,
-                                        new_value_mode="add-unique",
-                                        value=cr["paths"],
-                                        on_change=lambda e, r=cr: (r.update({"paths": list(e.value or [])}), _refresh_preview()),
-                                    ).props("outlined dense use-chips").classes("flex-1")
-                                    ui.button(
-                                        icon="delete_outline",
-                                        on_click=lambda _, i=idx: (state["cache_rules"].pop(i), _rebuild_form(), _refresh_preview()),
-                                    ).props("flat dense round color=negative")
+                # 4e. Developer Portal (starts closed; stays open when enabled / portal type changed)
+                with ui.expansion(
+                    "Developer Portal",
+                    icon="language",
+                    value=expansion_state["devportal"],
+                    on_value_change=lambda e: expansion_state.update({"devportal": bool(e.value)}),
+                ).classes("w-full nd-subcard px-2"):
+                    devportal_inner = ui.column().classes("w-full p-2 gap-3")
 
-                        # Developer Portal
+                    def _render_devportal_inner() -> None:
+                        devportal_inner.clear()
                         dp = state["developer_portal"]
-                        with ui.row().classes("w-full items-center gap-3"):
-                            ui.switch(
-                                "Publish Developer Portal",
-                                value=dp["enabled"],
-                                on_change=lambda e: (
-                                    dp.update({"enabled": bool(e.value)}),
-                                    _rebuild_form(),
-                                    _refresh_preview(),
-                                ),
-                            )
-                            if dp["enabled"]:
-                                ui.select(
-                                    options={
-                                        "redocly": "Redocly (Hosted by NGINX)",
-                                        "backstage": "Backstage.io Manifest",
-                                        "readme": "ReadMe.com (v5.7)",
-                                    },
-                                    label="Portal Type",
-                                    value=dp["type"],
+                        with devportal_inner:
+                            with ui.row().classes("w-full items-center gap-3 flex-wrap"):
+                                ui.switch(
+                                    "Publish Developer Portal",
+                                    value=dp["enabled"],
                                     on_change=lambda e: (
-                                        dp.update({"type": e.value}),
-                                        _rebuild_form(),
+                                        dp.update({"enabled": bool(e.value)}),
+                                        expansion_state.update({"devportal": True}),
+                                        _render_devportal_inner(),
                                         _refresh_preview(),
                                     ),
-                                ).props("outlined dense").classes("w-64")
-                        if dp["enabled"]:
-                            if dp["type"] == "redocly":
-                                ui.input(
-                                    "Redocly Portal URI",
-                                    value=dp["redocly_uri"],
-                                    on_change=lambda e: (dp.update({"redocly_uri": e.value}), _refresh_preview()),
-                                ).props("outlined dense").classes("w-full")
-                            elif dp["type"] == "backstage":
-                                with ui.row().classes("w-full gap-2"):
-                                    ui.input(
-                                        "Component Name *",
-                                        value=dp["backstage_name"],
-                                        on_change=lambda e: (dp.update({"backstage_name": e.value}), _refresh_preview()),
-                                    ).props("outlined dense").classes("flex-1")
-                                    ui.input(
-                                        "Owner *",
-                                        value=dp["backstage_owner"],
-                                        on_change=lambda e: (dp.update({"backstage_owner": e.value}), _refresh_preview()),
-                                    ).props("outlined dense").classes("flex-1")
+                                )
+                                if dp["enabled"]:
                                     ui.select(
-                                        options=["production", "experimental", "deprecated"],
-                                        label="Lifecycle",
-                                        value=dp["backstage_lifecycle"],
-                                        on_change=lambda e: (dp.update({"backstage_lifecycle": e.value}), _refresh_preview()),
-                                    ).props("outlined dense").classes("w-40")
-                            elif dp["type"] == "readme":
-                                with ui.row().classes("w-full gap-2"):
+                                        options={
+                                            "redocly": "Redocly (Hosted by NGINX)",
+                                            "backstage": "Backstage.io Manifest",
+                                            "readme": "ReadMe.com (v5.7)",
+                                        },
+                                        label="Portal Type",
+                                        value=dp["type"],
+                                        on_change=lambda e: (
+                                            dp.update({"type": e.value}),
+                                            expansion_state.update({"devportal": True}),
+                                            _render_devportal_inner(),
+                                            _refresh_preview(),
+                                        ),
+                                    ).props("outlined dense").classes("w-64")
+                            if dp["enabled"]:
+                                if dp["type"] == "redocly":
                                     ui.input(
-                                        "ReadMe API Key *",
-                                        password=True,
-                                        value=dp["readme_api_key"],
-                                        on_change=lambda e: (dp.update({"readme_api_key": e.value}), _refresh_preview()),
-                                    ).props("outlined dense").classes("flex-1")
-                                    ui.input(
-                                        "Unique Spec ID *",
-                                        value=dp["readme_unique_id"],
-                                        on_change=lambda e: (dp.update({"readme_unique_id": e.value}), _refresh_preview()),
-                                    ).props("outlined dense").classes("flex-1")
-                                    ui.input(
-                                        "Version Branch",
-                                        value=dp["readme_branch"],
-                                        on_change=lambda e: (dp.update({"readme_branch": e.value}), _refresh_preview()),
-                                    ).props("outlined dense").classes("w-36")
+                                        "Redocly Portal URI",
+                                        value=dp["redocly_uri"],
+                                        on_change=lambda e: (dp.update({"redocly_uri": e.value}), _refresh_preview()),
+                                    ).props("outlined dense").classes("w-full")
+                                elif dp["type"] == "backstage":
+                                    with ui.row().classes("w-full gap-2 flex-wrap"):
+                                        ui.input(
+                                            "Component Name *",
+                                            value=dp["backstage_name"],
+                                            on_change=lambda e: (dp.update({"backstage_name": e.value}), _refresh_preview()),
+                                        ).props("outlined dense").classes("flex-1")
+                                        ui.input(
+                                            "Owner *",
+                                            value=dp["backstage_owner"],
+                                            on_change=lambda e: (dp.update({"backstage_owner": e.value}), _refresh_preview()),
+                                        ).props("outlined dense").classes("flex-1")
+                                        ui.select(
+                                            options=["production", "experimental", "deprecated"],
+                                            label="Lifecycle",
+                                            value=dp["backstage_lifecycle"],
+                                            on_change=lambda e: (dp.update({"backstage_lifecycle": e.value}), _refresh_preview()),
+                                        ).props("outlined dense").classes("w-40")
+                                elif dp["type"] == "readme":
+                                    with ui.row().classes("w-full gap-2 flex-wrap"):
+                                        ui.input(
+                                            "ReadMe API Key *",
+                                            password=True,
+                                            value=dp["readme_api_key"],
+                                            on_change=lambda e: (dp.update({"readme_api_key": e.value}), _refresh_preview()),
+                                        ).props("outlined dense").classes("flex-1")
+                                        ui.input(
+                                            "Unique Spec ID *",
+                                            value=dp["readme_unique_id"],
+                                            on_change=lambda e: (dp.update({"readme_unique_id": e.value}), _refresh_preview()),
+                                        ).props("outlined dense").classes("flex-1")
+                                        ui.input(
+                                            "Version Branch",
+                                            value=dp["readme_branch"],
+                                            on_change=lambda e: (dp.update({"readme_branch": e.value}), _refresh_preview()),
+                                        ).props("outlined dense").classes("w-36")
 
-                        # Visibility (Moesif)
-                        vis = state["visibility"]
-                        with ui.row().classes("w-full items-center gap-3"):
-                            ui.switch(
-                                "Enable Moesif API Telemetry",
-                                value=vis["enabled"],
-                                on_change=lambda e: (
-                                    vis.update({"enabled": bool(e.value)}),
-                                    _rebuild_form(),
-                                    _refresh_preview(),
-                                ),
-                            )
-                            if vis["enabled"]:
-                                ui.input(
-                                    "Moesif Collector Application ID *",
-                                    value=vis["moesif_application_id"],
-                                    on_change=lambda e: (vis.update({"moesif_application_id": e.value}), _refresh_preview()),
-                                ).props("outlined dense").classes("flex-1")
+                    _render_devportal_inner()
+
+                # 4f. API Visibility (Moesif) & Optional Response Caching
+                with ui.expansion(
+                    "API Visibility (Moesif) & Response Caching",
+                    icon="tune",
+                    value=expansion_state["telemetry"],
+                    on_value_change=lambda e: expansion_state.update({"telemetry": bool(e.value)}),
+                ).classes("w-full nd-subcard px-2"):
+                    telemetry_inner = ui.column().classes("w-full p-2 gap-3")
+
+                    def _render_telemetry_inner() -> None:
+                        telemetry_inner.clear()
+                        with telemetry_inner:
+                            if cache_names:
+                                with ui.row().classes("w-full items-center justify-between"):
+                                    ui.label("Per-URI Response Caching").classes("text-xs font-semibold")
+                                    ui.button(
+                                        "Add Cache Rule",
+                                        icon="add",
+                                        on_click=lambda: (
+                                            state["cache_rules"].append(
+                                                {"profile": cache_names[0], "key": "$scheme$proxy_host$request_uri", "enforce_on_paths": True, "paths": []}
+                                            ),
+                                            expansion_state.update({"telemetry": True}),
+                                            _render_telemetry_inner(),
+                                            _refresh_preview(),
+                                        ),
+                                    ).props("outline dense no-caps size=xs")
+                                for idx, cr in enumerate(state["cache_rules"]):
+                                    with ui.row().classes("w-full items-center gap-2"):
+                                        ui.select(
+                                            options=cache_names,
+                                            label="Cache Profile",
+                                            value=cr["profile"],
+                                            on_change=lambda e, r=cr: (r.update({"profile": e.value}), _refresh_preview()),
+                                        ).props("outlined dense").classes("w-48")
+                                        ui.select(
+                                            options=discovered_paths,
+                                            label="Cached Paths",
+                                            multiple=True,
+                                            new_value_mode="add-unique",
+                                            value=cr["paths"],
+                                            on_change=lambda e, r=cr: (r.update({"paths": list(e.value or [])}), _refresh_preview()),
+                                        ).props("outlined dense use-chips").classes("flex-1")
+                                        ui.button(
+                                            icon="delete_outline",
+                                            on_click=lambda _, i=idx: (
+                                                state["cache_rules"].pop(i),
+                                                expansion_state.update({"telemetry": True}),
+                                                _render_telemetry_inner(),
+                                                _refresh_preview(),
+                                            ),
+                                        ).props("flat dense round color=negative")
+
+                            vis = state["visibility"]
+                            with ui.row().classes("w-full items-center gap-3 flex-wrap"):
+                                ui.switch(
+                                    "Enable Moesif API Telemetry",
+                                    value=vis["enabled"],
+                                    on_change=lambda e: (
+                                        vis.update({"enabled": bool(e.value)}),
+                                        expansion_state.update({"telemetry": True}),
+                                        _render_telemetry_inner(),
+                                        _refresh_preview(),
+                                    ),
+                                )
+                                if vis["enabled"]:
+                                    ui.input(
+                                        "Moesif Collector Application ID *",
+                                        value=vis["moesif_application_id"],
+                                        on_change=lambda e: (vis.update({"moesif_application_id": e.value}), _refresh_preview()),
+                                    ).props("outlined dense").classes("flex-1")
+
+                    _render_telemetry_inner()
 
     _rebuild_form()
     _refresh_preview()

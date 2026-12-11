@@ -9,13 +9,15 @@ from app.builder import (
     build_and_validate_output,
     build_api_gateway_declaration,
     build_reverse_proxy_declaration,
+    build_sot_auth_headers,
     compose_full_declaration,
+    parse_waf_log_profile_json,
     validate_reusable_profile,
 )
 from app.store import RedisStore
 from app.ui.apigw_view import default_apigw_state
 from app.ui.rplb_view import default_rplb_state
-from app.ui.profiles_view import SAMPLE_WAF_POLICY_JSON
+from app.ui.profiles_view import SAMPLE_WAF_LOG_PROFILE_JSON, SAMPLE_WAF_POLICY_JSON
 
 # Import upstream v5.7 Pydantic ConfigDeclaration from repo src/ to prove 100% fidelity
 REPO_SRC = Path(__file__).resolve().parents[2] / "src"
@@ -219,3 +221,50 @@ def test_reverse_proxy_l7_and_l4_matches_upstream_v57(fake_store: RedisStore) ->
     assert parsed.output.synchronous is False
     assert parsed.declaration.http.servers[0].locations[0].upstream == "http://app_backend_pool"
     assert parsed.declaration.layer4.servers[0].upstream == "pg_cluster"
+
+
+def test_waf_log_profile_json_and_tls_sot_with_server_auth(fake_store: RedisStore) -> None:
+    # 1. Native F5 WAF Log Profile JSON parsing
+    parsed_lp = parse_waf_log_profile_json(SAMPLE_WAF_LOG_PROFILE_JSON, fallback_name="sec_log_custom")
+    assert parsed_lp["type"] == "app_protect"
+    assert parsed_lp["app_protect"]["name"] == "sec_log_custom"
+    assert parsed_lp["app_protect"]["type"] == "blocked"
+    assert parsed_lp["app_protect"]["format"] == "default"
+
+    # 2. Upstream/SoT Auth headers builder
+    hdrs = build_sot_auth_headers(
+        {"name": "sot_tok", "type": "token", "token": {"type": "bearer", "token": "abc-123"}}
+    )
+    assert hdrs == {"Authorization": "Bearer abc-123"}
+
+    # 3. TLS Certificate from Source-of-Truth URL with Upstream/SoT Authentication profile
+    _, s_sub, s_clean = validate_reusable_profile(
+        "authentication",
+        "server",
+        {"name": "vault_sot_auth", "type": "token", "token": {"type": "bearer", "token": "vault-tok"}},
+    )
+    fake_store.save_profile("authentication", "vault_sot_auth", s_clean, subtype=s_sub)
+
+    for kind, cname, url in [
+        ("certificate", "sot_cert", "https://vault.example.com/pki/edge.crt"),
+        ("key", "sot_key", "https://vault.example.com/pki/edge.key"),
+    ]:
+        p_name, c_sub, c_clean = validate_reusable_profile(
+            "certificates",
+            kind,
+            {
+                "type": kind,
+                "name": cname,
+                "contents": {"content": url, "authentication": [{"profile": "vault_sot_auth"}]},
+            },
+        )
+        assert c_clean["contents"]["authentication"] == [{"profile": "vault_sot_auth"}]
+        fake_store.save_profile("certificates", p_name, c_clean, subtype=c_sub)
+
+    agw_state = default_apigw_state()
+    agw_state["listen"].update({"tls_enabled": True, "certificate": "sot_cert", "key": "sot_key", "address": "443"})
+    decl_dict = build_api_gateway_declaration(agw_state, fake_store)
+    upstream_v57.Declaration.model_validate(decl_dict)
+    # Referenced SoT authentication profile is automatically bundled into .declaration.authentication.server
+    assert decl_dict["authentication"]["server"][0]["name"] == "vault_sot_auth"
+    assert len(decl_dict["certificates"]) == 2

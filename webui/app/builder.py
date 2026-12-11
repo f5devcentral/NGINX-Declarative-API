@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import base64
+import json
 from typing import Any
 from urllib.parse import urlparse
+
+import httpx
 
 from app.openapi_validator import validate_openapi_source
 from app.schemas_v57 import (
@@ -46,14 +50,116 @@ def _to_sot_object(raw_content: str, server_auth_profile: str = "") -> dict[str,
     val = (raw_content or "").strip()
     if not val:
         return {"content": ""}
-    if val.lower().startswith(("http://", "https://")) or is_base64(val):
+    is_url = val.lower().startswith(("http://", "https://"))
+    if is_url or is_base64(val):
         encoded = val
     else:
         encoded = encode_b64(val)
     out: dict[str, Any] = {"content": encoded}
-    if server_auth_profile.strip():
+    if is_url and server_auth_profile.strip():
         out["authentication"] = [{"profile": server_auth_profile.strip()}]
     return out
+
+
+def build_sot_auth_headers(server_auth_data: dict[str, Any] | None) -> dict[str, str]:
+    """Construct HTTP request headers from a ``.declaration.authentication.server[]`` profile."""
+    headers: dict[str, str] = {}
+    if not server_auth_data or str(server_auth_data.get("type") or "").lower() != "token":
+        return headers
+    token_cfg = server_auth_data.get("token") or {}
+    ttype = str(token_cfg.get("type") or "").lower()
+    tok = str(token_cfg.get("token") or "")
+    if ttype == "bearer" and tok:
+        headers["Authorization"] = f"Bearer {tok}"
+    elif ttype == "header":
+        loc = str(token_cfg.get("location") or "").strip()
+        if loc and tok:
+            headers[loc] = tok
+    elif ttype == "basic":
+        user = str(token_cfg.get("username") or "")
+        enc_pw = str(token_cfg.get("password") or "")
+        try:
+            raw_pw = base64.b64decode(enc_pw).decode("utf-8") if is_base64(enc_pw) else enc_pw
+        except Exception:
+            raw_pw = enc_pw
+        b64_creds = base64.b64encode(f"{user}:{raw_pw}".encode("utf-8")).decode("utf-8")
+        headers["Authorization"] = f"Basic {b64_creds}"
+    return headers
+
+
+def fetch_sot_text(
+    url: str,
+    store: RedisStore | None = None,
+    server_auth_profile: str = "",
+    timeout: float = 8.0,
+) -> str:
+    """Fetch remote text from a Source-of-Truth URL using an optional Redis server auth profile."""
+    clean_url = (url or "").strip()
+    if not clean_url.lower().startswith(("http://", "https://")):
+        raise ValueError("Source of Truth URL must start with http:// or https://")
+    headers: dict[str, str] = {}
+    if store and server_auth_profile.strip():
+        rec = store.find_profile_by_name("authentication", server_auth_profile.strip(), subtype="server")
+        if not rec:
+            raise ValueError(f"Upstream / SoT authentication profile '{server_auth_profile}' not found in Redis.")
+        headers = build_sot_auth_headers(rec.get("data"))
+    resp = httpx.get(clean_url, headers=headers, timeout=timeout, follow_redirects=True, verify=False)
+    resp.raise_for_status()
+    return resp.text
+
+
+def parse_waf_log_profile_json(raw_json_str: str, fallback_name: str = "") -> dict[str, Any]:
+    """Parse either a native F5 App Protect Log Profile JSON or a Declarative v5.7 LogProfile JSON."""
+    text = (raw_json_str or "").strip()
+    if not text:
+        raise ValueError("WAF Log Profile JSON cannot be empty.")
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid WAF Log Profile JSON: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise ValueError("WAF Log Profile JSON must be a JSON object.")
+
+    if parsed.get("type") == "app_protect" and isinstance(parsed.get("app_protect"), dict):
+        ap_dict = dict(parsed["app_protect"])
+        if fallback_name.strip() and not ap_dict.get("name"):
+            ap_dict["name"] = fallback_name.strip()
+        validated = LogProfile.model_validate({"type": "app_protect", "app_protect": ap_dict})
+        return _clean_empty(validated.model_dump(exclude_none=True))
+
+    if "filter" in parsed or "content" in parsed:
+        # Native F5 WAF / App Protect Log Profile JSON format
+        filt = parsed.get("filter") if isinstance(parsed.get("filter"), dict) else {}
+        cont = parsed.get("content") if isinstance(parsed.get("content"), dict) else {}
+        esc_from = ""
+        esc_to = ""
+        if isinstance(cont.get("escaping_characters"), list):
+            for pair in cont["escaping_characters"]:
+                if isinstance(pair, dict):
+                    esc_from += str(pair.get("from") or "")
+                    esc_to += str(pair.get("to") or "")
+        ap_mapped: dict[str, Any] = {
+            "name": str(fallback_name.strip() or parsed.get("name") or "").strip(),
+            "format": str(cont.get("format") or "default"),
+            "format_string": str(cont.get("format_string") or ""),
+            "type": str(filt.get("request_type") or "blocked"),
+            "max_request_size": str(cont.get("max_request_size") or "any"),
+            "max_message_size": str(cont.get("max_message_size") or "5k"),
+            "escaping_characters_from": esc_from,
+            "escaping_characters_to": esc_to,
+            "list_prefix": str(cont.get("list_prefix") or ""),
+            "list_delimiter": str(cont.get("list_delimiter") or ","),
+            "list_suffix": str(cont.get("list_suffix") or ""),
+        }
+        validated_nat = LogProfile.model_validate({"type": "app_protect", "app_protect": ap_mapped})
+        return _clean_empty(validated_nat.model_dump(exclude_none=True))
+
+    # Direct AppProtectLogProfile fields JSON
+    ap_direct = dict(parsed)
+    if fallback_name.strip() and not ap_direct.get("name"):
+        ap_direct["name"] = fallback_name.strip()
+    validated_dir = LogProfile.model_validate({"type": "app_protect", "app_protect": ap_direct})
+    return _clean_empty(validated_dir.model_dump(exclude_none=True))
 
 
 # ---------------------------------------------------------------------------
@@ -146,8 +252,15 @@ def validate_reusable_profile(category: str, subtype: str, data: dict[str, Any])
         return model_res.name, "dns_resolver", _clean_empty(model_res.model_dump(exclude_none=True))
 
     if category == "waf":
-        st = (subtype or ("log_profile" if "app_protect" in cleaned_in else "policy")).strip().lower()
+        st = (subtype or ("log_profile" if ("app_protect" in cleaned_in or "raw_json" in cleaned_in) else "policy")).strip().lower()
         if st == "log_profile":
+            if "raw_json" in cleaned_in:
+                parsed_lp = parse_waf_log_profile_json(
+                    str(cleaned_in["raw_json"]),
+                    fallback_name=str(cleaned_in.get("name") or ""),
+                )
+                lp_name = parsed_lp["app_protect"]["name"]
+                return lp_name, "log_profile", parsed_lp
             model_lp = LogProfile.model_validate(cleaned_in)
             lp_name = model_lp.app_protect.name if model_lp.app_protect else "waf_log"
             return lp_name, "log_profile", _clean_empty(model_lp.model_dump(exclude_none=True))
@@ -158,17 +271,25 @@ def validate_reusable_profile(category: str, subtype: str, data: dict[str, Any])
         for ver in versions_in:
             vcopy = dict(ver)
             raw_contents = vcopy.get("contents")
+            raw_str = ""
+            sauth = ""
             if isinstance(raw_contents, str):
-                vcopy["contents"] = _to_sot_object(raw_contents)
+                raw_str = raw_contents.strip()
             elif isinstance(raw_contents, dict) and "content" in raw_contents:
-                vcopy["contents"] = _to_sot_object(
-                    str(raw_contents.get("content") or ""),
-                    server_auth_profile=(
-                        raw_contents["authentication"][0].get("profile", "")
-                        if raw_contents.get("authentication")
-                        else ""
-                    ),
+                raw_str = str(raw_contents.get("content") or "").strip()
+                sauth = (
+                    raw_contents["authentication"][0].get("profile", "")
+                    if raw_contents.get("authentication")
+                    else ""
                 )
+            if raw_str and not raw_str.lower().startswith(("http://", "https://")) and not is_base64(raw_str):
+                try:
+                    parsed_pol_json = json.loads(raw_str)
+                    if not isinstance(parsed_pol_json, dict):
+                        raise ValueError("WAF policy JSON must be a JSON object.")
+                except json.JSONDecodeError as exc:
+                    raise ValueError(f"Invalid WAF policy JSON in version '{vcopy.get('tag', '')}': {exc}") from exc
+            vcopy["contents"] = _to_sot_object(raw_str, server_auth_profile=sauth)
             norm_versions.append(vcopy)
         cleaned_in["type"] = cleaned_in.get("type") or "app_protect"
         cleaned_in["versions"] = norm_versions
