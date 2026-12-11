@@ -21,6 +21,12 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
         await user.should_see("Output Profiles (.output)")
         await user.should_see("Profiles")
 
+        # Verify dedicated vertical 'Saved in Redis' column sits beside the main editor (not inside main editor)
+        saved_panel = next(el for el in user.find(ui.column).elements if "nd-saved-panel" in el._classes)
+        main_editor = next(el for el in user.find(ui.column).elements if "nd-main-editor" in el._classes)
+        assert any("Saved in Redis (0)" in str(getattr(c, "text", "")) for c in saved_panel.descendants())
+        assert not any("Saved in Redis" in str(getattr(c, "text", "")) for c in main_editor.descendants())
+
         # Verify contextual tooltips are rendered above the field/pointer and GitOps Sync Interval defaults to 0
         tooltips = list(user.find(ui.tooltip).elements)
         assert len(tooltips) >= 8
@@ -105,12 +111,9 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
         await user.should_see("Saved in Redis (1)")
         assert len(fake_store.list_deployments("stream")) == 1
 
-        # Click the delete button inside "Saved in Redis (1)" and verify confirmation popup blocks accidental deletion
-        saved_card = next(
-            el for el in user.find(ui.card).elements if any("Saved in Redis" in str(getattr(c, "text", "")) for c in el.descendants())
-        )
+        # Click the delete button inside the vertical "Saved in Redis (1)" panel and verify confirmation popup blocks accidental deletion
         del_btn = next(
-            b for b in saved_card.descendants() if isinstance(b, ui.button) and b._props.get("icon") == "delete_outline"
+            b for b in saved_panel.descendants() if isinstance(b, ui.button) and b._props.get("icon") == "delete_outline"
         )
         UserInteraction(user, {del_btn}, ui.button).click()
         await user.should_see("Confirm Deletion")
@@ -128,10 +131,13 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
         await user.should_see("Saved in Redis (1)")
         assert len(fake_store.list_deployments("stream")) == 1
 
-        # Navigate to Saved Deployments & Full Composer (Persisted Deployments in Redis at top)
+        # Navigate to Saved Deployments & Full Composer: vertical panel refreshes with all 3 persisted deployments
         user.find(kind=ui.button, content="Saved & Full Composer").click()
         await user.should_see("Saved Deployments & Full Declaration Composer")
-        await user.should_see("Persisted Deployments in Redis (3)")
+        await user.should_see("Saved in Redis (3)")
+        await user.should_see("All Persisted Deployments")
+        assert any("Saved in Redis (3)" in str(getattr(c, "text", "")) for c in saved_panel.descendants())
+        assert not any("Saved in Redis" in str(getattr(c, "text", "")) for c in main_editor.descendants())
         await user.should_see("Full Declarative JSON Composer")
         await user.should_see("Petstore API Gateway")
         await user.should_see("Web App Reverse Proxy & Load Balancer")
@@ -253,12 +259,10 @@ async def test_tls_toggle_all_builders_and_in_place_deployment_update(fake_store
         user.find(kind=ui.button, content="New API Gateway").click()
         await user.should_see("Save Deployment to Redis")
 
-        # Click 'edit' icon on the existing deployment in 'Saved in Redis (1)' -> becomes 'Update Deployment' and updates in-place
-        saved_card = next(
-            el for el in user.find(ui.card).elements if any("Saved in Redis" in str(getattr(c, "text", "")) for c in el.descendants())
-        )
+        # Click 'edit' icon on the existing deployment in the vertical 'Saved in Redis (1)' column -> becomes 'Update Deployment' and updates in-place
+        saved_panel = next(el for el in user.find(ui.column).elements if "nd-saved-panel" in el._classes)
         edit_btn = next(
-            b for b in saved_card.descendants() if isinstance(b, ui.button) and b._props.get("icon") == "edit"
+            b for b in saved_panel.descendants() if isinstance(b, ui.button) and b._props.get("icon") == "edit"
         )
         UserInteraction(user, {edit_btn}, ui.button).click()
         await user.should_see("Update Deployment")

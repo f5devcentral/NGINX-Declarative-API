@@ -185,7 +185,7 @@ def mount_spa_page(store: RedisStore) -> None:
             _update_nav_highlights()
 
         # ---------------- LEFT NAVIGATION SIDEBAR ----------------
-        with ui.left_drawer(value=True, fixed=True, bordered=False).props("width=268 breakpoint=900").classes(
+        with ui.left_drawer(value=True, fixed=True, bordered=False).props("width=260 breakpoint=900").classes(
             "nd-sidebar p-3 flex flex-col justify-between"
         ) as left_drawer:
             with ui.column().classes("w-full gap-1"):
@@ -206,8 +206,10 @@ def mount_spa_page(store: RedisStore) -> None:
                 ui.label("NGINX Declarative API v5.7").classes("text-xs font-semibold")
                 ui.label("NIM 2.22+ · NGINX One · OAS 2.0–3.2").classes("text-[11px] nd-muted")
 
-        # ---------------- MAIN EDITING WORKSPACE ----------------
-        main_workspace = ui.column().classes("w-full max-w-[1640px] mx-auto p-6 gap-4")
+        # ---------------- VERTICAL SAVED-IN-REDIS COLUMN + MAIN EDITING WORKSPACE ----------------
+        with ui.element("div").classes("nd-workspace-shell"):
+            saved_sidebar = ui.column().classes("nd-saved-panel gap-0")
+            main_workspace = ui.column().classes("nd-main-editor")
 
         def _update_nav_highlights() -> None:
             curr = session_state["section"]
@@ -232,6 +234,7 @@ def mount_spa_page(store: RedisStore) -> None:
             session_state["section"] = section_key
             _update_nav_highlights()
             active_editors.clear()
+            saved_sidebar.clear()
             main_workspace.clear()
 
             with main_workspace:
@@ -241,6 +244,7 @@ def mount_spa_page(store: RedisStore) -> None:
                         on_data_changed=_refresh_status_bar,
                         is_dark_getter=_is_dark,
                         register_editor=_register_editor,
+                        saved_container=saved_sidebar,
                     )
                 elif section_key.startswith("prof_"):
                     cat = section_key.removeprefix("prof_")
@@ -250,6 +254,7 @@ def mount_spa_page(store: RedisStore) -> None:
                         on_data_changed=_refresh_status_bar,
                         is_dark_getter=_is_dark,
                         register_editor=_register_editor,
+                        saved_container=saved_sidebar,
                     )
                 elif section_key == "apigw":
                     render_apigw_view(
@@ -259,6 +264,7 @@ def mount_spa_page(store: RedisStore) -> None:
                         on_data_changed=_refresh_status_bar,
                         is_dark_getter=_is_dark,
                         register_editor=_register_editor,
+                        saved_container=saved_sidebar,
                     )
                 elif section_key == "rplb":
                     render_rplb_view(
@@ -268,6 +274,7 @@ def mount_spa_page(store: RedisStore) -> None:
                         on_data_changed=_refresh_status_bar,
                         is_dark_getter=_is_dark,
                         register_editor=_register_editor,
+                        saved_container=saved_sidebar,
                     )
                 elif section_key == "stream":
                     render_stream_view(
@@ -277,6 +284,7 @@ def mount_spa_page(store: RedisStore) -> None:
                         on_data_changed=_refresh_status_bar,
                         is_dark_getter=_is_dark,
                         register_editor=_register_editor,
+                        saved_container=saved_sidebar,
                     )
                 elif section_key == "deployments":
                     render_deployments_view(
@@ -287,6 +295,7 @@ def mount_spa_page(store: RedisStore) -> None:
                         on_data_changed=_refresh_status_bar,
                         is_dark_getter=_is_dark,
                         register_editor=_register_editor,
+                        saved_container=saved_sidebar,
                     )
 
         _refresh_status_bar()

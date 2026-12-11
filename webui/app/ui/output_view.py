@@ -10,11 +10,11 @@ from app.builder import build_and_validate_output
 from app.store import RedisStore
 from app.ui.theme import (
     LiveJsonPanel,
-    confirm_delete_dialog,
     copy_to_clipboard,
     format_ui_error,
     nd_badge,
     page_title_bar,
+    render_saved_redis_sidebar,
 )
 
 COMMON_NGINX_MODULES = [
@@ -61,6 +61,7 @@ def render_output_profiles_view(
     on_data_changed: Callable[[], None],
     is_dark_getter: Callable[[], bool],
     register_editor: Callable[[Any], None],
+    saved_container: Any | None = None,
 ) -> None:
     """Render the Output Profiles (.output) management and editor view."""
     form = _default_output_form()
@@ -104,6 +105,7 @@ def render_output_profiles_view(
 
     def _reset_new() -> None:
         form.update(_default_output_form())
+        _rebuild_saved_list()
         _rebuild_form_area()
         _refresh_preview()
 
@@ -118,14 +120,16 @@ def render_output_profiles_view(
         ).props("unelevated no-caps color=primary dense").classes("px-3"),
     )
 
-    with ui.row().classes("w-full items-start gap-5 no-wrap max-lg:flex-wrap"):
-        # Left / Center: Saved Profiles + Form Builder
-        with ui.column().classes("flex-1 min-w-[360px] gap-4"):
-            saved_container = ui.column().classes("w-full gap-2")
+    if saved_container is None:
+        saved_container = ui.column().classes("w-full gap-2")
+
+    with ui.row().classes("w-full items-start gap-5 no-wrap max-xl:flex-wrap"):
+        # Left / Center: Form Builder
+        with ui.column().classes("flex-1 min-w-[320px] gap-4"):
             editor_container = ui.column().classes("w-full gap-3")
 
         # Right: Live .output JSON Preview
-        with ui.column().classes("w-[430px] max-lg:w-full shrink-0"):
+        with ui.column().classes("w-[380px] 2xl:w-[430px] max-xl:w-full shrink-0"):
             preview = LiveJsonPanel(
                 title="Live .output JSON",
                 is_dark_getter=is_dark_getter,
@@ -175,6 +179,7 @@ def render_output_profiles_view(
                 "license_proxy_password": (lic or {}).get("proxy_password", ""),
             }
         )
+        _rebuild_saved_list()
         _rebuild_form_area()
         _refresh_preview()
 
@@ -210,68 +215,50 @@ def render_output_profiles_view(
         on_data_changed()
 
     def _rebuild_saved_list() -> None:
-        saved_container.clear()
-        with saved_container:
-            try:
-                items = store.list_outputs()
-            except Exception as exc:
-                ui.label(f"Redis unavailable: {exc}").classes("text-xs text-red-400")
-                return
+        try:
+            items = store.list_outputs()
+        except Exception as exc:
+            render_saved_redis_sidebar(
+                container=saved_container,
+                section_subtitle="Output Profiles (.output)",
+                error_message=str(exc),
+            )
+            return
 
-            with ui.card().classes("nd-card w-full p-4 gap-2"):
-                with ui.row().classes("w-full items-center justify-between"):
-                    ui.label(f"Saved Output Profiles in Redis ({len(items)})").classes("text-sm font-semibold")
-                    ui.label("Click a profile to edit or copy its REST endpoint").classes("text-xs nd-muted")
+        entries: list[dict[str, Any]] = []
+        for item in items:
+            out_type = (item.get("output") or {}).get("type", "nms")
+            target_label = (
+                f"NIM · {(item['output'].get('nms') or {}).get('url', '')}"
+                if out_type == "nms"
+                else f"NGINX One · {(item['output'].get('nginxone') or {}).get('namespace', '')}"
+            )
+            badges: list[tuple[str, str]] = [
+                ("NIM" if out_type == "nms" else "NGINX One", "emerald" if out_type == "nms" else "sky"),
+            ]
+            if not item["output"].get("synchronous", True):
+                badges.append(("Async Queue", "amber"))
+            entries.append(
+                {
+                    "title": item["name"],
+                    "id_display": f"ID: {item['id'][:12]}...",
+                    "subtitle": target_label,
+                    "badges": badges,
+                    "is_selected": item["id"] == form["id"],
+                    "icon": "cloud_upload",
+                    "on_select": lambda r=item: _load_record(r),
+                    "copy_endpoint": f"/api/v1/outputs/{item['id']}/declaration",
+                    "delete_kind_label": "Output Profile",
+                    "on_delete": lambda oid=item["id"]: _delete_record(oid),
+                }
+            )
 
-                if not items:
-                    ui.label(
-                        "No output profiles saved yet. Configure NGINX Instance Manager or NGINX One Console below and click Save to Redis."
-                    ).classes("text-xs nd-muted py-2")
-                else:
-                    for item in items:
-                        is_selected = item["id"] == form["id"]
-                        out_type = (item.get("output") or {}).get("type", "nms")
-                        target_label = (
-                            f"NIM · {(item['output'].get('nms') or {}).get('url', '')}"
-                            if out_type == "nms"
-                            else f"NGINX One · {(item['output'].get('nginxone') or {}).get('namespace', '')}"
-                        )
-                        border_cls = "border-emerald-500/60" if is_selected else ""
-                        with ui.row().classes(
-                            f"w-full items-center justify-between nd-subcard px-3 py-2 gap-2 {border_cls}"
-                        ):
-                            with ui.column().classes("gap-0.5 cursor-pointer flex-1").on(
-                                "click", lambda _, rec=item: _load_record(rec)
-                            ):
-                                with ui.row().classes("items-center gap-2"):
-                                    ui.label(item["name"]).classes("text-sm font-semibold")
-                                    nd_badge(
-                                        "NIM" if out_type == "nms" else "NGINX One",
-                                        variant="emerald" if out_type == "nms" else "sky",
-                                        extra_classes="text-[10px]",
-                                    )
-                                    if not item["output"].get("synchronous", True):
-                                        nd_badge("Async Queue", variant="amber", extra_classes="text-[10px]")
-                                ui.label(f"ID: {item['id']}  ·  {target_label}").classes("text-[11px] font-mono nd-muted")
-
-                            with ui.row().classes("items-center gap-1"):
-                                ep_path = f"/api/v1/outputs/{item['id']}/declaration"
-                                ui.button(
-                                    icon="link",
-                                    on_click=lambda _, p=ep_path: copy_to_clipboard(p, f"Copied {p}"),
-                                ).props("flat dense round size=sm").tooltip(f"Copy REST endpoint: {ep_path}")
-                                ui.button(
-                                    icon="edit",
-                                    on_click=lambda _, rec=item: _load_record(rec),
-                                ).props("flat dense round size=sm").tooltip("Load into editor")
-                                ui.button(
-                                    icon="delete_outline",
-                                    on_click=lambda _, oid=item["id"], nm=item["name"]: confirm_delete_dialog(
-                                        "Output Profile",
-                                        nm,
-                                        lambda: _delete_record(oid),
-                                    ),
-                                ).props("flat dense round size=sm color=negative").tooltip("Delete from Redis")
+        render_saved_redis_sidebar(
+            container=saved_container,
+            section_subtitle="Output Profiles (.output) — click to edit",
+            entries=entries,
+            empty_message="No output profiles saved yet. Configure NIM or NGINX One on the right and click Save.",
+        )
 
     def _rebuild_form_area() -> None:
         editor_container.clear()

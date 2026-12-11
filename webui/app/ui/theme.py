@@ -64,6 +64,81 @@ body {
   border-right: 1px solid var(--nd-border) !important;
 }
 
+.nicegui-content {
+  padding: 0 !important;
+  gap: 0 !important;
+  width: 100% !important;
+}
+
+.nd-workspace-shell {
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  width: 100%;
+  min-height: calc(100vh - 3.5rem);
+}
+
+.nd-saved-panel {
+  width: 296px;
+  flex-shrink: 0;
+  background: var(--nd-surface) !important;
+  border-right: 1px solid var(--nd-border) !important;
+  position: sticky;
+  top: 3.5rem;
+  height: calc(100vh - 3.5rem);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.nd-saved-panel-header {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: var(--nd-surface) !important;
+  border-bottom: 1px solid var(--nd-border) !important;
+}
+
+.nd-saved-item {
+  background: var(--nd-surface-alt) !important;
+  border: 1px solid var(--nd-border) !important;
+  border-radius: 10px !important;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, background-color 0.14s ease;
+}
+
+.nd-saved-item:hover {
+  border-color: var(--nd-accent) !important;
+}
+
+.nd-saved-item-active {
+  background: var(--nd-accent-soft) !important;
+  border: 1.5px solid var(--nd-accent) !important;
+  box-shadow: 0 1px 4px rgba(0, 169, 79, 0.10) !important;
+}
+
+.nd-main-editor {
+  flex: 1 1 0%;
+  min-width: 0;
+  padding: 1.25rem 1.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+@media (max-width: 1023px) {
+  .nd-workspace-shell {
+    flex-direction: column;
+  }
+  .nd-saved-panel {
+    width: 100%;
+    position: static;
+    height: auto;
+    max-height: 320px;
+    border-right: none !important;
+    border-bottom: 1px solid var(--nd-border) !important;
+  }
+}
+
 .nd-card {
   background: var(--nd-surface) !important;
   border: 1px solid var(--nd-border) !important;
@@ -435,6 +510,109 @@ def confirm_delete_dialog(
             ).props("unelevated dense no-caps color=negative").classes("px-3")
 
     dialog.open()
+
+
+def render_saved_redis_sidebar(
+    container: Any,
+    section_subtitle: str,
+    entries: list[dict[str, Any]] | None = None,
+    empty_message: str = "No objects saved in Redis yet.",
+    error_message: str | None = None,
+) -> None:
+    """Populate the vertical 'Saved in Redis' column immediately right of the navigation menu."""
+    items = entries or []
+    container.clear()
+    with container:
+        with ui.column().classes("w-full nd-saved-panel-header px-3.5 py-3 gap-1"):
+            with ui.row().classes("w-full items-center justify-between no-wrap gap-2"):
+                with ui.row().classes("items-center gap-1.5 no-wrap"):
+                    ui.icon("storage", size="15px").classes("text-emerald-500")
+                    ui.label(f"Saved in Redis ({len(items)})").classes("text-xs font-bold tracking-tight")
+                nd_badge(
+                    str(len(items)),
+                    variant="emerald" if len(items) > 0 else "neutral",
+                    extra_classes="text-[10px] font-mono",
+                )
+            ui.label(section_subtitle).classes("text-[11px] nd-muted leading-snug")
+
+        with ui.column().classes("w-full p-3 gap-2.5 flex-1"):
+            if error_message:
+                ui.label(f"Redis unavailable: {error_message}").classes(
+                    "w-full text-xs text-red-400 bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2"
+                )
+                return
+
+            if not items:
+                with ui.column().classes("w-full nd-subcard p-4 items-center text-center gap-1.5 my-1"):
+                    ui.icon("inventory_2", size="22px").classes("nd-muted opacity-70")
+                    ui.label(empty_message).classes("text-xs nd-muted leading-relaxed")
+                return
+
+            for entry in items:
+                is_sel = bool(entry.get("is_selected"))
+                card_cls = "nd-saved-item nd-saved-item-active" if is_sel else "nd-saved-item"
+                title = str(entry.get("title") or "")
+                id_display = str(entry.get("id_display") or "")
+                subtitle = str(entry.get("subtitle") or "")
+                badges: list[tuple[str, str]] = list(entry.get("badges") or [])
+                active_label = str(entry.get("active_label") or "Editing")
+                icon_name = entry.get("icon")
+                icon_cls = str(entry.get("icon_class") or "text-emerald-500")
+                on_select = entry.get("on_select")
+                on_edit = entry.get("on_edit") or on_select
+                edit_tooltip = str(entry.get("edit_tooltip") or "Load into editor")
+                on_clone = entry.get("on_clone")
+                copy_ep = str(entry.get("copy_endpoint") or "")
+                on_delete = entry.get("on_delete")
+                del_kind = str(entry.get("delete_kind_label") or "item")
+
+                with ui.column().classes(f"w-full p-2.5 gap-1.5 {card_cls}"):
+                    click_col = ui.column().classes("w-full gap-1 cursor-pointer")
+                    if callable(on_select):
+                        click_col.on("click", lambda _, cb=on_select: cb())
+                    with click_col:
+                        with ui.row().classes("w-full items-start gap-1.5 no-wrap"):
+                            if icon_name:
+                                ui.icon(icon_name, size="15px").classes(f"{icon_cls} mt-0.5 shrink-0")
+                            ui.label(title).classes("text-xs font-semibold leading-snug break-words flex-1")
+
+                        if badges or is_sel:
+                            with ui.row().classes("w-full items-center gap-1 flex-wrap"):
+                                for b_txt, b_var in badges:
+                                    nd_badge(b_txt, variant=b_var, extra_classes="text-[10px]")
+                                if is_sel and active_label:
+                                    nd_badge(active_label, variant="emerald", extra_classes="text-[10px]")
+
+                        if id_display:
+                            ui.label(id_display).classes("text-[10px] font-mono nd-muted truncate w-full")
+                        if subtitle:
+                            ui.label(subtitle).classes("text-[11px] nd-muted leading-snug break-words")
+
+                    with ui.row().classes("w-full items-center justify-end gap-0.5 pt-1 border-t border-slate-500/15"):
+                        if copy_ep:
+                            ui.button(
+                                icon="link",
+                                on_click=lambda _, p=copy_ep: copy_to_clipboard(p, f"Copied {p}"),
+                            ).props("flat dense round size=xs").tooltip(f"Copy REST endpoint: {copy_ep}")
+                        if callable(on_edit):
+                            ui.button(
+                                icon="edit",
+                                on_click=lambda _, cb=on_edit: cb(),
+                            ).props("flat dense round size=xs color=primary").tooltip(edit_tooltip)
+                        if callable(on_clone):
+                            ui.button(
+                                icon="content_copy",
+                                on_click=lambda _, cb=on_clone: cb(),
+                            ).props("flat dense round size=xs").tooltip("Clone deployment")
+                        if callable(on_delete):
+                            ui.button(
+                                icon="delete_outline",
+                                on_click=lambda _, dk=del_kind, nm=title, cb=on_delete: confirm_delete_dialog(
+                                    dk,
+                                    nm,
+                                    cb,
+                                ),
+                            ).props("flat dense round size=xs color=negative").tooltip("Delete from Redis")
 
 
 def page_title_bar(

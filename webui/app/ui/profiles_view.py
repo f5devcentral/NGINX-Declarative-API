@@ -13,11 +13,10 @@ from app.schemas_v57 import is_base64
 from app.store import RedisStore
 from app.ui.theme import (
     LiveJsonPanel,
-    confirm_delete_dialog,
-    copy_to_clipboard,
     format_ui_error,
     nd_badge,
     page_title_bar,
+    render_saved_redis_sidebar,
     select_opts_with_value,
 )
 
@@ -114,6 +113,7 @@ def render_profiles_view(
     on_data_changed: Callable[[], None],
     is_dark_getter: Callable[[], bool],
     register_editor: Callable[[Any], None],
+    saved_container: Any | None = None,
 ) -> None:
     """Render the selected reusable profile category editor and Redis list."""
     meta = CATEGORY_META.get(category, CATEGORY_META["authentication"])
@@ -124,6 +124,7 @@ def render_profiles_view(
     def _reset_new() -> None:
         state.clear()
         state.update(_default_state_for(category))
+        _rebuild_list()
         _rebuild_editor()
         _refresh_preview()
 
@@ -136,12 +137,14 @@ def render_profiles_view(
         .classes("px-3"),
     )
 
-    with ui.row().classes("w-full items-start gap-5 no-wrap max-lg:flex-wrap"):
-        with ui.column().classes("flex-1 min-w-[360px] gap-4"):
-            list_container = ui.column().classes("w-full gap-2")
+    if saved_container is None:
+        saved_container = ui.column().classes("w-full gap-2")
+
+    with ui.row().classes("w-full items-start gap-5 no-wrap max-xl:flex-wrap"):
+        with ui.column().classes("flex-1 min-w-[320px] gap-4"):
             editor_container = ui.column().classes("w-full gap-3")
 
-        with ui.column().classes("w-[420px] max-lg:w-full shrink-0"):
+        with ui.column().classes("w-[380px] 2xl:w-[420px] max-xl:w-full shrink-0"):
             preview = LiveJsonPanel(
                 title="Profile Declaration Snippet",
                 is_dark_getter=is_dark_getter,
@@ -221,62 +224,47 @@ def render_profiles_view(
 
     def _load_item(rec: dict[str, Any]) -> None:
         _populate_state_from_record(category, state, rec)
+        _rebuild_list()
         _rebuild_editor()
         _refresh_preview()
 
     def _rebuild_list() -> None:
-        list_container.clear()
-        with list_container:
-            try:
-                items = store.list_profiles(category)
-            except Exception as exc:
-                ui.label(f"Redis unavailable: {exc}").classes("text-xs text-red-400")
-                return
+        try:
+            items = store.list_profiles(category)
+        except Exception as exc:
+            render_saved_redis_sidebar(
+                container=saved_container,
+                section_subtitle=meta["title"],
+                error_message=str(exc),
+            )
+            return
 
-            with ui.card().classes("nd-card w-full p-4 gap-2"):
-                with ui.row().classes("w-full items-center justify-between"):
-                    ui.label(f"Saved in Redis ({len(items)})").classes("text-sm font-semibold")
-                    ui.label("Reusable across API Gateway and Reverse Proxy / LB deployments").classes("text-xs nd-muted")
+        entries: list[dict[str, Any]] = []
+        for item in items:
+            badge_txt = f"{item.get('subtype') or item.get('category')}"
+            if item.get("data", {}).get("type"):
+                badge_txt = f"{badge_txt} · {item['data']['type']}"
+            entries.append(
+                {
+                    "title": item["name"],
+                    "id_display": f"ID: {item['id'][:12]}...",
+                    "subtitle": item.get("description") or "",
+                    "badges": [(badge_txt, "sky")],
+                    "is_selected": item["id"] == state.get("id"),
+                    "icon": meta["icon"],
+                    "on_select": lambda r=item: _load_item(r),
+                    "copy_endpoint": f"/api/v1/profiles/{item['category']}/{item['id']}",
+                    "delete_kind_label": "Profile",
+                    "on_delete": lambda ck=item["category"], pid=item["id"]: _delete_item(ck, pid),
+                }
+            )
 
-                if not items:
-                    ui.label("No profiles stored in this category yet.").classes("text-xs nd-muted py-2")
-                else:
-                    for item in items:
-                        is_sel = item["id"] == state.get("id")
-                        b_cls = "border-emerald-500/60" if is_sel else ""
-                        with ui.row().classes(
-                            f"w-full items-center justify-between nd-subcard px-3 py-2 gap-2 {b_cls}"
-                        ):
-                            with ui.column().classes("gap-0.5 cursor-pointer flex-1").on(
-                                "click", lambda _, r=item: _load_item(r)
-                            ):
-                                with ui.row().classes("items-center gap-2"):
-                                    ui.label(item["name"]).classes("text-sm font-semibold")
-                                    badge_txt = f"{item.get('subtype') or item.get('category')}"
-                                    if item.get("data", {}).get("type"):
-                                        badge_txt = f"{badge_txt} · {item['data']['type']}"
-                                    nd_badge(badge_txt, variant="sky", extra_classes="text-[10px]")
-                                desc_part = f" · {item['description']}" if item.get("description") else ""
-                                ui.label(f"ID: {item['id'][:12]}...{desc_part}").classes("text-[11px] font-mono nd-muted")
-
-                            with ui.row().classes("items-center gap-1"):
-                                ep = f"/api/v1/profiles/{item['category']}/{item['id']}"
-                                ui.button(
-                                    icon="link",
-                                    on_click=lambda _, p=ep: copy_to_clipboard(p, f"Copied {p}"),
-                                ).props("flat dense round size=sm").tooltip(f"Copy REST path: {ep}")
-                                ui.button(
-                                    icon="edit",
-                                    on_click=lambda _, r=item: _load_item(r),
-                                ).props("flat dense round size=sm").tooltip("Load into editor")
-                                ui.button(
-                                    icon="delete_outline",
-                                    on_click=lambda _, ck=item["category"], pid=item["id"], nm=item["name"]: confirm_delete_dialog(
-                                        "Profile",
-                                        nm,
-                                        lambda: _delete_item(ck, pid),
-                                    ),
-                                ).props("flat dense round size=sm color=negative").tooltip("Delete from Redis")
+        render_saved_redis_sidebar(
+            container=saved_container,
+            section_subtitle=f"{meta['title']} — click to edit",
+            entries=entries,
+            empty_message=f"No {meta['title'].lower()} stored in Redis yet.",
+        )
 
     def _rebuild_editor() -> None:
         editor_container.clear()

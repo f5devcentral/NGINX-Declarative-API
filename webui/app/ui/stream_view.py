@@ -11,11 +11,10 @@ from app.builder import build_stream_declaration
 from app.store import RedisStore
 from app.ui.theme import (
     LiveJsonPanel,
-    confirm_delete_dialog,
-    copy_to_clipboard,
     format_ui_error,
     nd_badge,
     page_title_bar,
+    render_saved_redis_sidebar,
     render_tls_listener_fields,
 )
 
@@ -134,6 +133,7 @@ def render_stream_view(
     on_data_changed: Callable[[], None],
     is_dark_getter: Callable[[], bool],
     register_editor: Callable[[Any], None],
+    saved_container: Any | None = None,
 ) -> None:
     """Render the dedicated Layer 4 Stream (TCP & UDP) visual builder."""
     state = default_stream_state()
@@ -242,11 +242,13 @@ def render_stream_view(
         actions=_render_actions,
     )
 
+    if saved_container is None:
+        saved_container = ui.column().classes("w-full gap-2")
+
     with ui.row().classes("w-full items-start gap-5 no-wrap max-xl:flex-wrap"):
-        with ui.column().classes("flex-1 min-w-[420px] gap-4"):
-            saved_list_container = ui.column().classes("w-full gap-2")
+        with ui.column().classes("flex-1 min-w-[340px] gap-4"):
             form_col = ui.column().classes("w-full gap-4")
-        with ui.column().classes("w-[440px] max-xl:w-full shrink-0"):
+        with ui.column().classes("w-[380px] 2xl:w-[440px] max-xl:w-full shrink-0"):
             preview = LiveJsonPanel(
                 title="Live .declaration JSON",
                 is_dark_getter=is_dark_getter,
@@ -255,64 +257,45 @@ def render_stream_view(
             )
 
     def _rebuild_saved_list() -> None:
-        saved_list_container.clear()
-        with saved_list_container:
-            try:
-                items = store.list_deployments("stream")
-            except Exception as exc:
-                ui.label(f"Redis unavailable: {exc}").classes("text-xs text-red-400")
-                return
+        try:
+            items = store.list_deployments("stream")
+        except Exception as exc:
+            render_saved_redis_sidebar(
+                container=saved_container,
+                section_subtitle="Stream (TCP / UDP) Deployments",
+                error_message=str(exc),
+            )
+            return
 
-            with ui.card().classes("nd-card w-full p-4 gap-2"):
-                with ui.row().classes("w-full items-center justify-between"):
-                    ui.label(f"Saved in Redis ({len(items)})").classes("text-sm font-semibold")
-                    ui.label("Stream TCP / UDP deployments persisted for REST declaration & full assembly").classes(
-                        "text-xs nd-muted"
-                    )
+        entries: list[dict[str, Any]] = []
+        for item in items:
+            ui_st = item.get("ui_state") or {}
+            srvs = ui_st.get("layer4_servers") or []
+            tcp_cnt = sum(1 for s in srvs if (s.get("listen") or {}).get("protocol", "tcp") == "tcp")
+            udp_cnt = sum(1 for s in srvs if (s.get("listen") or {}).get("protocol") == "udp")
+            badge_txt = f"stream · {tcp_cnt} TCP / {udp_cnt} UDP"
+            entries.append(
+                {
+                    "title": item["name"],
+                    "id_display": f"ID: {item['id'][:12]}...",
+                    "subtitle": item.get("description") or "",
+                    "badges": [(badge_txt, "amber")],
+                    "is_selected": item["id"] == state.get("deployment_id"),
+                    "icon": "cable",
+                    "icon_class": "text-amber-500",
+                    "on_select": lambda r=item: _load_saved_deployment(r),
+                    "copy_endpoint": f"/api/v1/deployments/{item['id']}/declaration",
+                    "delete_kind_label": "Stream deployment",
+                    "on_delete": lambda did=item["id"]: _delete_saved_deployment(did),
+                }
+            )
 
-                if not items:
-                    ui.label("No Stream (TCP / UDP) deployments stored in Redis yet.").classes("text-xs nd-muted py-2")
-                else:
-                    for item in items:
-                        is_sel = item["id"] == state.get("deployment_id")
-                        b_cls = "border-emerald-500/60" if is_sel else ""
-                        ui_st = item.get("ui_state") or {}
-                        srvs = ui_st.get("layer4_servers") or []
-                        tcp_cnt = sum(1 for s in srvs if (s.get("listen") or {}).get("protocol", "tcp") == "tcp")
-                        udp_cnt = sum(1 for s in srvs if (s.get("listen") or {}).get("protocol") == "udp")
-                        badge_txt = f"stream · {tcp_cnt} TCP / {udp_cnt} UDP"
-                        with ui.row().classes(
-                            f"w-full items-center justify-between nd-subcard px-3 py-2 gap-2 {b_cls}"
-                        ):
-                            with ui.column().classes("gap-0.5 cursor-pointer flex-1").on(
-                                "click", lambda _, r=item: _load_saved_deployment(r)
-                            ):
-                                with ui.row().classes("items-center gap-2"):
-                                    ui.label(item["name"]).classes("text-sm font-semibold")
-                                    nd_badge(badge_txt, variant="amber", extra_classes="text-[10px]")
-                                    if is_sel:
-                                        nd_badge("Editing", variant="emerald", extra_classes="text-[10px]")
-                                desc_part = f" · {item['description']}" if item.get("description") else ""
-                                ui.label(f"ID: {item['id'][:12]}...{desc_part}").classes("text-[11px] font-mono nd-muted")
-
-                            with ui.row().classes("items-center gap-1"):
-                                ep = f"/api/v1/deployments/{item['id']}/declaration"
-                                ui.button(
-                                    icon="link",
-                                    on_click=lambda _, p=ep: copy_to_clipboard(p, f"Copied {p}"),
-                                ).props("flat dense round size=sm").tooltip(f"Copy REST path: {ep}")
-                                ui.button(
-                                    icon="edit",
-                                    on_click=lambda _, r=item: _load_saved_deployment(r),
-                                ).props("flat dense round size=sm").tooltip("Load into editor")
-                                ui.button(
-                                    icon="delete_outline",
-                                    on_click=lambda _, did=item["id"], nm=item["name"]: confirm_delete_dialog(
-                                        "Stream deployment",
-                                        nm,
-                                        lambda: _delete_saved_deployment(did),
-                                    ),
-                                ).props("flat dense round size=sm color=negative").tooltip("Delete from Redis")
+        render_saved_redis_sidebar(
+            container=saved_container,
+            section_subtitle="Stream (TCP / UDP) Deployments — click to edit",
+            entries=entries,
+            empty_message="No Stream (TCP / UDP) deployments stored in Redis yet.",
+        )
 
     def _refresh_preview() -> None:
         ep = f"/api/v1/deployments/{state['deployment_id']}/declaration" if state["deployment_id"] else ""
