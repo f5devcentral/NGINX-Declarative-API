@@ -137,3 +137,73 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
         await user.should_see("Web App Reverse Proxy & Load Balancer")
         await user.should_see("TCP & UDP Stream Load Balancer")
         await asyncio.sleep(0.05)
+
+
+@pytest.mark.asyncio
+async def test_stream_builder_upstream_rename_and_delete_keeps_listeners_synced(fake_store: RedisStore) -> None:
+    """Reproduce deleting an upstream pool + renaming the remaining pool ('Sample DNS LB') without breaking listener selects."""
+    async with user_simulation() as user:
+        mount_spa_page(fake_store)
+        await user.open("/")
+        user.find(kind=ui.button, content="Stream (TCP / UDP)").click()
+        await user.should_see("Stream Servers Builder (TCP / UDP)")
+
+        # 1. Delete the second upstream pool (dns_udp_pool) -> dns_udp_listener auto-rebinds to postgres_tcp_pool
+        up_card = next(
+            el
+            for el in user.find(ui.card).elements
+            if any("1. Stream Upstream Pools" in str(getattr(c, "text", "")) for c in el.descendants())
+        )
+        up_del_btns = [
+            b for b in up_card.descendants() if isinstance(b, ui.button) and b._props.get("icon") == "delete_outline"
+        ]
+        assert len(up_del_btns) == 2
+        UserInteraction(user, {up_del_btns[1]}, ui.button).click()
+
+        # Verify both stream listeners AND both 'Target Stream Upstream *' selects still rendered without crashing
+        target_up_selects = [
+            s for s in user.find(ui.select).elements if s._props.get("label") == "Target Stream Upstream *"
+        ]
+        assert len(target_up_selects) == 2
+
+        # 2. Delete Stream Listener #1 (postgres_tcp_listener), leaving dns_udp_listener
+        srv_card = next(
+            el
+            for el in user.find(ui.card).elements
+            if any("2. Stream TCP / UDP Listeners" in str(getattr(c, "text", "")) for c in el.descendants())
+        )
+        srv_del_btns = [
+            b for b in srv_card.descendants() if isinstance(b, ui.button) and b._props.get("icon") == "delete_outline"
+        ]
+        assert len(srv_del_btns) == 2
+        UserInteraction(user, {srv_del_btns[0]}, ui.button).click()
+
+        # 3. Rename remaining upstream pool from 'postgres_tcp_pool' to 'dns_pool'
+        pool_name_input = next(
+            inp
+            for inp in user.find(ui.input).elements
+            if inp._props.get("label") == "Upstream Pool Name * (alphanumeric/_/-)"
+        )
+        pool_name_input.set_value("dns_pool")
+
+        # Remaining listener's Target Stream Upstream select stays visible and automatically tracks 'dns_pool'
+        rem_select = next(
+            s for s in user.find(ui.select).elements if s._props.get("label") == "Target Stream Upstream *"
+        )
+        assert rem_select.value == "dns_pool"
+        await user.should_see("v5.7 Schema Valid")
+
+        # 4. Save deployment to Redis and verify clean compilation
+        dep_name_input = next(
+            inp for inp in user.find(ui.input).elements if inp._props.get("label") == "Deployment Name *"
+        )
+        dep_name_input.set_value("Sample DNS LB")
+        user.find(kind=ui.button, content="Save Deployment to Redis").click()
+        await user.should_see("Saved in Redis (1)")
+
+        saved = fake_store.list_deployments("stream")
+        assert len(saved) == 1
+        assert saved[0]["name"] == "Sample DNS LB"
+        assert saved[0]["declaration"]["layer4"]["upstreams"][0]["name"] == "dns_pool"
+        assert saved[0]["declaration"]["layer4"]["servers"][0]["upstream"] == "dns_pool"
+        await asyncio.sleep(0.05)

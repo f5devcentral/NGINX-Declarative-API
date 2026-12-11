@@ -13,8 +13,10 @@ from app.ui.theme import (
     LiveJsonPanel,
     confirm_delete_dialog,
     copy_to_clipboard,
+    format_ui_error,
     nd_badge,
     page_title_bar,
+    select_opts_with_value,
 )
 
 
@@ -206,7 +208,7 @@ def render_stream_view(
             on_data_changed()
             on_saved(saved["id"])
         except Exception as exc:
-            ui.notify(f"Validation / Redis error: {exc}", type="negative")
+            ui.notify(format_ui_error(exc), type="negative")
 
     def _render_actions() -> None:
         ui.button("New Stream Deployment", icon="add", on_click=_reset_new).props("outline no-caps dense")
@@ -303,10 +305,48 @@ def render_stream_view(
             decl = build_stream_declaration(state, store)
             preview.update_preview(payload=decl, error=None, endpoint_url=ep)
         except Exception as exc:
-            preview.update_preview(payload=None, error=str(exc), endpoint_url=ep)
+            preview.update_preview(
+                payload=getattr(exc, "draft_declaration", None),
+                error=format_ui_error(exc).removeprefix("Validation error: "),
+                endpoint_url=ep,
+            )
 
     def _rebuild_form() -> None:
         form_col.clear()
+        upstream_selects: list[tuple[dict[str, Any], ui.select]] = []
+
+        def _current_pool_names() -> list[str]:
+            return list(dict.fromkeys(str(u.get("name") or "").strip() for u in state["layer4_upstreams"] if str(u.get("name") or "").strip()))
+
+        def _build_pool_options_for(cur_val: str) -> dict[str, str]:
+            pools = _current_pool_names()
+            opts: dict[str, str] = {"": "(Select Stream Upstream *)"} | {p: p for p in pools}
+            if cur_val and cur_val not in opts:
+                opts[cur_val] = f"{cur_val} (missing)"
+            return opts
+
+        def _on_upstream_rename(up_obj: dict[str, Any], new_raw: str) -> None:
+            old_name = str(up_obj.get("name") or "").strip()
+            new_name = str(new_raw or "").strip()
+            up_obj["name"] = new_raw
+            pools_now = _current_pool_names()
+            for srv_item in state["layer4_servers"]:
+                cur_target = str(srv_item.get("upstream") or "").strip()
+                if (old_name and cur_target == old_name) or (len(pools_now) == 1 and cur_target not in pools_now):
+                    srv_item["upstream"] = new_name
+            for srv_item, sel_widget in upstream_selects:
+                cur_t = str(srv_item.get("upstream") or "").strip()
+                sel_widget.set_options(_build_pool_options_for(cur_t), value=cur_t)
+            _refresh_preview()
+
+        def _on_upstream_delete(idx_to_del: int) -> None:
+            state["layer4_upstreams"].pop(idx_to_del)
+            remaining = _current_pool_names()
+            for srv_item in state["layer4_servers"]:
+                if srv_item.get("upstream") not in remaining:
+                    srv_item["upstream"] = remaining[0] if len(remaining) == 1 else ""
+            _rebuild_form()
+            _refresh_preview()
 
         try:
             all_auth = store.list_profiles("authentication")
@@ -395,7 +435,7 @@ def render_stream_view(
                             ui.input(
                                 "Upstream Pool Name * (alphanumeric/_/-)",
                                 value=up["name"],
-                                on_change=lambda e, u=up: (u.update({"name": e.value}), _refresh_preview()),
+                                on_change=lambda e, u=up: _on_upstream_rename(u, e.value),
                             ).props("outlined dense").classes("flex-1 min-w-[200px]").tooltip(
                                 "Unique NGINX stream upstream block identifier referenced by TCP/UDP listeners (e.g. postgres_tcp_pool, dns_udp_pool)."
                             )
@@ -410,11 +450,7 @@ def render_stream_view(
                             if len(state["layer4_upstreams"]) > 1:
                                 ui.button(
                                     icon="delete_outline",
-                                    on_click=lambda _, i=u_idx: (
-                                        state["layer4_upstreams"].pop(i),
-                                        _rebuild_form(),
-                                        _refresh_preview(),
-                                    ),
+                                    on_click=lambda _, i=u_idx: _on_upstream_delete(i),
                                 ).props("flat dense round color=negative")
 
                         with ui.row().classes("w-full items-center justify-between"):
@@ -701,15 +737,21 @@ def render_stream_view(
                             ).props("outlined dense").classes("w-44").tooltip(
                                 "Port or IP:port bound by NGINX stream listener; port is required (e.g. 5432, 5353, 0.0.0.0:6379, [::]:5432)."
                             )
-                            ui.select(
-                                options=l4_pool_names,
-                                label="Target Stream Upstream *",
-                                value=lsrv["upstream"],
-                                new_value_mode="add-unique",
-                                on_change=lambda e, s=lsrv: (s.update({"upstream": e.value or ""}), _refresh_preview()),
-                            ).props("outlined dense").classes("flex-1 min-w-[180px]").tooltip(
-                                "Stream Upstream Pool name receiving proxied TCP connections or UDP datagrams (e.g. postgres_tcp_pool)."
+                            cur_up_val = str(lsrv.get("upstream") or "").strip()
+                            up_sel = (
+                                ui.select(
+                                    options=_build_pool_options_for(cur_up_val),
+                                    label="Target Stream Upstream *",
+                                    value=cur_up_val,
+                                    on_change=lambda e, s=lsrv: (s.update({"upstream": e.value or ""}), _refresh_preview()),
+                                )
+                                .props("outlined dense")
+                                .classes("flex-1 min-w-[180px]")
+                                .tooltip(
+                                    "Stream Upstream Pool name receiving proxied TCP connections or UDP datagrams (e.g. postgres_tcp_pool)."
+                                )
                             )
+                            upstream_selects.append((lsrv, up_sel))
 
                         with ui.row().classes("w-full items-center justify-between gap-3 flex-wrap"):
                             ui.select(
@@ -738,12 +780,14 @@ def render_stream_view(
                                 )
 
                         if proto == "tcp" and lsrv["listen"].get("tls_enabled"):
+                            c_opts, c_val = select_opts_with_value(cert_names, lsrv["listen"].get("certificate", ""))
+                            k_opts, k_val = select_opts_with_value(key_names, lsrv["listen"].get("key", ""))
                             with ui.column().classes("w-full border border-slate-500/20 rounded-lg p-3 gap-2"):
                                 with ui.row().classes("w-full gap-3 flex-wrap"):
                                     ui.select(
-                                        options=cert_names,
+                                        options=c_opts,
                                         label="TLS Certificate Name *",
-                                        value=lsrv["listen"].get("certificate", ""),
+                                        value=c_val,
                                         new_value_mode="add-unique",
                                         on_change=lambda e, s=lsrv: (
                                             s["listen"].update({"certificate": e.value or ""}),
@@ -753,9 +797,9 @@ def render_stream_view(
                                         "TLS Certificate profile name configured under Profiles -> TLS (e.g. edge_tls_cert)."
                                     )
                                     ui.select(
-                                        options=key_names,
+                                        options=k_opts,
                                         label="TLS Private Key Name *",
-                                        value=lsrv["listen"].get("key", ""),
+                                        value=k_val,
                                         new_value_mode="add-unique",
                                         on_change=lambda e, s=lsrv: (
                                             s["listen"].update({"key": e.value or ""}),

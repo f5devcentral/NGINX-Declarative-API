@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any, Callable
 
+import redis.exceptions
 from nicegui import ui
 
 # Display all contextual help tooltips above the hovered field/pointer so they never cover UI controls below
@@ -290,6 +291,28 @@ def set_nd_badge_variant(badge: ui.badge, variant: str) -> None:
     for v in ("emerald", "sky", "amber", "red", "neutral"):
         badge.classes(remove=f"nd-badge-{v}")
     badge.classes(add=f"nd-badge-{variant}")
+
+
+def select_opts_with_value(options: list[str] | None, current_value: str | None) -> tuple[list[str], str | None]:
+    """Ensure ``ui.select`` never raises ``ValueError`` when *current_value* is empty or custom-typed."""
+    clean_opts = list(dict.fromkeys(str(o) for o in (options or []) if str(o)))
+    val = str(current_value or "").strip()
+    if not val:
+        return clean_opts, None
+    if val not in clean_opts:
+        clean_opts.append(val)
+    return clean_opts, val
+
+
+def format_ui_error(exc: Exception) -> str:
+    """Format validation vs. Redis connectivity errors clearly without misleading prefixes."""
+    if isinstance(exc, redis.exceptions.RedisError):
+        return f"Redis connectivity error: {exc}"
+    raw = str(exc).strip()
+    for prefix in ("Declaration validation errors: ", "Validation error: "):
+        if raw.startswith(prefix):
+            raw = raw[len(prefix) :]
+    return f"Validation error: {raw}"
 
 
 def confirm_delete_dialog(

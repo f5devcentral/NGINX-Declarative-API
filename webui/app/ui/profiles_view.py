@@ -15,8 +15,10 @@ from app.ui.theme import (
     LiveJsonPanel,
     confirm_delete_dialog,
     copy_to_clipboard,
+    format_ui_error,
     nd_badge,
     page_title_bar,
+    select_opts_with_value,
 )
 
 SAMPLE_WAF_POLICY_JSON = json.dumps(
@@ -205,7 +207,7 @@ def render_profiles_view(
             _refresh_preview()
             on_data_changed()
         except Exception as exc:
-            ui.notify(f"Profile error: {exc}", type="negative")
+            ui.notify(format_ui_error(exc), type="negative")
 
     def _delete_item(cat_key: str, pid: str) -> None:
         store.delete_profile(cat_key, pid)
@@ -1131,16 +1133,20 @@ def _render_ratelimit_fields(s: dict[str, Any], refresh: Callable[[], None]) -> 
         ).props("outlined dense").classes("flex-1").tooltip(
             "Unique limit_req_zone identifier referenced in locations or API Gateway rules (e.g. per_client_100rps)."
         )
-        ui.select(
-            options=[
+        key_opts, key_val = select_opts_with_value(
+            [
                 "$binary_remote_addr",
                 "$http_x_api_key",
                 "$http_authorization",
                 "$jwt_claim_sub",
                 "$request_uri",
             ],
+            s["key"],
+        )
+        ui.select(
+            options=key_opts,
             label="Key Variable *",
-            value=s["key"],
+            value=key_val,
             new_value_mode="add-unique",
             on_change=lambda e: (s.update({"key": e.value or ""}), refresh()),
         ).props("outlined dense").classes("flex-1").tooltip(

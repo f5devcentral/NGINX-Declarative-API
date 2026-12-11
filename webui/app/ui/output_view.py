@@ -12,6 +12,7 @@ from app.ui.theme import (
     LiveJsonPanel,
     confirm_delete_dialog,
     copy_to_clipboard,
+    format_ui_error,
     nd_badge,
     page_title_bar,
 )
@@ -196,7 +197,7 @@ def render_output_profiles_view(
             _refresh_preview()
             on_data_changed()
         except Exception as exc:
-            ui.notify(f"Validation / Redis error: {exc}", type="negative")
+            ui.notify(format_ui_error(exc), type="negative")
 
     def _delete_record(oid: str) -> None:
         store.delete_output(oid)

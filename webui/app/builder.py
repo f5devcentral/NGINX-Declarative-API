@@ -30,6 +30,14 @@ from app.schemas_v57 import (
 from app.store import RedisStore
 
 
+class DeclarationValidationError(ValueError):
+    """Validation error carrying the current unvalidated draft declaration for live UI preview."""
+
+    def __init__(self, message: str, draft_declaration: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.draft_declaration = draft_declaration
+
+
 def _clean_empty(obj: Any) -> Any:
     """Remove None fields while preserving valid booleans, zeros, and required keys."""
     if isinstance(obj, dict):
@@ -742,9 +750,15 @@ def build_api_gateway_declaration(ui_state: dict[str, Any], store: RedisStore) -
 
     sem_errors = validate_declaration_semantics(decl)
     if sem_errors:
-        raise ValueError("Declaration validation errors: " + "; ".join(sem_errors))
+        raise DeclarationValidationError(
+            "; ".join(sem_errors),
+            draft_declaration=_clean_empty(decl),
+        )
 
-    validated = Declaration.model_validate(decl)
+    try:
+        validated = Declaration.model_validate(decl)
+    except ValidationError as exc:
+        raise DeclarationValidationError(str(exc), draft_declaration=_clean_empty(decl)) from exc
     return _clean_empty(validated.model_dump(exclude_none=True))
 
 
@@ -1053,9 +1067,15 @@ def build_reverse_proxy_declaration(ui_state: dict[str, Any], store: RedisStore)
 
     sem_errors = validate_declaration_semantics(decl)
     if sem_errors:
-        raise ValueError("Declaration validation errors: " + "; ".join(sem_errors))
+        raise DeclarationValidationError(
+            "; ".join(sem_errors),
+            draft_declaration=_clean_empty(decl),
+        )
 
-    validated = Declaration.model_validate(decl)
+    try:
+        validated = Declaration.model_validate(decl)
+    except ValidationError as exc:
+        raise DeclarationValidationError(str(exc), draft_declaration=_clean_empty(decl)) from exc
     return _clean_empty(validated.model_dump(exclude_none=True))
 
 
@@ -1192,9 +1212,15 @@ def build_stream_declaration(ui_state: dict[str, Any], store: RedisStore) -> dic
 
     sem_errors = validate_declaration_semantics(decl)
     if sem_errors:
-        raise ValueError("Declaration validation errors: " + "; ".join(sem_errors))
+        raise DeclarationValidationError(
+            "; ".join(sem_errors),
+            draft_declaration=_clean_empty(decl),
+        )
 
-    validated = Declaration.model_validate(decl)
+    try:
+        validated = Declaration.model_validate(decl)
+    except ValidationError as exc:
+        raise DeclarationValidationError(str(exc), draft_declaration=_clean_empty(decl)) from exc
     return _clean_empty(validated.model_dump(exclude_none=True))
 
 

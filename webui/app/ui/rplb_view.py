@@ -13,8 +13,10 @@ from app.ui.theme import (
     LiveJsonPanel,
     confirm_delete_dialog,
     copy_to_clipboard,
+    format_ui_error,
     nd_badge,
     page_title_bar,
+    select_opts_with_value,
 )
 
 
@@ -203,7 +205,7 @@ def render_rplb_view(
             on_data_changed()
             on_saved(saved["id"])
         except Exception as exc:
-            ui.notify(f"Validation / Redis error: {exc}", type="negative")
+            ui.notify(format_ui_error(exc), type="negative")
 
     def _render_actions() -> None:
         ui.button("New LB / Proxy", icon="add", on_click=_reset_new).props("outline no-caps dense")
@@ -299,10 +301,47 @@ def render_rplb_view(
             decl = build_reverse_proxy_declaration(state, store)
             preview.update_preview(payload=decl, error=None, endpoint_url=ep)
         except Exception as exc:
-            preview.update_preview(payload=None, error=str(exc), endpoint_url=ep)
+            preview.update_preview(
+                payload=getattr(exc, "draft_declaration", None),
+                error=format_ui_error(exc).removeprefix("Validation error: "),
+                endpoint_url=ep,
+            )
 
     def _rebuild_form() -> None:
         form_col.clear()
+        http_loc_upstream_selects: list[tuple[dict[str, Any], ui.select]] = []
+
+        def _http_url_opts() -> list[str]:
+            names = list(dict.fromkeys(str(u.get("name") or "").strip() for u in state["http_upstreams"] if str(u.get("name") or "").strip()))
+            return [f"http://{n}" for n in names] + [f"https://{n}" for n in names]
+
+        def _on_http_upstream_rename(up_obj: dict[str, Any], new_raw: str) -> None:
+            old_name = str(up_obj.get("name") or "").strip()
+            new_name = str(new_raw or "").strip()
+            up_obj["name"] = new_raw
+            if old_name and new_name:
+                for srv_item in state["http_servers"]:
+                    for lc in srv_item.get("locations") or []:
+                        if lc.get("upstream") == f"http://{old_name}":
+                            lc["upstream"] = f"http://{new_name}"
+                        elif lc.get("upstream") == f"https://{old_name}":
+                            lc["upstream"] = f"https://{new_name}"
+            base_urls = _http_url_opts()
+            for lc, sel_w in http_loc_upstream_selects:
+                opts_l, val_l = select_opts_with_value(base_urls, lc.get("upstream", ""))
+                sel_w.set_options(opts_l, value=val_l)
+            _refresh_preview()
+
+        def _on_http_upstream_delete(idx_del: int) -> None:
+            removed_name = str((state["http_upstreams"].pop(idx_del) or {}).get("name") or "").strip()
+            rem_names = [str(u.get("name") or "").strip() for u in state["http_upstreams"] if str(u.get("name") or "").strip()]
+            for srv_item in state["http_servers"]:
+                for lc in srv_item.get("locations") or []:
+                    if removed_name and lc.get("upstream") in (f"http://{removed_name}", f"https://{removed_name}"):
+                        scheme = "https" if str(lc.get("upstream", "")).startswith("https://") else "http"
+                        lc["upstream"] = f"{scheme}://{rem_names[0]}" if len(rem_names) == 1 else ""
+            _rebuild_form()
+            _refresh_preview()
 
         try:
             all_auth = store.list_profiles("authentication")
@@ -406,7 +445,7 @@ def render_rplb_view(
                                 ui.input(
                                     "Upstream Pool Name *",
                                     value=up["name"],
-                                    on_change=lambda e, u=up: (u.update({"name": e.value}), _refresh_preview()),
+                                    on_change=lambda e, u=up: _on_http_upstream_rename(u, e.value),
                                 ).props("outlined dense").classes("w-56").tooltip(
                                     "Unique NGINX HTTP upstream block name referenced by locations as http://<name> or https://<name> (e.g. app_backend_pool)."
                                 )
@@ -428,11 +467,7 @@ def render_rplb_view(
                                 )
                                 ui.button(
                                     icon="delete_outline",
-                                    on_click=lambda _, i=u_idx: (
-                                        state["http_upstreams"].pop(i),
-                                        _rebuild_form(),
-                                        _refresh_preview(),
-                                    ),
+                                    on_click=lambda _, i=u_idx: _on_http_upstream_delete(i),
                                 ).props("flat dense round color=negative")
 
                             # Origins list
@@ -629,11 +664,13 @@ def render_rplb_view(
                                 )
 
                             if srv["listen"]["tls_enabled"]:
+                                sc_opts, sc_val = select_opts_with_value(cert_names, srv["listen"].get("certificate", ""))
+                                sk_opts, sk_val = select_opts_with_value(key_names, srv["listen"].get("key", ""))
                                 with ui.row().classes("w-full gap-3"):
                                     ui.select(
-                                        options=cert_names,
+                                        options=sc_opts,
                                         label="TLS Certificate Name *",
-                                        value=srv["listen"].get("certificate", ""),
+                                        value=sc_val,
                                         new_value_mode="add-unique",
                                         on_change=lambda e, s=srv: (
                                             s["listen"].update({"certificate": e.value or ""}),
@@ -643,9 +680,9 @@ def render_rplb_view(
                                         "TLS Certificate profile name from Profiles -> TLS (e.g. edge_tls_cert)."
                                     )
                                     ui.select(
-                                        options=key_names,
+                                        options=sk_opts,
                                         label="TLS Private Key Name *",
-                                        value=srv["listen"].get("key", ""),
+                                        value=sk_val,
                                         new_value_mode="add-unique",
                                         on_change=lambda e, s=srv: (
                                             s["listen"].update({"key": e.value or ""}),
@@ -710,15 +747,22 @@ def render_rplb_view(
                                         ).props("outlined dense").classes("w-40").tooltip(
                                             "Request URI path or regex pattern matched by this location (e.g. /, /api, or ^/static/.*\\.js$)."
                                         )
-                                        ui.select(
-                                            options=upstream_url_opts,
-                                            label="Target Upstream (http:// or https://) *",
-                                            value=loc.get("upstream", ""),
-                                            new_value_mode="add-unique",
-                                            on_change=lambda e, lc=loc: (lc.update({"upstream": e.value or ""}), _refresh_preview()),
-                                        ).props("outlined dense").classes("flex-1 min-w-[200px]").tooltip(
-                                            "proxy_pass upstream URL referencing a defined HTTP Upstream Pool (e.g. http://app_backend_pool or https://app_backend_pool)."
+                                        lu_opts, lu_val = select_opts_with_value(upstream_url_opts, loc.get("upstream", ""))
+                                        loc_up_sel = (
+                                            ui.select(
+                                                options=lu_opts,
+                                                label="Target Upstream (http:// or https://) *",
+                                                value=lu_val,
+                                                new_value_mode="add-unique",
+                                                on_change=lambda e, lc=loc: (lc.update({"upstream": e.value or ""}), _refresh_preview()),
+                                            )
+                                            .props("outlined dense")
+                                            .classes("flex-1 min-w-[200px]")
+                                            .tooltip(
+                                                "proxy_pass upstream URL referencing a defined HTTP Upstream Pool (e.g. http://app_backend_pool or https://app_backend_pool)."
+                                            )
                                         )
+                                        http_loc_upstream_selects.append((loc, loc_up_sel))
                                         if len(srv["locations"]) > 1:
                                             ui.button(
                                                 icon="delete_outline",
@@ -1085,10 +1129,11 @@ def render_rplb_view(
                             ).props("outlined dense").classes("w-28").tooltip(
                                 "Transport-layer protocol handled by this stream listener: 'tcp' or 'udp'."
                             )
+                            l4_opts, l4_val = select_opts_with_value(l4_pool_names, lsrv.get("upstream", ""))
                             ui.select(
-                                options=l4_pool_names,
+                                options=l4_opts,
                                 label="Target L4 Upstream *",
-                                value=lsrv["upstream"],
+                                value=l4_val,
                                 new_value_mode="add-unique",
                                 on_change=lambda e, s=lsrv: (s.update({"upstream": e.value or ""}), _refresh_preview()),
                             ).props("outlined dense").classes("flex-1 min-w-[160px]").tooltip(

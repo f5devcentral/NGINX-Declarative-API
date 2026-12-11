@@ -1136,14 +1136,26 @@ def validate_declaration_semantics(declaration_dict: dict[str, Any]) -> list[str
 
     layer4 = decl.layer4
     if layer4:
-        l4_upstreams = {u.name for u in (layer4.upstreams or [])}
+        l4_upstreams: set[str] = set()
         for u in layer4.upstreams or []:
+            if u.name in l4_upstreams:
+                errors.append(f"Duplicate Stream upstream pool name '{u.name}'")
+            l4_upstreams.add(u.name)
             if u.resolver and u.resolver not in resolvers:
-                errors.append(f"Layer4 upstream [{u.name}] references unknown resolver [{u.resolver}]")
+                errors.append(f"Stream upstream '{u.name}' references unknown DNS resolver '{u.resolver}'")
+        seen_l4_servers: set[str] = set()
         for s in layer4.servers or []:
+            if s.name in seen_l4_servers:
+                errors.append(f"Duplicate Stream server name '{s.name}'; each listener must have a unique name")
+            seen_l4_servers.add(s.name)
             if s.resolver and s.resolver not in resolvers:
-                errors.append(f"Layer4 server [{s.name}] references unknown resolver [{s.resolver}]")
-            if s.upstream and s.upstream not in l4_upstreams:
-                errors.append(f"Layer4 server [{s.name}] references unknown Layer4 upstream [{s.upstream}]")
+                errors.append(f"Stream server '{s.name}' references unknown DNS resolver '{s.resolver}'")
+            if not s.upstream and not s.snippet:
+                errors.append(f"Stream server '{s.name}' must select a Target Stream Upstream")
+            elif s.upstream and s.upstream not in l4_upstreams:
+                avail = ", ".join(sorted(l4_upstreams)) if l4_upstreams else "none defined"
+                errors.append(
+                    f"Stream server '{s.name}' targets upstream '{s.upstream}', which does not exist (available: {avail})"
+                )
 
     return errors

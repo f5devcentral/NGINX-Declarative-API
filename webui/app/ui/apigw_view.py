@@ -15,8 +15,10 @@ from app.ui.theme import (
     cm_theme,
     confirm_delete_dialog,
     copy_to_clipboard,
+    format_ui_error,
     nd_badge,
     page_title_bar,
+    select_opts_with_value,
 )
 
 SAMPLE_PETSTORE_OAS31 = """openapi: 3.1.0
@@ -284,7 +286,7 @@ def render_apigw_view(
             on_data_changed()
             on_saved(saved["id"])
         except Exception as exc:
-            ui.notify(f"Cannot save deployment: {exc}", type="negative")
+            ui.notify(format_ui_error(exc), type="negative")
 
     def _render_actions() -> None:
         ui.button("New API Gateway", icon="add", on_click=_reset_new).props("outline no-caps dense")
@@ -377,7 +379,11 @@ def render_apigw_view(
             decl = build_api_gateway_declaration(state, store)
             preview.update_preview(payload=decl, error=None, endpoint_url=ep)
         except Exception as exc:
-            preview.update_preview(payload=None, error=str(exc), endpoint_url=ep)
+            preview.update_preview(
+                payload=getattr(exc, "draft_declaration", None),
+                error=format_ui_error(exc).removeprefix("Validation error: "),
+                endpoint_url=ep,
+            )
 
     async def _handle_spec_upload(e: events.UploadEventArguments) -> None:
         text = await e.file.text()
@@ -500,11 +506,13 @@ def render_apigw_view(
 
                 if state["listen"]["tls_enabled"]:
                     mtls_opts = {"": "(None)"} | {c: c for c in client_auth_names}
+                    ac_opts, ac_val = select_opts_with_value(cert_names, state["listen"]["certificate"])
+                    ak_opts, ak_val = select_opts_with_value(key_names, state["listen"]["key"])
                     with ui.row().classes("w-full nd-subcard p-3 gap-3 items-center"):
                         ui.select(
-                            options=cert_names or [],
+                            options=ac_opts,
                             label="TLS Certificate Name *",
-                            value=state["listen"]["certificate"],
+                            value=ac_val,
                             new_value_mode="add-unique",
                             on_change=lambda e: (
                                 state["listen"].update({"certificate": e.value or ""}),
@@ -514,9 +522,9 @@ def render_apigw_view(
                             "Select or type the TLS Certificate profile name configured under Profiles -> TLS (e.g. edge_tls_cert)."
                         )
                         ui.select(
-                            options=key_names or [],
+                            options=ak_opts,
                             label="TLS Private Key Name *",
-                            value=state["listen"]["key"],
+                            value=ak_val,
                             new_value_mode="add-unique",
                             on_change=lambda e: (
                                 state["listen"].update({"key": e.value or ""}),
