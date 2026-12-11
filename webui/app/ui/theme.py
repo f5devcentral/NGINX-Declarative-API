@@ -108,9 +108,79 @@ body {
 .nd-nav-badge {
   margin-left: auto !important;
   font-size: 0.68rem !important;
-  font-weight: 600 !important;
+  font-weight: 700 !important;
   padding: 2px 7px !important;
   border-radius: 9999px !important;
+}
+
+.nd-badge {
+  font-weight: 600 !important;
+  padding: 3px 8px !important;
+  border-radius: 9999px !important;
+  line-height: 1.25 !important;
+  letter-spacing: 0.01em !important;
+}
+
+/* Light Mode high-contrast semantic badges */
+.nd-badge-emerald {
+  background-color: #dcfce7 !important;
+  color: #065f46 !important;
+  border: 1px solid #86efac !important;
+}
+
+.nd-badge-sky {
+  background-color: #e0f2fe !important;
+  color: #075985 !important;
+  border: 1px solid #7dd3fc !important;
+}
+
+.nd-badge-amber {
+  background-color: #fef3c7 !important;
+  color: #92400e !important;
+  border: 1px solid #fcd34d !important;
+}
+
+.nd-badge-red {
+  background-color: #fee2e2 !important;
+  color: #991b1b !important;
+  border: 1px solid #fca5a5 !important;
+}
+
+.nd-badge-neutral {
+  background-color: #e2e8f0 !important;
+  color: #334155 !important;
+  border: 1px solid #cbd5e1 !important;
+}
+
+/* Dark Mode high-contrast semantic badges */
+body.body--dark .nd-badge-emerald {
+  background-color: rgba(16, 185, 129, 0.20) !important;
+  color: #6ee7b7 !important;
+  border: 1px solid rgba(52, 211, 153, 0.45) !important;
+}
+
+body.body--dark .nd-badge-sky {
+  background-color: rgba(14, 165, 233, 0.20) !important;
+  color: #7dd3fc !important;
+  border: 1px solid rgba(56, 189, 248, 0.45) !important;
+}
+
+body.body--dark .nd-badge-amber {
+  background-color: rgba(245, 158, 11, 0.20) !important;
+  color: #fcd34d !important;
+  border: 1px solid rgba(251, 191, 36, 0.45) !important;
+}
+
+body.body--dark .nd-badge-red {
+  background-color: rgba(239, 68, 68, 0.20) !important;
+  color: #fca5a5 !important;
+  border: 1px solid rgba(248, 113, 113, 0.45) !important;
+}
+
+body.body--dark .nd-badge-neutral {
+  background-color: rgba(148, 163, 184, 0.16) !important;
+  color: #cbd5e1 !important;
+  border: 1px solid rgba(148, 163, 184, 0.34) !important;
 }
 
 .nd-nav-btn:hover {
@@ -181,6 +251,18 @@ def download_json_file(filename: str, payload: dict[str, Any]) -> None:
     ui.download(raw, filename=filename, media_type="application/json")
 
 
+def nd_badge(text: str, variant: str = "emerald", extra_classes: str = "text-xs") -> ui.badge:
+    """Create a high-contrast semantic badge readable in both Light and Dark themes."""
+    return ui.badge(text).classes(f"nd-badge nd-badge-{variant} {extra_classes}".strip())
+
+
+def set_nd_badge_variant(badge: ui.badge, variant: str) -> None:
+    """Switch semantic color variant on an existing ``nd_badge``."""
+    for v in ("emerald", "sky", "amber", "red", "neutral"):
+        badge.classes(remove=f"nd-badge-{v}")
+    badge.classes(add=f"nd-badge-{variant}")
+
+
 def page_title_bar(
     title: str,
     subtitle: str,
@@ -192,13 +274,13 @@ def page_title_bar(
     with ui.row().classes("w-full items-center justify-between gap-4 mb-4"):
         with ui.row().classes("items-center gap-3"):
             with ui.element("div").classes(
-                "w-10 h-10 rounded-xl flex items-center justify-center bg-emerald-500/15 text-emerald-500"
+                "w-10 h-10 rounded-xl flex items-center justify-center bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
             ):
                 ui.icon(icon, size="22px")
             with ui.column().classes("gap-0"):
                 with ui.row().classes("items-center gap-2"):
                     ui.label(title).classes("text-xl font-bold tracking-tight")
-                    ui.badge(badge_text, color="emerald").props("outline").classes("text-xs font-mono")
+                    nd_badge(badge_text, variant="emerald", extra_classes="text-xs font-mono")
                 ui.label(subtitle).classes("text-xs nd-muted")
         if actions:
             with ui.row().classes("items-center gap-2"):
@@ -223,9 +305,9 @@ class LiveJsonPanel:
         with ui.card().classes("nd-card w-full p-4 gap-3"):
             with ui.row().classes("w-full items-center justify-between"):
                 with ui.row().classes("items-center gap-2"):
-                    ui.icon("data_object", size="18px").classes("text-emerald-500")
+                    ui.icon("data_object", size="18px").classes("text-emerald-600 dark:text-emerald-400")
                     ui.label(title).classes("text-sm font-semibold")
-                self.status_badge = ui.badge("v5.7 Valid", color="positive").classes("text-xs")
+                self.status_badge = nd_badge("v5.7 Valid", variant="emerald", extra_classes="text-xs")
 
             self.endpoint_row = ui.row().classes(
                 "w-full items-center justify-between nd-subcard px-3 py-1.5 gap-2"
@@ -288,7 +370,7 @@ class LiveJsonPanel:
 
         if error:
             self.status_badge.set_text("Validation Issue")
-            self.status_badge.props("color=negative")
+            set_nd_badge_variant(self.status_badge, "red")
             self.error_banner.set_text(error)
             self.error_banner.set_visibility(True)
             if payload is not None:
@@ -296,7 +378,7 @@ class LiveJsonPanel:
                 self.editor.set_value(self._current_json_str)
         else:
             self.status_badge.set_text("v5.7 Schema Valid")
-            self.status_badge.props("color=positive")
+            set_nd_badge_variant(self.status_badge, "emerald")
             self.error_banner.set_visibility(False)
             self._current_json_str = json.dumps(payload or {}, indent=2)
             self.editor.set_value(self._current_json_str)

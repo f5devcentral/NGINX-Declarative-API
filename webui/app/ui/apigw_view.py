@@ -10,7 +10,7 @@ from nicegui import events, ui
 from app.builder import build_api_gateway_declaration
 from app.openapi_validator import validate_openapi_source
 from app.store import RedisStore
-from app.ui.theme import LiveJsonPanel, cm_theme, page_title_bar
+from app.ui.theme import LiveJsonPanel, cm_theme, copy_to_clipboard, nd_badge, page_title_bar
 
 SAMPLE_PETSTORE_OAS31 = """openapi: 3.1.0
 info:
@@ -221,8 +221,37 @@ def render_apigw_view(
         if save_btn_ref["btn"] is not None:
             save_btn_ref["btn"].set_text("Save Deployment to Redis")
         _run_spec_validation(False)
+        _rebuild_saved_list()
         _rebuild_form()
         _refresh_preview()
+
+    def _load_saved_deployment(rec: dict[str, Any]) -> None:
+        state.clear()
+        state.update(default_apigw_state())
+        saved_ui = copy.deepcopy(rec.get("ui_state") or {})
+        for k, v in saved_ui.items():
+            state[k] = v
+        state["deployment_id"] = rec["id"]
+        state["deployment_name"] = rec.get("name", state["deployment_name"])
+        state["deployment_description"] = rec.get("description", "")
+        if save_btn_ref["btn"] is not None:
+            save_btn_ref["btn"].set_text("Update Deployment")
+        _run_spec_validation(False)
+        _rebuild_saved_list()
+        _rebuild_form()
+        _refresh_preview()
+
+    def _delete_saved_deployment(did: str) -> None:
+        store.delete_deployment(did)
+        if state.get("deployment_id") == did:
+            state["deployment_id"] = ""
+            if save_btn_ref["btn"] is not None:
+                save_btn_ref["btn"].set_text("Save Deployment to Redis")
+        ui.notify("API Gateway deployment deleted from Redis.", type="info")
+        _rebuild_saved_list()
+        _rebuild_form()
+        _refresh_preview()
+        on_data_changed()
 
     def _save_deployment() -> None:
         if not str(state["deployment_name"]).strip():
@@ -242,6 +271,7 @@ def render_apigw_view(
             if save_btn_ref["btn"] is not None:
                 save_btn_ref["btn"].set_text("Update Deployment")
             ui.notify(f"API Gateway deployment '{saved['name']}' saved to Redis (ID: {saved['id'][:8]}...)", type="positive")
+            _rebuild_saved_list()
             _rebuild_form()
             _refresh_preview()
             on_data_changed()
@@ -269,7 +299,9 @@ def render_apigw_view(
     )
 
     with ui.row().classes("w-full items-start gap-5 no-wrap max-xl:flex-wrap"):
-        form_col = ui.column().classes("flex-1 min-w-[420px] gap-4")
+        with ui.column().classes("flex-1 min-w-[420px] gap-4"):
+            saved_list_container = ui.column().classes("w-full gap-2")
+            form_col = ui.column().classes("w-full gap-4")
         with ui.column().classes("w-[440px] max-xl:w-full shrink-0"):
             preview = LiveJsonPanel(
                 title="Live .declaration JSON",
@@ -277,6 +309,56 @@ def render_apigw_view(
                 register_editor=register_editor,
                 height_class="h-[560px]",
             )
+
+    def _rebuild_saved_list() -> None:
+        saved_list_container.clear()
+        with saved_list_container:
+            try:
+                items = store.list_deployments("api_gateway")
+            except Exception as exc:
+                ui.label(f"Redis unavailable: {exc}").classes("text-xs text-red-400")
+                return
+
+            with ui.card().classes("nd-card w-full p-4 gap-2"):
+                with ui.row().classes("w-full items-center justify-between"):
+                    ui.label(f"Saved in Redis ({len(items)})").classes("text-sm font-semibold")
+                    ui.label("API Gateway deployments persisted for REST declaration & full assembly").classes("text-xs nd-muted")
+
+                if not items:
+                    ui.label("No API Gateway deployments stored in Redis yet.").classes("text-xs nd-muted py-2")
+                else:
+                    for item in items:
+                        is_sel = item["id"] == state.get("deployment_id")
+                        b_cls = "border-emerald-500/60" if is_sel else ""
+                        ui_st = item.get("ui_state") or {}
+                        base_uri = ui_st.get("base_uri") or ""
+                        badge_txt = f"api_gateway · {base_uri}" if base_uri else "api_gateway"
+                        with ui.row().classes(
+                            f"w-full items-center justify-between nd-subcard px-3 py-2 gap-2 {b_cls}"
+                        ):
+                            with ui.column().classes("gap-0.5 cursor-pointer flex-1").on(
+                                "click", lambda _, r=item: _load_saved_deployment(r)
+                            ):
+                                with ui.row().classes("items-center gap-2"):
+                                    ui.label(item["name"]).classes("text-sm font-semibold")
+                                    nd_badge(badge_txt, variant="emerald", extra_classes="text-[10px]")
+                                desc_part = f" · {item['description']}" if item.get("description") else ""
+                                ui.label(f"ID: {item['id'][:12]}...{desc_part}").classes("text-[11px] font-mono nd-muted")
+
+                            with ui.row().classes("items-center gap-1"):
+                                ep = f"/api/v1/deployments/{item['id']}/declaration"
+                                ui.button(
+                                    icon="link",
+                                    on_click=lambda _, p=ep: copy_to_clipboard(p, f"Copied {p}"),
+                                ).props("flat dense round size=sm").tooltip(f"Copy REST path: {ep}")
+                                ui.button(
+                                    icon="edit",
+                                    on_click=lambda _, r=item: _load_saved_deployment(r),
+                                ).props("flat dense round size=sm")
+                                ui.button(
+                                    icon="delete_outline",
+                                    on_click=lambda _, did=item["id"]: _delete_saved_deployment(did),
+                                ).props("flat dense round size=sm color=negative")
 
     def _refresh_preview() -> None:
         ep = f"/api/v1/deployments/{state['deployment_id']}/declaration" if state["deployment_id"] else ""
@@ -325,7 +407,7 @@ def render_apigw_view(
                 with ui.row().classes("w-full items-center justify-between"):
                     ui.label("1. Deployment Metadata & Edge Listener").classes("text-sm font-bold uppercase tracking-wider text-emerald-500")
                     if state["deployment_id"]:
-                        ui.badge(f"Deployment ID: {state['deployment_id']}", color="primary").props("outline").classes("font-mono text-xs")
+                        nd_badge(f"Deployment ID: {state['deployment_id']}", variant="emerald", extra_classes="font-mono text-xs")
 
                 with ui.row().classes("w-full gap-3"):
                     ui.input(
@@ -528,18 +610,20 @@ def render_apigw_view(
                             with ui.row().classes("items-center gap-2"):
                                 ui.icon("check_circle", size="18px").classes("text-emerald-500")
                                 ui.label(f"{rep.get('title', 'Valid Spec')}").classes("text-sm font-semibold")
-                                ui.badge(f"OAS {rep.get('spec_version')}", color="emerald").classes("text-[10px]")
-                            with ui.row().classes("items-center gap-2"):
-                                ui.badge(f"{stats.get('path_count', 0)} Paths", color="primary").props("outline")
-                                ui.badge(f"{stats.get('operation_count', 0)} Operations", color="primary").props("outline")
-                                ui.badge(
+                                nd_badge(f"OAS {rep.get('spec_version')}", variant="emerald", extra_classes="text-[10px]")
+                            with ui.row().classes("items-center gap-2 flex-wrap"):
+                                nd_badge(f"{stats.get('path_count', 0)} Paths", variant="sky", extra_classes="text-[10px]")
+                                nd_badge(f"{stats.get('operation_count', 0)} Operations", variant="sky", extra_classes="text-[10px]")
+                                nd_badge(
                                     f"{stats.get('body_schema_operations', 0)} Body Schemas (njs)",
-                                    color="secondary",
-                                ).props("outline")
-                                ui.badge(
+                                    variant="amber",
+                                    extra_classes="text-[10px]",
+                                )
+                                nd_badge(
                                     f"{stats.get('enforced_required_params', 0)} Required Params",
-                                    color="secondary",
-                                ).props("outline")
+                                    variant="amber",
+                                    extra_classes="text-[10px]",
+                                )
 
                         if rep.get("servers"):
                             srv_urls = ", ".join(s["url"] for s in rep["servers"])
@@ -559,7 +643,11 @@ def render_apigw_view(
                                         with ui.row().classes("gap-1"):
                                             for m in ep_item["methods"]:
                                                 lbl = f"{m['method']}{' [body]' if m['has_body_schema'] else ''}"
-                                                ui.badge(lbl, color="emerald" if m["has_body_schema"] else "grey").classes("text-[10px]")
+                                                nd_badge(
+                                                    lbl,
+                                                    variant="emerald" if m["has_body_schema"] else "neutral",
+                                                    extra_classes="text-[10px] font-mono",
+                                                )
                     else:
                         for err in rep.get("errors") or ["Invalid OpenAPI specification"]:
                             ui.label(f"Validation Error: {err}").classes("text-xs text-red-400 font-medium")
@@ -918,9 +1006,9 @@ def render_apigw_view(
                     def _render_telemetry_inner() -> None:
                         telemetry_inner.clear()
                         with telemetry_inner:
-                            if cache_names:
-                                with ui.row().classes("w-full items-center justify-between"):
-                                    ui.label("Per-URI Response Caching").classes("text-xs font-semibold")
+                            with ui.row().classes("w-full items-center justify-between"):
+                                ui.label("Per-URI Response Caching").classes("text-xs font-semibold")
+                                if cache_names:
                                     ui.button(
                                         "Add Cache Rule",
                                         icon="add",
@@ -933,13 +1021,18 @@ def render_apigw_view(
                                             _refresh_preview(),
                                         ),
                                     ).props("outline dense no-caps size=xs")
+                                else:
+                                    ui.label("Create a Cache Profile under Profiles → Cache Profiles to attach per-URI caching").classes(
+                                        "text-[11px] nd-muted"
+                                    )
+                            if cache_names:
                                 for idx, cr in enumerate(state["cache_rules"]):
                                     with ui.row().classes("w-full items-center gap-2"):
                                         ui.select(
                                             options=cache_names,
                                             label="Cache Profile",
-                                            value=cr["profile"],
-                                            on_change=lambda e, r=cr: (r.update({"profile": e.value}), _refresh_preview()),
+                                            value=cr["profile"] if cr["profile"] in cache_names else None,
+                                            on_change=lambda e, r=cr: (r.update({"profile": e.value or ""}), _refresh_preview()),
                                         ).props("outlined dense").classes("w-48")
                                         ui.select(
                                             options=discovered_paths,
@@ -980,6 +1073,7 @@ def render_apigw_view(
 
                     _render_telemetry_inner()
 
+    _rebuild_saved_list()
     _rebuild_form()
     _refresh_preview()
 

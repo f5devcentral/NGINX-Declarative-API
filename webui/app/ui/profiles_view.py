@@ -11,7 +11,7 @@ from nicegui import ui
 from app.builder import fetch_sot_text, validate_reusable_profile
 from app.schemas_v57 import is_base64
 from app.store import RedisStore
-from app.ui.theme import LiveJsonPanel, copy_to_clipboard, page_title_bar
+from app.ui.theme import LiveJsonPanel, copy_to_clipboard, nd_badge, page_title_bar
 
 SAMPLE_WAF_POLICY_JSON = json.dumps(
     {
@@ -82,6 +82,11 @@ CATEGORY_META: dict[str, dict[str, str]] = {
         "title": "TLS",
         "subtitle": "Reusable TLS certificates and private keys (.declaration.certificates[]) from pasted PEM or Source-of-Truth URLs.",
         "icon": "lock",
+    },
+    "cache": {
+        "title": "Cache Profiles",
+        "subtitle": "Reusable NGINX HTTP response cache zones (.declaration.http.cache[]) attachable to API Gateways, HTTP servers, and locations.",
+        "icon": "cached",
     },
 }
 
@@ -242,7 +247,7 @@ def render_profiles_view(
                                     badge_txt = f"{item.get('subtype') or item.get('category')}"
                                     if item.get("data", {}).get("type"):
                                         badge_txt = f"{badge_txt} · {item['data']['type']}"
-                                    ui.badge(badge_txt, color="primary").props("outline").classes("text-[10px]")
+                                    nd_badge(badge_txt, variant="sky", extra_classes="text-[10px]")
                                 desc_part = f" · {item['description']}" if item.get("description") else ""
                                 ui.label(f"ID: {item['id'][:12]}...{desc_part}").classes("text-[11px] font-mono nd-muted")
 
@@ -268,7 +273,7 @@ def render_profiles_view(
                 with ui.row().classes("w-full items-center justify-between"):
                     ui.label("Edit Profile" if state.get("id") else "Create Profile").classes("text-base font-semibold")
                     if state.get("id"):
-                        ui.badge(f"ID: {state['id']}", color="primary").props("outline").classes("font-mono text-xs")
+                        nd_badge(f"ID: {state['id']}", variant="emerald", extra_classes="font-mono text-xs")
 
                 if category == "authentication":
                     _render_auth_fields(state, _rebuild_editor, _refresh_preview)
@@ -292,6 +297,8 @@ def render_profiles_view(
                         if p.get("subtype") == "server"
                     ]
                     _render_tls_fields(state, server_auth_names, _rebuild_editor, _refresh_preview)
+                elif category == "cache":
+                    _render_cache_fields(state, _refresh_preview)
 
                 ui.input(
                     "Description / Notes (stored in Redis metadata)",
@@ -411,6 +418,18 @@ def _default_state_for(category: str) -> dict[str, Any]:
             "lp_url": "https://gitops.example.com/waf/sec_log_all.json",
             "lp_server_auth": "",
             "lp_fetch_on_save": True,
+        }
+    if category == "cache":
+        return {
+            "id": "",
+            "description": "",
+            "effective_category": "cache",
+            "cache_name": "edge_response_cache",
+            "cache_basepath": "/var/cache/nginx",
+            "cache_size": "20m",
+            "cache_ttl": "10m",
+            "cache_max_size": "1g",
+            "cache_min_free": "",
         }
     # TLS certificates & keys
     return {
@@ -564,6 +583,16 @@ def _extract_data_and_subtype(eff_cat: str, s: dict[str, Any]) -> tuple[dict[str
             "active_tag": s["active_tag"].strip(),
             "versions": versions_out,
         }, "policy"
+
+    if eff_cat == "cache":
+        return {
+            "name": s["cache_name"].strip(),
+            "basepath": s["cache_basepath"].strip() or "/tmp",
+            "size": s["cache_size"].strip() or "10m",
+            "ttl": s["cache_ttl"].strip() or "10m",
+            "max_size": s["cache_max_size"].strip(),
+            "min_free": s["cache_min_free"].strip(),
+        }, "http_cache"
 
     # TLS certificates & private keys
     mode = s.get("cert_source_mode", "inline")
@@ -746,6 +775,18 @@ def _populate_state_from_record(view_cat: str, s: dict[str, Any], rec: dict[str,
         )
         s["cert_url"] = raw_cert_c if is_remote_cert else "https://gitops.example.com/certs/edge.crt"
         s["cert_server_auth"] = cert_auth
+
+    elif rec["category"] == "cache":
+        s.update(
+            {
+                "cache_name": d.get("name", ""),
+                "cache_basepath": d.get("basepath", "/tmp"),
+                "cache_size": d.get("size", "10m"),
+                "cache_ttl": d.get("ttl", "10m"),
+                "cache_max_size": d.get("max_size", ""),
+                "cache_min_free": d.get("min_free", ""),
+            }
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1359,3 +1400,44 @@ def _render_tls_fields(
                 value=s.get("cert_pem", sample_pem),
                 on_change=lambda e: (s.update({"cert_pem": e.value}), refresh()),
             ).props("outlined dense rows=6").classes("w-full font-mono text-xs")
+
+
+def _render_cache_fields(s: dict[str, Any], refresh: Callable[[], None]) -> None:
+    with ui.row().classes("w-full gap-3"):
+        ui.input(
+            "Cache Profile Name * (alphanumeric, '-', '_')",
+            value=s["cache_name"],
+            on_change=lambda e: (s.update({"cache_name": e.value}), refresh()),
+        ).props("outlined dense").classes("flex-1")
+        ui.input(
+            "Disk Cache Base Path (basepath)",
+            placeholder="/var/cache/nginx or /tmp",
+            value=s["cache_basepath"],
+            on_change=lambda e: (s.update({"cache_basepath": e.value}), refresh()),
+        ).props("outlined dense").classes("flex-1")
+
+    with ui.row().classes("w-full gap-3 flex-wrap"):
+        ui.input(
+            "Keys Memory Zone Size (size)",
+            placeholder="20m",
+            value=s["cache_size"],
+            on_change=lambda e: (s.update({"cache_size": e.value}), refresh()),
+        ).props("outlined dense").classes("flex-1 min-w-[160px]")
+        ui.input(
+            "Inactive Entry Eviction TTL (ttl)",
+            placeholder="10m",
+            value=s["cache_ttl"],
+            on_change=lambda e: (s.update({"cache_ttl": e.value}), refresh()),
+        ).props("outlined dense").classes("flex-1 min-w-[160px]")
+        ui.input(
+            "Max Disk Cache Size (max_size, optional)",
+            placeholder="1g",
+            value=s["cache_max_size"],
+            on_change=lambda e: (s.update({"cache_max_size": e.value}), refresh()),
+        ).props("outlined dense").classes("flex-1 min-w-[160px]")
+        ui.input(
+            "Minimum Free Disk Space (min_free, optional)",
+            placeholder="100m",
+            value=s["cache_min_free"],
+            on_change=lambda e: (s.update({"cache_min_free": e.value}), refresh()),
+        ).props("outlined dense").classes("flex-1 min-w-[160px]")

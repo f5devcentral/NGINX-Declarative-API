@@ -6,13 +6,14 @@ Lightweight, modern Single-Page Application (SPA) and REST API written **100% in
 
 - **Pure Python & Lightweight:** Zero Node.js/TypeScript build chain—runs as a single Uvicorn ASGI service combining FastAPI REST endpoints and a reactive NiceGUI SPA.
 - **Output Profiles (`.output`):** Configure **NGINX Instance Manager** (`nms`, `2.22+`) and **NGINX One Console** (`nginxone`) targets, NGINX Plus subscription licensing, dynamic modules, and GitOps `synctime`. Stored in Redis under unique UUIDs.
-- **Reusable Configuration Profiles (Redis-backed):**
+- **Profiles (Redis-backed):**
   - **Authentication:** Client (`jwt`, `mtls`, `oidc`) and Upstream / Source-of-Truth (`token`: `bearer`, `basic`, `header`, and `mtls`)
   - **Authorization:** JWT claims RBAC with multi-value/regex matching (`401` / `403`)
   - **Rate Limiting:** Shared memory zones and request rates
   - **DNS Resolvers:** Dynamic IPv4/IPv6 resolver profiles
   - **F5 WAF Policies & Log Profiles:** Versioned `app_protect` policies and v5.7 security log profiles (inline JSON paste or Source-of-Truth URL with Upstream/SoT authentication)
   - **TLS:** Reusable TLS certificates and private keys (inline PEM paste or Source-of-Truth URL with Upstream/SoT authentication)
+  - **Cache Profiles:** Shared-memory & disk proxy response caching zones (`.declaration.http.cache[]`)
 - **API Gateway Visual Builder (`v5.7`):**
   - Import & validate **OAS 2.0 (Swagger 2.0)**, **OAS 3.0.x**, **OAS 3.1.x**, and **OAS 3.2.x** (YAML, JSON, file upload, or remote GitOps URL)
   - Toggle all v5.7 contract enforcement switches (`enforce_methods`, `enforce_bodies` `njs` JSON Schema validation, `enforce_parameters`, `enforce_response_codes`, `strip_uri`)

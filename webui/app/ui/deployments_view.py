@@ -14,7 +14,7 @@ from app.builder import (
     resolve_deployment_declaration,
 )
 from app.store import RedisStore
-from app.ui.theme import LiveJsonPanel, copy_to_clipboard, page_title_bar
+from app.ui.theme import LiveJsonPanel, copy_to_clipboard, nd_badge, page_title_bar
 
 
 def render_deployments_view(
@@ -258,10 +258,11 @@ def render_deployments_view(
                                         "text-emerald-500" if is_agw else "text-sky-500"
                                     )
                                     ui.label(dep["name"]).classes("text-sm font-semibold")
-                                    ui.badge(
+                                    nd_badge(
                                         "API Gateway" if is_agw else "Reverse Proxy / LB",
-                                        color="emerald" if is_agw else "sky",
-                                    ).classes("text-[10px]")
+                                        variant="emerald" if is_agw else "sky",
+                                        extra_classes="text-[10px]",
+                                    )
                                 desc_str = f"  ·  {dep['description']}" if dep.get("description") else ""
                                 ui.label(f"ID: {dep['id']}{desc_str}").classes("text-[11px] font-mono nd-muted")
 
@@ -290,7 +291,7 @@ def render_deployments_view(
 
 def _endpoint_copy_row(label: str, path: str) -> None:
     with ui.row().classes("w-full items-center justify-between gap-2 text-xs"):
-        ui.badge(label, color="primary").props("outline").classes("w-32 justify-center text-[10px]")
+        nd_badge(label, variant="sky", extra_classes="w-32 justify-center text-[10px]")
         ui.label(f"GET {path}").classes("font-mono text-[11px] truncate flex-1")
         ui.button(
             icon="content_copy",

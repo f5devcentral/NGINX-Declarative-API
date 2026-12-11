@@ -8,7 +8,7 @@ from nicegui import ui
 
 from app.builder import build_and_validate_output
 from app.store import RedisStore
-from app.ui.theme import LiveJsonPanel, copy_to_clipboard, page_title_bar
+from app.ui.theme import LiveJsonPanel, copy_to_clipboard, nd_badge, page_title_bar
 
 COMMON_NGINX_MODULES = [
     "ngx_http_js_module",
@@ -238,12 +238,13 @@ def render_output_profiles_view(
                             ):
                                 with ui.row().classes("items-center gap-2"):
                                     ui.label(item["name"]).classes("text-sm font-semibold")
-                                    ui.badge(
+                                    nd_badge(
                                         "NIM" if out_type == "nms" else "NGINX One",
-                                        color="emerald" if out_type == "nms" else "sky",
-                                    ).classes("text-[10px]")
+                                        variant="emerald" if out_type == "nms" else "sky",
+                                        extra_classes="text-[10px]",
+                                    )
                                     if not item["output"].get("synchronous", True):
-                                        ui.badge("Async Queue", color="amber").props("outline").classes("text-[10px]")
+                                        nd_badge("Async Queue", variant="amber", extra_classes="text-[10px]")
                                 ui.label(f"ID: {item['id']}  ·  {target_label}").classes("text-[11px] font-mono nd-muted")
 
                             with ui.row().classes("items-center gap-1"):
@@ -271,7 +272,7 @@ def render_output_profiles_view(
                     ).classes("text-base font-semibold")
                     if form["id"]:
                         with ui.row().classes("items-center gap-1"):
-                            ui.badge(f"ID: {form['id']}", color="primary").props("outline").classes("font-mono text-xs")
+                            nd_badge(f"ID: {form['id']}", variant="emerald", extra_classes="font-mono text-xs")
                             ui.button(
                                 icon="content_copy",
                                 on_click=lambda: copy_to_clipboard(form["id"], "Output ID copied"),

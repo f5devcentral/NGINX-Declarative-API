@@ -13,7 +13,7 @@ from app.ui.deployments_view import render_deployments_view
 from app.ui.output_view import render_output_profiles_view
 from app.ui.profiles_view import render_profiles_view
 from app.ui.rplb_view import render_rplb_view
-from app.ui.theme import cm_theme, inject_theme
+from app.ui.theme import cm_theme, inject_theme, nd_badge, set_nd_badge_variant
 
 NAV_GROUPS: list[tuple[str, list[dict[str, str]]]] = [
     (
@@ -23,7 +23,7 @@ NAV_GROUPS: list[tuple[str, list[dict[str, str]]]] = [
         ],
     ),
     (
-        "Configuration",
+        "Profiles",
         [
             {"key": "prof_authentication", "label": "Authentication", "icon": "verified_user"},
             {"key": "prof_authorization", "label": "Authorization", "icon": "admin_panel_settings"},
@@ -31,6 +31,7 @@ NAV_GROUPS: list[tuple[str, list[dict[str, str]]]] = [
             {"key": "prof_resolvers", "label": "DNS Resolvers", "icon": "dns"},
             {"key": "prof_waf", "label": "WAF Policies", "icon": "shield"},
             {"key": "prof_certificates", "label": "TLS", "icon": "lock"},
+            {"key": "prof_cache", "label": "Cache Profiles", "icon": "cached"},
         ],
     ),
     (
@@ -97,7 +98,7 @@ def mount_spa_page(store: RedisStore) -> None:
                 with ui.column().classes("gap-0"):
                     with ui.row().classes("items-center gap-1.5"):
                         ui.label("NGINX Declarative Studio").classes("text-sm font-bold tracking-tight")
-                        ui.badge("v5.7", color="emerald").classes("text-[10px] font-mono")
+                        nd_badge("v5.7", variant="emerald", extra_classes="text-[10px] font-mono")
                     ui.label("Single-Page Configuration & API Composer").classes("text-[10px] nd-muted max-sm:hidden")
 
             # Live Summary Status Pills
@@ -161,6 +162,7 @@ def mount_spa_page(store: RedisStore) -> None:
                 "prof_resolvers": by_cat.get("resolvers", 0),
                 "prof_waf": by_cat.get("waf", 0),
                 "prof_certificates": by_cat.get("certificates", 0),
+                "prof_cache": by_cat.get("cache", 0),
                 "apigw": counts.get("deployments_api_gateway", 0),
                 "rplb": counts.get("deployments_reverse_proxy", 0),
                 "deployments": counts.get("deployments_total", 0),
@@ -168,7 +170,7 @@ def mount_spa_page(store: RedisStore) -> None:
             for nav_key, bdg in nav_badges.items():
                 val = int(badge_counts.get(nav_key, 0))
                 bdg.set_text(str(val))
-                bdg.props(f"color={'emerald' if val > 0 else 'grey'}")
+                set_nd_badge_variant(bdg, "emerald" if val > 0 else "neutral")
 
             _update_nav_highlights()
 
@@ -186,11 +188,7 @@ def mount_spa_page(store: RedisStore) -> None:
                             icon=item["icon"],
                             on_click=lambda _, key=k: _navigate(key),
                         ).props("flat no-caps align=left").classes("nd-nav-btn") as btn:
-                            nav_badges[k] = (
-                                ui.badge("0", color="grey")
-                                .props("outline")
-                                .classes("nd-nav-badge font-mono")
-                            )
+                            nav_badges[k] = nd_badge("0", variant="neutral", extra_classes="nd-nav-badge font-mono")
                         nav_buttons[k] = btn
 
             with ui.column().classes("w-full nd-subcard p-3 gap-1 mt-4"):

@@ -19,6 +19,7 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
         await user.open("/")
         await user.should_see("NGINX Declarative Studio")
         await user.should_see("Output Profiles (.output)")
+        await user.should_see("Profiles")
 
         # Save default Output Profile via UI button
         user.find(kind=ui.button, content="Save Output Profile to Redis").click()
@@ -31,7 +32,7 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
         user.find(kind=ui.button, content="Dark").click()
         await user.should_see("Light")
 
-        # Navigate through all Reusable Profile sections (including renamed "TLS") and save each default profile
+        # Navigate through all Reusable Profile sections (including TLS and Cache Profiles) and save each default profile
         for nav_label, expected_heading, cat_key in [
             ("Authentication", "Authentication Profiles", "authentication"),
             ("Authorization", "Authorization Profiles", "authorization"),
@@ -39,6 +40,7 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
             ("DNS Resolvers", "DNS Resolver Profiles", "resolvers"),
             ("WAF Policies", "F5 WAF Policies & Log Profiles", "waf"),
             ("TLS", "TLS", "certificates"),
+            ("Cache Profiles", "Cache Profiles", "cache"),
         ]:
             user.find(kind=ui.button, content=nav_label).click()
             await user.should_see(expected_heading)
@@ -46,9 +48,10 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
             await user.should_see("Update Profile in Redis")
             assert len(fake_store.list_profiles(cat_key)) == 1
 
-        # Navigate to API Gateway Builder, verify Developer Portal starts closed and stays open when enabled & type changed
+        # Navigate to API Gateway Builder, verify Saved in Redis section and Developer Portal expansion behavior
         user.find(kind=ui.button, content="API Gateway").click()
         await user.should_see("API Gateway Builder")
+        await user.should_see("Saved in Redis (0)")
         await user.should_see("Petstore Inventory API")
 
         devportal_exp = next(
@@ -74,13 +77,16 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
         # Reset portal to disabled so sample deployment saves without extra required fields if needed, or keep valid backstage
         user.find(kind=ui.button, content="Save Deployment to Redis").click()
         await user.should_see("Update Deployment")
+        await user.should_see("Saved in Redis (1)")
         assert len(fake_store.list_deployments("api_gateway")) == 1
 
-        # Navigate to Reverse Proxy / LB Builder and save deployment
+        # Navigate to Reverse Proxy / LB Builder, verify Saved in Redis section, and save deployment
         user.find(kind=ui.button, content="Reverse Proxy / LB").click()
         await user.should_see("Reverse Proxy & Load Balancer Builder")
+        await user.should_see("Saved in Redis (0)")
         user.find(kind=ui.button, content="Save Deployment to Redis").click()
         await user.should_see("Update Deployment")
+        await user.should_see("Saved in Redis (1)")
         assert len(fake_store.list_deployments("reverse_proxy")) == 1
 
         # Navigate to Saved Deployments & Full Composer
