@@ -34,6 +34,16 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
         await user.should_not_see("Output Profiles (.output)")
         await user.should_see("Profiles")
 
+        # Verify every left-menu entry across Output, Profiles, Deployments, and Composer has a contextual help tooltip
+        all_tooltips = list(user.find(ui.tooltip).elements)
+        nav_btns = [b for b in user.find(ui.button).elements if "nd-nav-btn" in b._classes]
+        assert len(nav_btns) == 13
+        for nav_btn in nav_btns:
+            btn_tooltips = [t for t in all_tooltips if t._props.get("target") == f"#{nav_btn.html_id}"]
+            assert len(btn_tooltips) == 1 and btn_tooltips[0].text.strip()
+            assert btn_tooltips[0]._props.get("anchor") == "top middle"
+            assert btn_tooltips[0]._props.get("self") == "bottom middle"
+
         # Verify resizable horizontal splitter (unit=px) + independent Saved in Redis & Main Editor panes
         splitter = next(el for el in user.find(ui.splitter).elements if "nd-workspace-splitter" in el._classes)
         assert splitter._props.get("unit") == "px"

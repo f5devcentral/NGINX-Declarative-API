@@ -16,38 +16,107 @@ from app.ui.rplb_view import render_rplb_view
 from app.ui.stream_view import render_stream_view
 from app.ui.theme import cm_theme, inject_theme, nd_badge, set_nd_badge_variant
 
-NAV_GROUPS: list[tuple[str, list[dict[str, str]]]] = [
+NAV_GROUPS: list[tuple[str, str, list[dict[str, str]]]] = [
     (
         "Output",
+        "Control-plane destination profiles defining where NGINX configurations are published.",
         [
-            {"key": "outputs", "label": "Output Profiles", "icon": "cloud_upload"},
+            {
+                "key": "outputs",
+                "label": "Output Profiles",
+                "icon": "cloud_upload",
+                "tooltip": "Configure NGINX Instance Manager and NGINX One Console targets, credentials, licensing, and GitOps sync intervals.",
+            },
         ],
     ),
     (
         "Profiles",
+        "Reusable security, traffic management, TLS, caching, and logging building blocks stored in Redis.",
         [
-            {"key": "prof_authentication", "label": "Authentication", "icon": "verified_user"},
-            {"key": "prof_authorization", "label": "Authorization", "icon": "admin_panel_settings"},
-            {"key": "prof_rate_limit", "label": "Rate Limiting", "icon": "speed"},
-            {"key": "prof_resolvers", "label": "DNS Resolvers", "icon": "dns"},
-            {"key": "prof_waf", "label": "WAF Policies", "icon": "shield"},
-            {"key": "prof_certificates", "label": "TLS", "icon": "lock"},
-            {"key": "prof_cache", "label": "Cache Profiles", "icon": "cached"},
-            {"key": "prof_logging", "label": "Log Profiles", "icon": "subject"},
+            {
+                "key": "prof_authentication",
+                "label": "Authentication",
+                "icon": "verified_user",
+                "tooltip": "Manage reusable client authentication (JWT, mTLS, OIDC) and upstream or Source-of-Truth credential profiles.",
+            },
+            {
+                "key": "prof_authorization",
+                "label": "Authorization",
+                "icon": "admin_panel_settings",
+                "tooltip": "Manage reusable JWT claim validation and RBAC authorization profiles (e.g. roles, scopes, HTTP 401/403).",
+            },
+            {
+                "key": "prof_rate_limit",
+                "label": "Rate Limiting",
+                "icon": "speed",
+                "tooltip": "Manage reusable NGINX request rate-limiting shared memory zones (e.g. 100r/s per client IP or API key).",
+            },
+            {
+                "key": "prof_resolvers",
+                "label": "DNS Resolvers",
+                "icon": "dns",
+                "tooltip": "Manage reusable dynamic DNS resolver profiles for HTTP servers, API Gateways, upstreams, and stream listeners.",
+            },
+            {
+                "key": "prof_waf",
+                "label": "WAF Policies",
+                "icon": "shield",
+                "tooltip": "Manage reusable F5 App Protect WAF security policies and WAF event log profiles from inline JSON or Source-of-Truth URLs.",
+            },
+            {
+                "key": "prof_certificates",
+                "label": "TLS",
+                "icon": "lock",
+                "tooltip": "Manage reusable X.509 certificates, CA bundles, and private keys from pasted PEM or Source-of-Truth URLs.",
+            },
+            {
+                "key": "prof_cache",
+                "label": "Cache Profiles",
+                "icon": "cached",
+                "tooltip": "Manage reusable NGINX HTTP response cache zones attachable to API Gateways, virtual servers, and locations.",
+            },
+            {
+                "key": "prof_logging",
+                "label": "Log Profiles",
+                "icon": "subject",
+                "tooltip": "Manage reusable access and error logging profiles (with optional custom log_format) for HTTP and Stream TCP/UDP servers.",
+            },
         ],
     ),
     (
         "Deployments",
+        "Application delivery and API Gateway declaration builders persisted in Redis.",
         [
-            {"key": "apigw", "label": "API Gateway", "icon": "hub"},
-            {"key": "rplb", "label": "Reverse Proxy / LB", "icon": "alt_route"},
-            {"key": "stream", "label": "Stream (TCP / UDP)", "icon": "cable"},
+            {
+                "key": "apigw",
+                "label": "API Gateway",
+                "icon": "hub",
+                "tooltip": "Build OpenAPI 2.0–3.2 API Gateway deployments with v5.7 contract enforcement, developer portals, and Redis profiles.",
+            },
+            {
+                "key": "rplb",
+                "label": "Reverse Proxy / LB",
+                "icon": "alt_route",
+                "tooltip": "Build Layer 7 HTTP/HTTPS reverse proxy and load balancer deployments with origin pools, health checks, and routing rules.",
+            },
+            {
+                "key": "stream",
+                "label": "Stream (TCP / UDP)",
+                "icon": "cable",
+                "tooltip": "Build Layer 4 TCP and UDP stream load balancer deployments with upstream pools, SSL over TCP, and stream logging.",
+            },
         ],
     ),
     (
         "Composer",
+        "Assemble full NGINX Declarative API v5.7 payloads from saved Output Profiles and Deployments.",
         [
-            {"key": "deployments", "label": "Saved & Full Composer", "icon": "rocket_launch"},
+            {
+                "key": "deployments",
+                "label": "Saved & Full Composer",
+                "icon": "rocket_launch",
+                "tooltip": "Combine a saved Output Profile and Deployment into a complete v5.7 JSON payload ready for the Declarative API.",
+            },
         ],
     ),
 ]
@@ -191,8 +260,8 @@ def mount_spa_page(store: RedisStore) -> None:
             "nd-sidebar p-3 flex flex-col justify-between"
         ) as left_drawer:
             with ui.column().classes("w-full gap-1"):
-                for group_title, items in NAV_GROUPS:
-                    ui.label(group_title).classes("nd-section-label")
+                for group_title, group_tooltip, items in NAV_GROUPS:
+                    ui.label(group_title).classes("nd-section-label").tooltip(group_tooltip)
                     for item in items:
                         k = item["key"]
                         with ui.button(
@@ -201,6 +270,8 @@ def mount_spa_page(store: RedisStore) -> None:
                             on_click=lambda _, key=k: _navigate(key),
                         ).props("flat no-caps align=left").classes("nd-nav-btn") as btn:
                             nav_badges[k] = nd_badge("0", variant="neutral", extra_classes="nd-nav-badge font-mono")
+                        if item.get("tooltip"):
+                            btn.tooltip(item["tooltip"])
                         nav_buttons[k] = btn
 
             with ui.column().classes("w-full nd-subcard p-3 gap-1 mt-4"):
