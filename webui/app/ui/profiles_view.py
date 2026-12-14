@@ -87,17 +87,17 @@ CATEGORY_META: dict[str, dict[str, str]] = {
     },
     "certificates": {
         "title": "TLS",
-        "subtitle": "Reusable TLS certificates and private keys (.declaration.certificates[]) from pasted PEM or Source-of-Truth URLs.",
+        "subtitle": "Reusable TLS certificates and private keys from pasted PEM or Source-of-Truth URLs.",
         "icon": "lock",
     },
     "cache": {
         "title": "Cache Profiles",
-        "subtitle": "Reusable NGINX HTTP response cache zones (.declaration.http.cache[]) attachable to API Gateways, HTTP servers, and locations.",
+        "subtitle": "Reusable NGINX HTTP response cache zones attachable to API Gateways, HTTP servers, and locations.",
         "icon": "cached",
     },
     "logging": {
         "title": "Log Profiles",
-        "subtitle": "Reusable Access & Error logging profiles (with optional custom log_format) for HTTP, API Gateway, and Stream (TCP / UDP) servers.",
+        "subtitle": "Reusable Access & Error logging profiles (with optional custom log format) for HTTP, API Gateway, and Stream (TCP / UDP) servers.",
         "icon": "subject",
     },
 }
@@ -953,8 +953,8 @@ def _render_auth_fields(s: dict[str, Any], rebuild: Callable[[], None], refresh:
     with ui.row().classes("w-full items-center justify-between gap-3 flex-wrap"):
         ui.toggle(
             {
-                "client": "Client Authentication (.authentication.client[])",
-                "server": "Upstream / SoT Auth (.authentication.server[])",
+                "client": "Client Authentication",
+                "server": "Upstream / SoT Auth",
             },
             value=s["subtype"],
             on_change=lambda e: (s.update({"subtype": e.value}), rebuild(), refresh()),
@@ -1221,7 +1221,7 @@ def _render_authz_fields(s: dict[str, Any], rebuild: Callable[[], None], refresh
 
     with ui.column().classes("w-full nd-subcard p-4 gap-3"):
         with ui.row().classes("w-full items-center justify-between"):
-            ui.label("JWT Claim Validation Rules (.jwt.claims[])").classes("text-xs font-bold uppercase tracking-wider text-emerald-500")
+            ui.label("JWT Claim Validation Rules").classes("text-xs font-bold uppercase tracking-wider text-emerald-500")
             ui.button(
                 "Add Claim Rule",
                 icon="add",
@@ -1331,7 +1331,7 @@ def _render_resolver_fields(s: dict[str, Any], refresh: Callable[[], None]) -> N
 
     with ui.row().classes("w-full gap-3 items-center"):
         ui.input(
-            "Cache TTL Override (valid)",
+            "Cache TTL Override",
             placeholder="10s",
             value=s["valid"],
             on_change=lambda e: (s.update({"valid": e.value}), refresh()),
@@ -1369,8 +1369,8 @@ def _render_waf_fields(
 
     ui.toggle(
         {
-            "policy": "F5 WAF Policy (.http.policies[])",
-            "log_profile": "v5.7 WAF Log Profile (.http.log_profiles[])",
+            "policy": "F5 WAF Policy",
+            "log_profile": "v5.7 WAF Log Profile",
         },
         value=s["subtype"],
         on_change=lambda e: (s.update({"subtype": e.value}), rebuild(), refresh()),
@@ -1381,11 +1381,11 @@ def _render_waf_fields(
     if s["subtype"] == "policy":
         with ui.row().classes("w-full gap-3"):
             ui.input(
-                "WAF Policy Name * (must match policy.name in JSON)",
+                "WAF Policy Name *",
                 value=s["name"],
                 on_change=lambda e: (s.update({"name": e.value}), refresh()),
             ).props("outlined dense").classes("flex-1").tooltip(
-                "Unique WAF policy identifier referenced in servers/locations; should match policy.name inside the JSON (e.g. strict_api_waf)."
+                "Unique WAF policy identifier referenced in servers and locations (e.g. strict_api_waf)."
             )
             ui.input(
                 "Active Version Tag *",
@@ -1398,7 +1398,7 @@ def _render_waf_fields(
 
         with ui.column().classes("w-full nd-subcard p-4 gap-3"):
             with ui.row().classes("w-full items-center justify-between"):
-                ui.label("Policy Versions (.versions[])").classes("text-xs font-bold uppercase tracking-wider text-emerald-500")
+                ui.label("Policy Versions").classes("text-xs font-bold uppercase tracking-wider text-emerald-500")
                 ui.button(
                     "Add Version",
                     icon="add",
@@ -1571,7 +1571,7 @@ def _render_waf_fields(
                 )
             else:
                 with ui.row().classes("w-full items-center justify-between"):
-                    ui.label("Paste F5 App Protect Log Profile JSON or Declarative app_protect JSON").classes(
+                    ui.label("Paste F5 App Protect Log Profile JSON").classes(
                         "text-xs nd-muted"
                     )
                     ui.button(
@@ -1618,8 +1618,8 @@ def _render_tls_fields(
     with ui.row().classes("w-full items-center justify-between gap-3 flex-wrap"):
         ui.toggle(
             {
-                "certificate": "TLS Certificate (.certificates[])",
-                "key": "TLS Private Key (.certificates[])",
+                "certificate": "TLS Certificate",
+                "key": "TLS Private Key",
             },
             value=s["asset_kind"] if s["asset_kind"] in ("certificate", "key") else "certificate",
             on_change=_switch_kind,
@@ -1695,7 +1695,7 @@ def _render_cache_fields(s: dict[str, Any], refresh: Callable[[], None]) -> None
             "Unique NGINX proxy_cache_path zone identifier referenced by servers, locations, or API Gateways (e.g. edge_response_cache)."
         )
         ui.input(
-            "Disk Cache Base Path (basepath)",
+            "Disk Cache Base Path",
             placeholder="/var/cache/nginx or /tmp",
             value=s["cache_basepath"],
             on_change=lambda e: (s.update({"cache_basepath": e.value}), refresh()),
@@ -1705,7 +1705,7 @@ def _render_cache_fields(s: dict[str, Any], refresh: Callable[[], None]) -> None
 
     with ui.row().classes("w-full gap-3 flex-wrap"):
         ui.input(
-            "Keys Memory Zone Size (size)",
+            "Keys Memory Zone Size",
             placeholder="20m",
             value=s["cache_size"],
             on_change=lambda e: (s.update({"cache_size": e.value}), refresh()),
@@ -1713,7 +1713,7 @@ def _render_cache_fields(s: dict[str, Any], refresh: Callable[[], None]) -> None
             "Shared memory size allocated for cache keys and metadata (e.g. 10m, 20m; 1m holds ~8,000 cache keys)."
         )
         ui.input(
-            "Inactive Entry Eviction TTL (ttl)",
+            "Inactive Entry Eviction TTL",
             placeholder="10m",
             value=s["cache_ttl"],
             on_change=lambda e: (s.update({"cache_ttl": e.value}), refresh()),
@@ -1721,7 +1721,7 @@ def _render_cache_fields(s: dict[str, Any], refresh: Callable[[], None]) -> None
             "Duration after which unaccessed cached items are removed from disk (`inactive=`, e.g. 10m, 1h, 24h)."
         )
         ui.input(
-            "Max Disk Cache Size (max_size, optional)",
+            "Max Disk Cache Size (optional)",
             placeholder="1g",
             value=s["cache_max_size"],
             on_change=lambda e: (s.update({"cache_max_size": e.value}), refresh()),
@@ -1729,7 +1729,7 @@ def _render_cache_fields(s: dict[str, Any], refresh: Callable[[], None]) -> None
             "Optional upper disk-usage limit before NGINX cache manager evicts least-recently-used responses (e.g. 500m, 2g)."
         )
         ui.input(
-            "Minimum Free Disk Space (min_free, optional)",
+            "Minimum Free Disk Space (optional)",
             placeholder="100m",
             value=s["cache_min_free"],
             on_change=lambda e: (s.update({"cache_min_free": e.value}), refresh()),
@@ -1770,13 +1770,13 @@ def _render_logging_fields(s: dict[str, Any], rebuild: Callable[[], None], refre
     with ui.row().classes("w-full items-center justify-between gap-3 flex-wrap"):
         ui.toggle(
             {
-                "http": "HTTP / API Gateway (.http)",
-                "stream": "Stream TCP / UDP (.layer4)",
+                "http": "HTTP / API Gateway",
+                "stream": "Stream TCP / UDP",
             },
             value=s.get("log_scope", "http"),
             on_change=_on_scope_change,
         ).props("no-caps unelevated toggle-color=primary").tooltip(
-            "Select whether this Log Profile targets HTTP/HTTPS servers, locations & API Gateways (.http) or Layer 4 TCP/UDP stream servers (.layer4)."
+            "Select whether this Log Profile targets HTTP/HTTPS servers, locations & API Gateways or Layer 4 TCP/UDP stream servers."
         )
 
     ui.input(
@@ -1792,7 +1792,7 @@ def _render_logging_fields(s: dict[str, Any], rebuild: Callable[[], None], refre
     # Access Log Subcard
     with ui.column().classes("w-full nd-subcard p-4 gap-3"):
         with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
-            ui.label("Access Logging (.log.access)").classes("text-xs font-bold uppercase tracking-wider text-emerald-500")
+            ui.label("Access Logging").classes("text-xs font-bold uppercase tracking-wider text-emerald-500")
             ui.switch(
                 "Enable Access Log",
                 value=bool(s.get("access_enabled", True)),
@@ -1814,12 +1814,12 @@ def _render_logging_fields(s: dict[str, Any], rebuild: Callable[[], None], refre
                 ui.toggle(
                     {
                         "builtin": "Built-in / Existing Format",
-                        "custom": "Bundle Custom log_format",
+                        "custom": "Bundle Custom Log Format",
                     },
                     value=s.get("format_mode", "builtin"),
                     on_change=lambda e: (s.update({"format_mode": e.value}), rebuild(), refresh()),
                 ).props("dense no-caps unelevated toggle-color=primary").tooltip(
-                    "Reference an existing NGINX log format (e.g. combined, http-main, stream-main) or bundle a custom log_format definition with this profile."
+                    "Reference an existing NGINX log format (e.g. combined, main, stream-main) or bundle a custom log format definition with this profile."
                 )
 
             if s.get("format_mode") == "custom":
@@ -1829,7 +1829,7 @@ def _render_logging_fields(s: dict[str, Any], rebuild: Callable[[], None], refre
                         value=s.get("custom_format_name", ""),
                         on_change=lambda e: (s.update({"custom_format_name": e.value}), refresh()),
                     ).props("outlined dense").classes("w-52").tooltip(
-                        "Unique log_format name automatically added to .http.logformats[] or .layer4.logformats[] (e.g. json_analytics, stream_audit)."
+                        "Unique custom log format name automatically bundled with this profile (e.g. json_analytics, stream_audit)."
                     )
                     ui.select(
                         options=["default", "json", "none"],
@@ -1879,7 +1879,7 @@ def _render_logging_fields(s: dict[str, Any], rebuild: Callable[[], None], refre
     # Error Log Subcard
     with ui.column().classes("w-full nd-subcard p-4 gap-3"):
         with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
-            ui.label("Error Logging (.log.error)").classes("text-xs font-bold uppercase tracking-wider text-emerald-500")
+            ui.label("Error Logging").classes("text-xs font-bold uppercase tracking-wider text-emerald-500")
             ui.switch(
                 "Enable Error Log",
                 value=bool(s.get("error_enabled", True)),

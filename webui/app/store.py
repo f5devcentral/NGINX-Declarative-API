@@ -169,16 +169,23 @@ class RedisStore:
         name: str,
         output_data: dict[str, Any],
         description: str = "",
+        ui_meta: dict[str, Any] | None = None,
         output_id: str | None = None,
     ) -> dict[str, Any]:
         oid = (output_id or "").strip() or str(uuid.uuid4())
         existing = self.get_output(oid)
         now = utc_now_iso()
+        resolved_meta = (
+            dict(ui_meta)
+            if ui_meta is not None
+            else dict((existing or {}).get("ui_meta") or {})
+        )
         record = {
             "id": oid,
             "name": name.strip() or f"output-{oid[:8]}",
             "description": description.strip(),
             "output": output_data,
+            "ui_meta": resolved_meta,
             "created_at": existing["created_at"] if existing else now,
             "updated_at": now,
         }
@@ -353,3 +360,23 @@ class RedisStore:
 
     def delete_composition(self, composition_id: str) -> bool:
         return bool(self._client.hdel(self._compositions_key(), composition_id))
+
+
+def resolve_output_submission_timeout(out_rec: dict[str, Any] | None, default: float = 120.0) -> float:
+    """Return the UI-internal submission timeout (seconds) configured on an Output Profile record."""
+    if not out_rec:
+        return default
+    ui_meta = out_rec.get("ui_meta") or {}
+    out_type = str((out_rec.get("output") or {}).get("type") or "nms").strip().lower()
+    raw_val = (
+        ui_meta.get("nginxone_timeout")
+        if out_type == "nginxone"
+        else ui_meta.get("nms_timeout")
+    )
+    if raw_val is None:
+        raw_val = ui_meta.get("submission_timeout", default)
+    try:
+        parsed = float(raw_val)
+    except (TypeError, ValueError):
+        return default
+    return max(1.0, parsed)

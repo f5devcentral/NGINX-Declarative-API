@@ -153,6 +153,7 @@ def render_stream_view(
 
     has_initial = bool(initial_deployment and initial_deployment.get("use_case") == "stream")
     view_mode: dict[str, bool] = {"open": has_initial}
+    expansion_state: dict[int, bool] = {}
     right_pane = ui.column().classes("w-full gap-4")
     shell_refs: dict[str, Any] = {
         "mounted": False,
@@ -202,7 +203,7 @@ def render_stream_view(
                         shell_refs["form_col"] = ui.column().classes("w-full gap-4")
                     with ui.column().classes("w-[380px] 2xl:w-[440px] max-xl:w-full shrink-0"):
                         shell_refs["preview"] = LiveJsonPanel(
-                            title="Live .declaration JSON",
+                            title="Live Declaration JSON",
                             is_dark_getter=is_dark_getter,
                             register_editor=register_editor,
                             height_class="h-[560px]",
@@ -213,6 +214,7 @@ def render_stream_view(
     def _on_add() -> None:
         state.clear()
         state.update(default_stream_state())
+        expansion_state.clear()
         view_mode["open"] = True
         _rebuild_saved_list()
         _rebuild_form()
@@ -223,6 +225,7 @@ def render_stream_view(
         fresh = store.get_deployment(rec["id"]) or rec
         state.clear()
         state.update(default_stream_state())
+        expansion_state.clear()
         saved_ui = copy.deepcopy(fresh.get("ui_state") or {})
         for k, v in saved_ui.items():
             state[k] = v
@@ -419,10 +422,10 @@ def render_stream_view(
                         "Optional notes describing the TCP/UDP applications handled by this deployment."
                     )
 
-            # 2. Stream Upstream Pools (.declaration.layer4.upstreams[])
+            # 2. Stream Upstream Pools
             with ui.card().classes("nd-card w-full p-5 gap-3"):
                 with ui.row().classes("w-full items-center justify-between"):
-                    ui.label("1. Stream Upstream Pools (.declaration.layer4.upstreams[])").classes(
+                    ui.label("1. Stream Upstream Pools").classes(
                         "text-sm font-bold uppercase tracking-wider text-emerald-500"
                     )
                     ui.button(
@@ -581,69 +584,84 @@ def render_stream_view(
                                         ),
                                     ).props("flat dense round size=sm color=negative")
 
-                        with ui.expansion("Load Balancing Algorithm / Upstream Snippet (optional)", icon="code").classes(
-                            "w-full text-xs"
-                        ):
-                            with ui.column().classes("w-full gap-2 pt-2"):
-                                u_mode = up.get("snippet_mode", "none")
-                                ui.toggle(
-                                    {
-                                        "none": "Default (Round Robin)",
-                                        "inline": "Inline Directives",
-                                        "url": "Source of Truth URL",
-                                    },
-                                    value=u_mode,
-                                    on_change=lambda e, u=up: (
-                                        u.update({"snippet_mode": e.value}),
-                                        _rebuild_form(),
-                                        _refresh_preview(),
-                                    ),
-                                ).props("dense no-caps unelevated toggle-color=primary").tooltip(
-                                    "Inject custom NGINX stream upstream directives (such as least_conn; or hash $remote_addr consistent;) inline or via GitOps URL."
-                                )
-                                if u_mode == "inline":
-                                    ui.textarea(
-                                        "Stream Upstream Directives",
-                                        placeholder="least_conn;\n# or: hash $remote_addr consistent;",
-                                        value=up.get("snippet_content", ""),
-                                        on_change=lambda e, u=up: (
-                                            u.update({"snippet_content": e.value}),
+                        up_exp_key = id(up)
+                        with ui.expansion(
+                            "Load Balancing Algorithm / Upstream Snippet (optional)",
+                            icon="code",
+                            value=expansion_state.get(up_exp_key, False),
+                            on_value_change=lambda e, k=up_exp_key: expansion_state.update({k: bool(e.value)}),
+                        ).classes("w-full text-xs"):
+                            up_snip_inner = ui.column().classes("w-full gap-2 pt-2")
+
+                            def _render_up_snip(
+                                u_obj: dict[str, Any] = up,
+                                holder: Any = up_snip_inner,
+                                exp_k: int = up_exp_key,
+                            ) -> None:
+                                holder.clear()
+                                u_mode = u_obj.get("snippet_mode", "none")
+                                with holder:
+                                    ui.toggle(
+                                        {
+                                            "none": "Default (Round Robin)",
+                                            "inline": "Inline Directives",
+                                            "url": "Source of Truth URL",
+                                        },
+                                        value=u_mode,
+                                        on_change=lambda e, u=u_obj, h=holder, k=exp_k: (
+                                            u.update({"snippet_mode": e.value}),
+                                            expansion_state.update({k: True}),
+                                            _render_up_snip(u, h, k),
                                             _refresh_preview(),
                                         ),
-                                    ).props("outlined dense rows=2").classes("w-full font-mono text-xs").tooltip(
-                                        "Valid NGINX stream upstream directives (e.g. least_conn; or hash $remote_addr consistent;)."
+                                    ).props("dense no-caps unelevated toggle-color=primary").tooltip(
+                                        "Inject custom NGINX stream upstream directives (such as least_conn; or hash $remote_addr consistent;) inline or via GitOps URL."
                                     )
-                                elif u_mode == "url":
-                                    with ui.row().classes("w-full gap-2 flex-wrap"):
-                                        ui.input(
-                                            "Snippet Source of Truth URL *",
-                                            placeholder="https://gitops.example.com/nginx/stream-upstream.conf",
-                                            value=up.get("snippet_url", ""),
-                                            on_change=lambda e, u=up: (
-                                                u.update({"snippet_url": e.value}),
+                                    if u_mode == "inline":
+                                        ui.textarea(
+                                            "Stream Upstream Directives",
+                                            placeholder="least_conn;\n# or: hash $remote_addr consistent;",
+                                            value=u_obj.get("snippet_content", ""),
+                                            on_change=lambda e, u=u_obj: (
+                                                u.update({"snippet_content": e.value}),
                                                 _refresh_preview(),
                                             ),
-                                        ).props("outlined dense").classes("flex-1").tooltip(
-                                            "HTTP(S) URL serving raw NGINX stream upstream directives."
+                                        ).props("outlined dense rows=2").classes("w-full font-mono text-xs").tooltip(
+                                            "Valid NGINX stream upstream directives (e.g. least_conn; or hash $remote_addr consistent;)."
                                         )
-                                        ui.select(
-                                            options=sauth_opts,
-                                            label="Upstream / SoT Auth Profile",
-                                            value=up.get("snippet_server_auth", "")
-                                            if up.get("snippet_server_auth", "") in sauth_opts
-                                            else "",
-                                            on_change=lambda e, u=up: (
-                                                u.update({"snippet_server_auth": e.value or ""}),
-                                                _refresh_preview(),
-                                            ),
-                                        ).props("outlined dense").classes("w-60").tooltip(
-                                            "Optional Upstream/SoT authentication profile from Redis used to fetch the snippet URL."
-                                        )
+                                    elif u_mode == "url":
+                                        with ui.row().classes("w-full gap-2 flex-wrap"):
+                                            ui.input(
+                                                "Snippet Source of Truth URL *",
+                                                placeholder="https://gitops.example.com/nginx/stream-upstream.conf",
+                                                value=u_obj.get("snippet_url", ""),
+                                                on_change=lambda e, u=u_obj: (
+                                                    u.update({"snippet_url": e.value}),
+                                                    _refresh_preview(),
+                                                ),
+                                            ).props("outlined dense").classes("flex-1").tooltip(
+                                                "HTTP(S) URL serving raw NGINX stream upstream directives."
+                                            )
+                                            ui.select(
+                                                options=sauth_opts,
+                                                label="Upstream / SoT Auth Profile",
+                                                value=u_obj.get("snippet_server_auth", "")
+                                                if u_obj.get("snippet_server_auth", "") in sauth_opts
+                                                else "",
+                                                on_change=lambda e, u=u_obj: (
+                                                    u.update({"snippet_server_auth": e.value or ""}),
+                                                    _refresh_preview(),
+                                                ),
+                                            ).props("outlined dense").classes("w-60").tooltip(
+                                                "Optional Upstream/SoT authentication profile from Redis used to fetch the snippet URL."
+                                            )
 
-            # 3. Stream TCP / UDP Listeners (.declaration.layer4.servers[])
+                            _render_up_snip()
+
+            # 3. Stream TCP / UDP Listeners
             with ui.card().classes("nd-card w-full p-5 gap-4"):
                 with ui.row().classes("w-full items-center justify-between flex-wrap gap-2"):
-                    ui.label("2. Stream TCP / UDP Listeners (.declaration.layer4.servers[])").classes(
+                    ui.label("2. Stream TCP / UDP Listeners").classes(
                         "text-sm font-bold uppercase tracking-wider text-emerald-500"
                     )
                     with ui.row().classes("items-center gap-2"):
@@ -833,69 +851,84 @@ def render_stream_view(
 
                         _render_stream_tls()
 
-                        with ui.expansion("Stream Timeouts, UDP Responses & Custom Snippet (optional)", icon="tune").classes(
-                            "w-full text-xs"
-                        ):
-                            with ui.column().classes("w-full gap-2 pt-2"):
-                                s_mode = lsrv.get("snippet_mode", "none")
-                                ui.toggle(
-                                    {
-                                        "none": "No Snippet",
-                                        "inline": "Inline Stream Directives",
-                                        "url": "Source of Truth URL",
-                                    },
-                                    value=s_mode,
-                                    on_change=lambda e, s=lsrv: (
-                                        s.update({"snippet_mode": e.value}),
-                                        _rebuild_form(),
-                                        _refresh_preview(),
-                                    ),
-                                ).props("dense no-caps unelevated toggle-color=primary").tooltip(
-                                    "Attach custom NGINX stream server directives (such as proxy_timeout, proxy_connect_timeout, or UDP proxy_responses) inline or via URL."
-                                )
-                                if s_mode == "inline":
-                                    ui.textarea(
-                                        "Stream Server Directives",
-                                        placeholder="proxy_connect_timeout 5s;\nproxy_timeout 60s;\n# For UDP: proxy_responses 1;",
-                                        value=lsrv.get("snippet_content", ""),
-                                        on_change=lambda e, s=lsrv: (
-                                            s.update({"snippet_content": e.value}),
+                        srv_exp_key = id(lsrv)
+                        with ui.expansion(
+                            "Stream Timeouts, UDP Responses & Custom Snippet (optional)",
+                            icon="tune",
+                            value=expansion_state.get(srv_exp_key, False),
+                            on_value_change=lambda e, k=srv_exp_key: expansion_state.update({k: bool(e.value)}),
+                        ).classes("w-full text-xs"):
+                            srv_snip_inner = ui.column().classes("w-full gap-2 pt-2")
+
+                            def _render_srv_snip(
+                                s_obj: dict[str, Any] = lsrv,
+                                holder: Any = srv_snip_inner,
+                                exp_k: int = srv_exp_key,
+                            ) -> None:
+                                holder.clear()
+                                s_mode = s_obj.get("snippet_mode", "none")
+                                with holder:
+                                    ui.toggle(
+                                        {
+                                            "none": "No Snippet",
+                                            "inline": "Inline Stream Directives",
+                                            "url": "Source of Truth URL",
+                                        },
+                                        value=s_mode,
+                                        on_change=lambda e, s=s_obj, h=holder, k=exp_k: (
+                                            s.update({"snippet_mode": e.value}),
+                                            expansion_state.update({k: True}),
+                                            _render_srv_snip(s, h, k),
                                             _refresh_preview(),
                                         ),
-                                    ).props("outlined dense rows=3").classes("w-full font-mono text-xs").tooltip(
-                                        "NGINX stream server directives (e.g. proxy_connect_timeout 5s; proxy_timeout 60s; proxy_responses 1;)."
+                                    ).props("dense no-caps unelevated toggle-color=primary").tooltip(
+                                        "Attach custom NGINX stream server directives (such as proxy_timeout, proxy_connect_timeout, or UDP proxy_responses) inline or via URL."
                                     )
-                                elif s_mode == "url":
-                                    with ui.row().classes("w-full gap-2 flex-wrap"):
-                                        ui.input(
-                                            "Snippet Source of Truth URL *",
-                                            placeholder="https://gitops.example.com/nginx/stream-server.conf",
-                                            value=lsrv.get("snippet_url", ""),
-                                            on_change=lambda e, s=lsrv: (
-                                                s.update({"snippet_url": e.value}),
+                                    if s_mode == "inline":
+                                        ui.textarea(
+                                            "Stream Server Directives",
+                                            placeholder="proxy_connect_timeout 5s;\nproxy_timeout 60s;\n# For UDP: proxy_responses 1;",
+                                            value=s_obj.get("snippet_content", ""),
+                                            on_change=lambda e, s=s_obj: (
+                                                s.update({"snippet_content": e.value}),
                                                 _refresh_preview(),
                                             ),
-                                        ).props("outlined dense").classes("flex-1").tooltip(
-                                            "HTTP(S) URL serving raw NGINX stream server directives."
+                                        ).props("outlined dense rows=3").classes("w-full font-mono text-xs").tooltip(
+                                            "NGINX stream server directives (e.g. proxy_connect_timeout 5s; proxy_timeout 60s; proxy_responses 1;)."
                                         )
-                                        ui.select(
-                                            options=sauth_opts,
-                                            label="Upstream / SoT Auth Profile",
-                                            value=lsrv.get("snippet_server_auth", "")
-                                            if lsrv.get("snippet_server_auth", "") in sauth_opts
-                                            else "",
-                                            on_change=lambda e, s=lsrv: (
-                                                s.update({"snippet_server_auth": e.value or ""}),
-                                                _refresh_preview(),
-                                            ),
-                                        ).props("outlined dense").classes("w-60").tooltip(
-                                            "Optional Upstream/SoT authentication profile from Redis used to fetch the snippet URL."
-                                        )
+                                    elif s_mode == "url":
+                                        with ui.row().classes("w-full gap-2 flex-wrap"):
+                                            ui.input(
+                                                "Snippet Source of Truth URL *",
+                                                placeholder="https://gitops.example.com/nginx/stream-server.conf",
+                                                value=s_obj.get("snippet_url", ""),
+                                                on_change=lambda e, s=s_obj: (
+                                                    s.update({"snippet_url": e.value}),
+                                                    _refresh_preview(),
+                                                ),
+                                            ).props("outlined dense").classes("flex-1").tooltip(
+                                                "HTTP(S) URL serving raw NGINX stream server directives."
+                                            )
+                                            ui.select(
+                                                options=sauth_opts,
+                                                label="Upstream / SoT Auth Profile",
+                                                value=s_obj.get("snippet_server_auth", "")
+                                                if s_obj.get("snippet_server_auth", "") in sauth_opts
+                                                else "",
+                                                on_change=lambda e, s=s_obj: (
+                                                    s.update({"snippet_server_auth": e.value or ""}),
+                                                    _refresh_preview(),
+                                                ),
+                                            ).props("outlined dense").classes("w-60").tooltip(
+                                                "Optional Upstream/SoT authentication profile from Redis used to fetch the snippet URL."
+                                            )
 
-            # 4. Optional Stream Log Formats (.declaration.layer4.logformats[])
+                            _render_srv_snip()
+
+            # 4. Optional Stream Log Formats
             with ui.card().classes("nd-card w-full p-5 gap-3"):
                 with ui.row().classes("w-full items-center justify-between"):
-                    ui.label("3. Stream Log Formats (.declaration.layer4.logformats[] · optional)").classes(
+                    ui.label("3. Stream Log Formats (optional)").classes(
                         "text-sm font-bold uppercase tracking-wider text-emerald-500"
                     )
                     ui.button(

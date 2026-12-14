@@ -137,6 +137,7 @@ def mount_spa_page(store: RedisStore) -> None:
         session_state: dict[str, Any] = {
             "section": "outputs",
             "dark": initial_dark,
+            "sidebars_open": True,
             "editing_deployment": None,
             "last_saved_deployment_id": "",
         }
@@ -164,10 +165,22 @@ def mount_spa_page(store: RedisStore) -> None:
                 except Exception:
                     pass
 
+        def _toggle_sidebars() -> None:
+            new_open = not bool(session_state["sidebars_open"])
+            session_state["sidebars_open"] = new_open
+            left_drawer.set_value(new_open)
+            saved_sidebar.set_visibility(new_open)
+            if new_open:
+                workspace_splitter.classes(remove="nd-saved-collapsed")
+            else:
+                workspace_splitter.classes(add="nd-saved-collapsed")
+
         # ---------------- TOP STATUS BAR ----------------
         with ui.header(elevated=False).classes("nd-header h-14 px-4 flex items-center justify-between gap-4"):
             with ui.row().classes("items-center gap-2.5 no-wrap"):
-                ui.button(icon="menu", on_click=lambda: left_drawer.toggle()).props("flat dense round size=sm")
+                ui.button(icon="menu", on_click=_toggle_sidebars).props("flat dense round size=sm").tooltip(
+                    "Show or hide the left menu and Available Entries column"
+                )
                 with ui.element("div").classes(
                     "w-8 h-8 rounded-lg bg-emerald-500 flex items-center justify-center text-white font-bold text-sm shadow-sm"
                 ):
@@ -182,12 +195,6 @@ def mount_spa_page(store: RedisStore) -> None:
             status_bar_row = ui.row().classes("items-center gap-2 flex-wrap justify-end")
 
             with ui.row().classes("items-center gap-1.5 no-wrap"):
-                ui.button(
-                    "Compose Full JSON",
-                    icon="rocket_launch",
-                    on_click=lambda: _navigate("deployments"),
-                ).props("unelevated dense no-caps size=sm color=primary").classes("px-2.5 max-md:hidden")
-
                 ui.button(
                     "REST Docs",
                     icon="api",
@@ -375,7 +382,6 @@ def mount_spa_page(store: RedisStore) -> None:
                         store=store,
                         selected_deployment_id=session_state["last_saved_deployment_id"],
                         on_edit_deployment=_edit_deployment,
-                        on_navigate=_navigate,
                         on_data_changed=_refresh_status_bar,
                         is_dark_getter=_is_dark,
                         register_editor=_register_editor,

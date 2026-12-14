@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import sys
 from pathlib import Path
 
@@ -194,12 +195,13 @@ def test_api_gateway_full_declaration_matches_upstream_v57(fake_store: RedisStor
     decl_dict = build_api_gateway_declaration(agw_state, fake_store)
     full_dict = compose_full_declaration(output_dict, decl_dict)
 
-    # Validate directly against upstream src/V5_7_NginxConfigDeclaration.py!
+    # Inline OpenAPI specs must not emit source-of-truth authentication even if stale state has openapi_server_auth_profile
     parsed = upstream_v57.ConfigDeclaration.model_validate(full_dict)
     assert parsed.output.type == "nms"
     assert len(parsed.declaration.resolvers) == 1
     assert len(parsed.declaration.authentication.client) == 1
-    assert len(parsed.declaration.authentication.server) == 1
+    assert len(parsed.declaration.authentication.server) == 0
+    assert parsed.declaration.http.servers[0].locations[0].apigateway.openapi_schema.authentication == []
     assert len(parsed.declaration.authorization) == 1
     assert len(parsed.declaration.http.policies) == 1
     assert len(parsed.declaration.http.log_profiles) == 1
@@ -208,6 +210,15 @@ def test_api_gateway_full_declaration_matches_upstream_v57(fake_store: RedisStor
     assert parsed.declaration.http.servers[0].log.access.format == "http_json_fmt"
     assert parsed.declaration.http.servers[0].locations[0].apigateway.log.error.level == "warn"
     assert parsed.declaration.http.servers[0].locations[0].apigateway.api_gateway.enforce_bodies is True
+
+    # Remote GitOps OpenAPI URL attaches the selected Source-of-Truth Auth Profile
+    agw_remote = copy.deepcopy(agw_state)
+    agw_remote["openapi_source_type"] = "url"
+    agw_remote["openapi_content"] = "https://petstore3.swagger.io/api/v3/openapi.json"
+    remote_decl = build_api_gateway_declaration(agw_remote, fake_store)
+    parsed_remote = upstream_v57.ConfigDeclaration.model_validate(compose_full_declaration(output_dict, remote_decl))
+    assert len(parsed_remote.declaration.authentication.server) == 1
+    assert parsed_remote.declaration.http.servers[0].locations[0].apigateway.openapi_schema.authentication[0].profile == "gitops_bearer"
 
 
 def test_reverse_proxy_l7_and_l4_matches_upstream_v57(fake_store: RedisStore) -> None:

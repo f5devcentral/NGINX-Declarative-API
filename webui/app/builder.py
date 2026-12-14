@@ -635,7 +635,7 @@ def build_api_gateway_declaration(ui_state: dict[str, Any], store: RedisStore) -
 
     schema_sot: dict[str, Any] = {"content": spec_check["declaration_content"]}
     schema_auth = str(ui_state.get("openapi_server_auth_profile") or "").strip()
-    if schema_auth:
+    if source_type == "url" and schema_auth:
         acc.include_server_auth(schema_auth)
         schema_sot["authentication"] = [{"profile": schema_auth}]
 

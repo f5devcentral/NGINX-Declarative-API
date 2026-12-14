@@ -116,6 +116,16 @@ body {
   background-color: var(--nd-accent) !important;
 }
 
+.nd-workspace-splitter.nd-saved-collapsed > .q-splitter__before,
+.nd-workspace-splitter.nd-saved-collapsed > .q-splitter__separator {
+  display: none !important;
+}
+
+.nd-workspace-splitter.nd-saved-collapsed > .q-splitter__after {
+  flex: 1 1 100% !important;
+  width: 100% !important;
+}
+
 .nd-saved-panel {
   width: 100%;
   min-height: 100%;
@@ -551,12 +561,12 @@ def render_saved_redis_sidebar(
     container: Any,
     section_subtitle: str,
     entries: list[dict[str, Any]] | None = None,
-    empty_message: str = "No objects saved in Redis yet.",
+    empty_message: str = "No available entries yet.",
     error_message: str | None = None,
     on_add: Callable[[], Any] | None = None,
     add_tooltip: str = "Add new entry",
 ) -> None:
-    """Populate the compact vertical 'Saved in Redis' column immediately right of the navigation menu."""
+    """Populate the compact vertical 'Available Entries' column immediately right of the navigation menu."""
     items = entries or []
     container.clear()
     with container:
@@ -564,7 +574,7 @@ def render_saved_redis_sidebar(
             with ui.row().classes("w-full items-center justify-between no-wrap gap-2"):
                 with ui.row().classes("items-center gap-1.5 no-wrap min-w-0"):
                     ui.icon("storage", size="15px").classes("text-emerald-500 shrink-0")
-                    ui.label(f"Saved in Redis ({len(items)})").classes("text-xs font-bold tracking-tight truncate")
+                    ui.label(f"Available Entries ({len(items)})").classes("text-xs font-bold tracking-tight truncate")
                 if callable(on_add):
                     ui.button(
                         "Add",

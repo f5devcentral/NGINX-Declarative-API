@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import asyncio
 
+import httpx
 import pytest
 from nicegui import ui
 from nicegui.testing import UserInteraction, user_simulation
 
-from app.store import RedisStore
+from app.store import RedisStore, resolve_output_submission_timeout
 from app.ui.shell import mount_spa_page
 
 
@@ -32,6 +33,7 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
         await user.should_see("NGINX Declarative Studio")
         await user.should_see("Output Profiles")
         await user.should_not_see("Output Profiles (.output)")
+        await user.should_not_see("Compose Full JSON")
         await user.should_see("Profiles")
 
         # Verify every left-menu entry across Output, Profiles, Deployments, and Composer has a contextual help tooltip
@@ -44,13 +46,27 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
             assert btn_tooltips[0]._props.get("anchor") == "top middle"
             assert btn_tooltips[0]._props.get("self") == "bottom middle"
 
-        # Verify resizable horizontal splitter (unit=px) + independent Saved in Redis & Main Editor panes
+        # Verify resizable horizontal splitter (unit=px) + independent Available Entries & Main Editor panes
+        left_drawer = next(iter(user.find(ui.left_drawer).elements))
         splitter = next(el for el in user.find(ui.splitter).elements if "nd-workspace-splitter" in el._classes)
         assert splitter._props.get("unit") == "px"
         saved_panel = next(el for el in user.find(ui.column).elements if "nd-saved-panel" in el._classes)
         main_editor = next(el for el in user.find(ui.column).elements if "nd-main-editor" in el._classes)
-        assert any("Saved in Redis (0)" in str(getattr(c, "text", "")) for c in saved_panel.descendants())
-        assert not any("Saved in Redis" in str(getattr(c, "text", "")) for c in main_editor.descendants())
+        await user.should_not_see("Saved in Redis")
+        assert any("Available Entries (0)" in str(getattr(c, "text", "")) for c in saved_panel.descendants())
+        assert not any("Available Entries" in str(getattr(c, "text", "")) for c in main_editor.descendants())
+
+        # Pressing top-left 'menu' (three lines) hides BOTH left menu and 'Available Entries' column; pressing again restores both
+        menu_btn = next(b for b in user.find(ui.button).elements if b._props.get("icon") == "menu")
+        UserInteraction(user, {menu_btn}, ui.button).click()
+        assert left_drawer.value is False
+        assert saved_panel.visible is False
+        assert "nd-saved-collapsed" in splitter._classes
+
+        UserInteraction(user, {menu_btn}, ui.button).click()
+        assert left_drawer.value is True
+        assert saved_panel.visible is True
+        assert "nd-saved-collapsed" not in splitter._classes
 
         # Right side starts empty until a Saved in Redis entry is selected or 'Add' is clicked
         _assert_right_editor_empty(main_editor)
@@ -70,13 +86,40 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
         user.find(kind=ui.button, content="Save Output Profile to Redis").click()
         assert len(fake_store.list_outputs()) == 0
 
-        # Populate mandatory name and save Output Profile
+        # Populate mandatory name and UI-only Submission Timeout (for both NGINX One Console and NIM) and save Output Profile
+        target_toggle = next(
+            t for t in user.find(ui.toggle).elements if "nginxone" in (t.options if isinstance(t.options, dict) else {})
+        )
+        target_toggle.set_value("nginxone")
+        n1_timeout_inp = next(
+            num for num in user.find(ui.number).elements if num._props.get("label") == "Submission Timeout (s)"
+        )
+        assert int(n1_timeout_inp.value) == 120
+        n1_timeout_inp.set_value(180)
+
+        target_toggle2 = next(
+            t for t in user.find(ui.toggle).elements if "nginxone" in (t.options if isinstance(t.options, dict) else {})
+        )
+        target_toggle2.set_value("nms")
+        nim_timeout_inp = next(
+            num for num in user.find(ui.number).elements if num._props.get("label") == "Submission Timeout (s)"
+        )
+        assert int(nim_timeout_inp.value) == 120
+        nim_timeout_inp.set_value(240)
+
+        out_name_inp = next(inp for inp in user.find(ui.input).elements if inp._props.get("label") == "Profile Name *")
         out_name_inp.set_value("Production NIM Control Plane")
         user.find(kind=ui.button, content="Save Output Profile to Redis").click()
         await user.should_see("Update in Redis")
         outputs = fake_store.list_outputs()
         assert len(outputs) == 1
         assert outputs[0]["output"]["nms"]["synctime"] == 0
+        # UI timeout must NOT leak into the declarative .output payload
+        assert "timeout" not in outputs[0]["output"]
+        assert "nms_timeout" not in outputs[0]["output"]
+        assert "timeout" not in outputs[0]["output"]["nms"]
+        assert outputs[0]["ui_meta"] == {"nms_timeout": 240, "nginxone_timeout": 180, "submission_timeout": 240}
+        assert resolve_output_submission_timeout(outputs[0]) == 240.0
 
         # Toggle Dark / Light theme
         user.find(kind=ui.button, content="Light").click()
@@ -90,7 +133,7 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
             ("Authorization", "Authorization Profiles", "authorization", "Authorization Profile Name *", "jwt_admin_rbac"),
             ("Rate Limiting", "Rate Limiting Profiles", "rate_limit", "Rate Limit Zone Name *", "per_client_100rps"),
             ("DNS Resolvers", "DNS Resolver Profiles", "resolvers", "Resolver Profile Name *", "coredns_internal"),
-            ("WAF Policies", "F5 WAF Policies & Log Profiles", "waf", "WAF Policy Name * (must match policy.name in JSON)", "strict_api_waf"),
+            ("WAF Policies", "F5 WAF Policies & Log Profiles", "waf", "WAF Policy Name *", "strict_api_waf"),
             ("TLS", "TLS", "certificates", "TLS Asset Name * (referenced in HTTPS listener or mTLS profile)", "edge_tls_cert"),
             ("Cache Profiles", "Cache Profiles", "cache", "Cache Profile Name * (alphanumeric, '-', '_')", "edge_response_cache"),
             ("Log Profiles", "Log Profiles", "logging", "Log Profile Name * (alphanumeric, '-', '_')", "edge_http_log"),
@@ -122,11 +165,55 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
 
         # Navigate to API Gateway Builder: right side starts empty until Add is clicked
         user.find(kind=ui.button, content="API Gateway").click()
-        await user.should_see("Saved in Redis (0)")
+        await user.should_see("Available Entries (0)")
         _assert_right_editor_empty(main_editor)
         _click_sidebar_add(user, saved_panel)
         await user.should_see("API Gateway Builder")
         await user.should_see("Petstore Inventory API")
+
+        # Section 2: when Inline YAML/JSON/File Upload is selected, Source-of-Truth Auth Profile is hidden; shown only when Remote GitOps URL is selected
+        assert not any(
+            s._props.get("label") == "Source-of-Truth Auth Profile (Redis)" for s in user.find(ui.select).elements
+        )
+        oas_source_toggle = next(
+            t for t in user.find(ui.toggle).elements if "inline" in (t.options if isinstance(t.options, dict) else {})
+            and "Remote GitOps HTTP(S) URL" in str(t.options)
+        )
+        oas_source_toggle.set_value("url")
+        assert any(
+            s._props.get("label") == "Source-of-Truth Auth Profile (Redis)" for s in user.find(ui.select).elements
+        )
+        oas_source_toggle2 = next(
+            t for t in user.find(ui.toggle).elements if "inline" in (t.options if isinstance(t.options, dict) else {})
+            and "Remote GitOps HTTP(S) URL" in str(t.options)
+        )
+        oas_source_toggle2.set_value("inline")
+        assert not any(
+            s._props.get("label") == "Source-of-Truth Auth Profile (Redis)" for s in user.find(ui.select).elements
+        )
+
+        # Section 4a: Per-URI Client Authentication starts empty with "Attach Authentication Profile" button, matching Authorization & Rate Limiting
+        assert not any(
+            s._props.get("label") == "Authentication Profile" for s in user.find(ui.select).elements
+        )
+        user.find(kind=ui.button, content="Attach Authentication Profile").click()
+        auth_prof_sel = next(
+            s for s in user.find(ui.select).elements if s._props.get("label") == "Authentication Profile"
+        )
+        assert auth_prof_sel.value == ["corp_jwt_auth"]
+        auth_row_del_btn = next(
+            b for b in auth_prof_sel.parent_slot.parent.descendants()
+            if isinstance(b, ui.button) and b._props.get("icon") == "delete_outline"
+        )
+        UserInteraction(user, {auth_row_del_btn}, ui.button).click()
+        assert not any(
+            s._props.get("label") == "Authentication Profile" for s in user.find(ui.select).elements
+        )
+        user.find(kind=ui.button, content="Attach Authentication Profile").click()
+        auth_prof_sel2 = next(
+            s for s in user.find(ui.select).elements if s._props.get("label") == "Authentication Profile"
+        )
+        assert auth_prof_sel2.value == ["corp_jwt_auth"]
 
         agw_name_inp = next(inp for inp in user.find(ui.input).elements if inp._props.get("label") == "Deployment Name *")
         assert agw_name_inp.value == ""
@@ -156,12 +243,16 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
         agw_name_inp.set_value("Petstore API Gateway")
         user.find(kind=ui.button, content="Save Deployment to Redis").click()
         await user.should_see("Update Deployment")
-        await user.should_see("Saved in Redis (1)")
-        assert len(fake_store.list_deployments("api_gateway")) == 1
+        await user.should_see("Available Entries (1)")
+        saved_agw = fake_store.list_deployments("api_gateway")
+        assert len(saved_agw) == 1
+        assert saved_agw[0]["declaration"]["http"]["servers"][0]["locations"][0]["apigateway"]["authentication"]["client"] == [
+            {"profile": "corp_jwt_auth"}
+        ]
 
         # Navigate to Reverse Proxy / LB Builder: right side starts empty until Add is clicked
         user.find(kind=ui.button, content="Reverse Proxy / LB").click()
-        await user.should_see("Saved in Redis (0)")
+        await user.should_see("Available Entries (0)")
         _assert_right_editor_empty(main_editor)
         _click_sidebar_add(user, saved_panel)
         await user.should_see("Reverse Proxy & Load Balancer Builder")
@@ -170,7 +261,7 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
         rp_name_inp.set_value("Web App Reverse Proxy & Load Balancer")
         user.find(kind=ui.button, content="Save Deployment to Redis").click()
         await user.should_see("Update Deployment")
-        await user.should_see("Saved in Redis (1)")
+        await user.should_see("Available Entries (1)")
         assert len(fake_store.list_deployments("reverse_proxy")) == 1
 
         # Also add a Stream Log Profile with a bundled custom log_format, then attach it in Stream (TCP / UDP)
@@ -193,10 +284,52 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
 
         # Navigate to Stream (TCP / UDP) Builder: right side starts empty until Add is clicked
         user.find(kind=ui.button, content="Stream (TCP / UDP)").click()
-        await user.should_see("Saved in Redis (0)")
+        await user.should_see("Available Entries (0)")
         _assert_right_editor_empty(main_editor)
         _click_sidebar_add(user, saved_panel)
         await user.should_see("Stream Servers Builder (TCP / UDP)")
+
+        # Verify Stream Upstream & Stream Listener snippet expansions stay open when toggling modes
+        up_snip_exp = next(
+            el for el in user.find(ui.expansion).elements
+            if el._props.get("label") == "Load Balancing Algorithm / Upstream Snippet (optional)"
+        )
+        assert up_snip_exp.value is False
+        up_snip_exp.open()
+        assert up_snip_exp.value is True
+        for mode_val, expected_label in [
+            ("inline", "Stream Upstream Directives"),
+            ("url", "Snippet Source of Truth URL *"),
+            ("none", None),
+        ]:
+            up_snip_toggle = next(
+                t for t in up_snip_exp.descendants() if isinstance(t, ui.toggle)
+            )
+            up_snip_toggle.set_value(mode_val)
+            assert up_snip_exp.value is True
+            if expected_label:
+                await user.should_see(expected_label)
+
+        srv_snip_exp = next(
+            el for el in user.find(ui.expansion).elements
+            if el._props.get("label") == "Stream Timeouts, UDP Responses & Custom Snippet (optional)"
+        )
+        assert srv_snip_exp.value is False
+        srv_snip_exp.open()
+        assert srv_snip_exp.value is True
+        for mode_val, expected_label in [
+            ("inline", "Stream Server Directives"),
+            ("url", "Snippet Source of Truth URL *"),
+            ("none", None),
+        ]:
+            srv_snip_toggle = next(
+                t for t in srv_snip_exp.descendants() if isinstance(t, ui.toggle)
+            )
+            srv_snip_toggle.set_value(mode_val)
+            assert srv_snip_exp.value is True
+            if expected_label:
+                await user.should_see(expected_label)
+
         stream_log_selects = [
             s for s in user.find(ui.select).elements if s._props.get("label") == "Stream Log Profile (from Redis)"
         ]
@@ -209,14 +342,14 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
         st_name_inp.set_value("TCP & UDP Stream Load Balancer")
         user.find(kind=ui.button, content="Save Deployment to Redis").click()
         await user.should_see("Update Deployment")
-        await user.should_see("Saved in Redis (1)")
+        await user.should_see("Available Entries (1)")
         saved_stream_deps = fake_store.list_deployments("stream")
         assert len(saved_stream_deps) == 1
         assert saved_stream_deps[0]["declaration"]["layer4"]["servers"][0]["log"]["access"]["format"] == "custom_telemetry"
         assert saved_stream_deps[0]["declaration"]["layer4"]["servers"][1]["log"]["access"]["format"] == "custom_telemetry"
         assert saved_stream_deps[0]["declaration"]["layer4"]["logformats"][0]["name"] == "custom_telemetry"
 
-        # Click delete inside "Saved in Redis (1)" -> confirmation dialog -> Delete returns right side to empty!
+        # Click delete inside "Available Entries (1)" -> confirmation dialog -> Delete returns right side to empty!
         del_btn = next(
             b for b in saved_panel.descendants() if isinstance(b, ui.button) and b._props.get("icon") == "delete_outline"
         )
@@ -228,7 +361,7 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
         UserInteraction(user, {del_btn}, ui.button).click()
         await user.should_see("Confirm Deletion")
         user.find(kind=ui.button, content="Delete").click()
-        await user.should_see("Saved in Redis (0)")
+        await user.should_see("Available Entries (0)")
         assert len(fake_store.list_deployments("stream")) == 0
         _assert_right_editor_empty(main_editor)
 
@@ -237,15 +370,17 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
         st_name_inp2 = next(inp for inp in user.find(ui.input).elements if inp._props.get("label") == "Deployment Name *")
         st_name_inp2.set_value("TCP & UDP Stream Load Balancer")
         user.find(kind=ui.button, content="Save Deployment to Redis").click()
-        await user.should_see("Saved in Redis (1)")
+        await user.should_see("Available Entries (1)")
 
         # Navigate to Composer: right side starts empty until Add is clicked; mandatory empty name; saves to Redis
         user.find(kind=ui.button, content="Saved & Full Composer").click()
-        await user.should_see("Saved in Redis (0)")
+        await user.should_see("Available Entries (0)")
         _assert_right_editor_empty(main_editor)
 
         _click_sidebar_add(user, saved_panel)
         await user.should_see("Full Declaration Composer")
+        await user.should_not_see(".output")
+        await user.should_not_see(".declaration")
         comp_name_inp = next(
             inp for inp in user.find(ui.input).elements if inp._props.get("label") == "Profile / Composer Name *"
         )
@@ -256,9 +391,41 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
         comp_name_inp.set_value("Prod Edge Full Config")
         user.find(kind=ui.button, content="Save Composer to Redis").click()
         await user.should_see("Update Composer")
-        await user.should_see("Saved in Redis (1)")
+        await user.should_see("Available Entries (1)")
         assert len(fake_store.list_compositions()) == 1
         assert not any("ID:" in str(getattr(c, "text", "")) for c in saved_panel.descendants())
+
+        # Verify pushing Composer to /v5.7/config uses the Output Profile's UI-internal Submission Timeout (240s)
+        captured_timeouts: list[Any] = []
+
+        class _MockTimeoutClient:
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                captured_timeouts.append(kwargs.get("timeout"))
+
+            async def __aenter__(self) -> "_MockTimeoutClient":
+                return self
+
+            async def __aexit__(self, *args: Any) -> None:
+                return None
+
+            async def request(self, method: str, url: str, json: Any = None) -> Any:
+                raise httpx.ReadTimeout("WAF policy compilation still in progress")
+
+        orig_async_client = httpx.AsyncClient
+        httpx.AsyncClient = _MockTimeoutClient  # type: ignore[assignment]
+        try:
+            push_exp = next(
+                el
+                for el in user.find(ui.expansion).elements
+                if "Submit Directly" in str(el._props.get("label") or "")
+            )
+            push_exp.open()
+            user.find(kind=ui.button, content="Push to /v5.7/config").click()
+            await asyncio.sleep(0.1)
+            assert captured_timeouts == [240.0]
+            await user.should_see("Communication timeout after 240s")
+        finally:
+            httpx.AsyncClient = orig_async_client  # type: ignore[assignment]
         await asyncio.sleep(0.05)
 
 
@@ -322,7 +489,7 @@ async def test_stream_builder_upstream_rename_and_delete_keeps_listeners_synced(
         )
         dep_name_input.set_value("Sample DNS LB")
         user.find(kind=ui.button, content="Save Deployment to Redis").click()
-        await user.should_see("Saved in Redis (1)")
+        await user.should_see("Available Entries (1)")
 
         saved = fake_store.list_deployments("stream")
         assert len(saved) == 1

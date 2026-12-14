@@ -200,7 +200,7 @@ def render_rplb_view(
                         shell_refs["form_col"] = ui.column().classes("w-full gap-4")
                     with ui.column().classes("w-[380px] 2xl:w-[440px] max-xl:w-full shrink-0"):
                         shell_refs["preview"] = LiveJsonPanel(
-                            title="Live .declaration JSON",
+                            title="Live Declaration JSON",
                             is_dark_getter=is_dark_getter,
                             register_editor=register_editor,
                             height_class="h-[560px]",
@@ -427,7 +427,7 @@ def render_rplb_view(
                 # ---------------- HTTP UPSTREAMS ----------------
                 with ui.card().classes("nd-card w-full p-5 gap-3"):
                     with ui.row().classes("w-full items-center justify-between"):
-                        ui.label("1. HTTP Upstream Pools (.declaration.http.upstreams[])").classes(
+                        ui.label("1. HTTP Upstream Pools").classes(
                             "text-sm font-bold uppercase tracking-wider text-emerald-500"
                         )
                         ui.button(
@@ -930,7 +930,7 @@ def render_rplb_view(
                                                 },
                                             )
                                             with ui.row().classes("w-full items-center justify-between"):
-                                                ui.label("Request Headers (to_server.set)").classes("text-xs font-semibold")
+                                                ui.label("Request Headers").classes("text-xs font-semibold")
                                                 ui.button(
                                                     "Add Request Header",
                                                     icon="add",
@@ -966,7 +966,7 @@ def render_rplb_view(
                                                     ).props("flat dense round size=xs color=negative")
 
                                             with ui.row().classes("w-full items-center justify-between"):
-                                                ui.label("Response Headers (to_client.add)").classes("text-xs font-semibold")
+                                                ui.label("Response Headers").classes("text-xs font-semibold")
                                                 ui.button(
                                                     "Add Response Header",
                                                     icon="add",

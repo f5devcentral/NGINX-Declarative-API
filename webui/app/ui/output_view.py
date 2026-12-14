@@ -38,12 +38,14 @@ def _default_output_form() -> dict[str, Any]:
         "nms_password": "changeme",
         "nms_instancegroup": "prod-edge-group",
         "nms_synctime": 0,
+        "nms_timeout": 120,
         "nms_modules": ["ngx_http_js_module"],
         "n1_url": "https://console.nginxlab.net",
         "n1_namespace": "production",
         "n1_token": "api-token-placeholder",
         "n1_configsyncgroup": "edge-sync-group",
         "n1_synctime": 0,
+        "n1_timeout": 120,
         "n1_modules": ["ngx_http_js_module"],
         "license_enabled": False,
         "license_endpoint": "product.connect.nginx.com",
@@ -128,7 +130,7 @@ def render_output_profiles_view(
                         shell_refs["editor_container"] = ui.column().classes("w-full gap-3")
                     with ui.column().classes("w-[380px] 2xl:w-[430px] max-xl:w-full shrink-0"):
                         shell_refs["preview"] = LiveJsonPanel(
-                            title="Live .output JSON",
+                            title="Live Output Profile JSON",
                             is_dark_getter=is_dark_getter,
                             register_editor=register_editor,
                             height_class="h-[480px]",
@@ -157,9 +159,11 @@ def render_output_profiles_view(
 
     def _load_record(rec: dict[str, Any]) -> None:
         out = rec.get("output") or {}
+        ui_meta = rec.get("ui_meta") or {}
         nms = out.get("nms") or {}
         n1 = out.get("nginxone") or {}
         lic = out.get("license")
+        fallback_timeout = int(ui_meta.get("submission_timeout") or 120)
         form.update(
             {
                 "id": rec["id"],
@@ -172,12 +176,14 @@ def render_output_profiles_view(
                 "nms_password": nms.get("password", ""),
                 "nms_instancegroup": nms.get("instancegroup", ""),
                 "nms_synctime": int(nms.get("synctime") or 0),
+                "nms_timeout": int(ui_meta.get("nms_timeout") or fallback_timeout),
                 "nms_modules": list(nms.get("modules") or []),
                 "n1_url": n1.get("url", "https://console.nginxlab.net"),
                 "n1_namespace": n1.get("namespace", ""),
                 "n1_token": n1.get("token", ""),
                 "n1_configsyncgroup": n1.get("configsyncgroup", ""),
                 "n1_synctime": int(n1.get("synctime") or 0),
+                "n1_timeout": int(ui_meta.get("nginxone_timeout") or fallback_timeout),
                 "n1_modules": list(n1.get("modules") or []),
                 "license_enabled": bool(lic),
                 "license_endpoint": (lic or {}).get("endpoint", "product.connect.nginx.com"),
@@ -200,10 +206,18 @@ def render_output_profiles_view(
             return
         try:
             compiled = _compile_current()
+            nms_timeout = max(1, int(form.get("nms_timeout") or 120))
+            n1_timeout = max(1, int(form.get("n1_timeout") or 120))
+            active_timeout = nms_timeout if form["type"] == "nms" else n1_timeout
             saved = store.save_output(
                 name=form["name"],
                 output_data=compiled,
                 description=form["description"],
+                ui_meta={
+                    "nms_timeout": nms_timeout,
+                    "nginxone_timeout": n1_timeout,
+                    "submission_timeout": active_timeout,
+                },
                 output_id=form["id"] or None,
             )
             form["id"] = saved["id"]
@@ -313,7 +327,7 @@ def render_output_profiles_view(
                 # Target Control Plane & Execution Mode
                 with ui.row().classes("w-full items-center justify-between gap-4 flex-wrap"):
                     with ui.column().classes("gap-1"):
-                        ui.label("Target Control Plane (.output.type)").classes("text-xs font-semibold nd-muted")
+                        ui.label("Target Control Plane").classes("text-xs font-semibold nd-muted")
                         def _on_type_change(e: Any) -> None:
                             form["type"] = e.value
                             _rebuild_form_area()
@@ -321,17 +335,17 @@ def render_output_profiles_view(
 
                         ui.toggle(
                             {
-                                "nms": "NGINX Instance Manager (nms)",
-                                "nginxone": "NGINX One Console (nginxone)",
+                                "nms": "NGINX Instance Manager",
+                                "nginxone": "NGINX One Console",
                             },
                             value=form["type"],
                             on_change=_on_type_change,
                         ).props("no-caps unelevated toggle-color=primary").tooltip(
-                            "Select which F5 NGINX control plane receives the generated configuration: NIM 2.22+ ('nms') or SaaS NGINX One Console ('nginxone')."
+                            "Select which F5 NGINX control plane receives the generated configuration: NIM 2.22+ or SaaS NGINX One Console."
                         )
 
                     ui.switch(
-                        "Synchronous Execution (.output.synchronous)",
+                        "Synchronous Execution",
                         value=form["synchronous"],
                         on_change=lambda e: (form.update({"synchronous": bool(e.value)}), _refresh_preview()),
                     ).tooltip(
@@ -341,7 +355,7 @@ def render_output_profiles_view(
                 # Control-Plane Specific Parameters
                 if form["type"] == "nms":
                     with ui.column().classes("w-full nd-subcard p-4 gap-3"):
-                        ui.label("NGINX Instance Manager Settings (.output.nms)").classes("text-xs font-bold uppercase tracking-wider text-emerald-500")
+                        ui.label("NGINX Instance Manager Settings").classes("text-xs font-bold uppercase tracking-wider text-emerald-500")
                         with ui.row().classes("w-full gap-3"):
                             ui.input(
                                 "NIM Base URL *",
@@ -386,13 +400,22 @@ def render_output_profiles_view(
                                     form.update({"nms_synctime": int(e.value or 0)}),
                                     _refresh_preview(),
                                 ),
-                            ).props("outlined dense").classes("w-48").tooltip(
+                            ).props("outlined dense").classes("w-44").tooltip(
                                 "Polling interval in seconds to re-sync remote Source-of-Truth URLs (OpenAPI, WAF, TLS). Set to 0 (default) to disable periodic polling (e.g. 0, 30, 60)."
+                            )
+                            ui.number(
+                                "Submission Timeout (s)",
+                                min=5,
+                                step=10,
+                                value=form["nms_timeout"],
+                                on_change=lambda e: form.update({"nms_timeout": max(1, int(e.value or 120))}),
+                            ).props("outlined dense").classes("w-44").tooltip(
+                                "UI-internal timeout in seconds before giving up when pushing a full declaration to NGINX Instance Manager (increase e.g. to 120–300s when compiling WAF policies; excluded from declarative JSON)."
                             )
 
                         ui.select(
                             options=COMMON_NGINX_MODULES,
-                            label="Dynamic NGINX Modules (.output.nms.modules)",
+                            label="Dynamic NGINX Modules",
                             multiple=True,
                             value=form["nms_modules"],
                             new_value_mode="add-unique",
@@ -402,7 +425,7 @@ def render_output_profiles_view(
                         )
                 else:
                     with ui.column().classes("w-full nd-subcard p-4 gap-3"):
-                        ui.label("NGINX One Console Settings (.output.nginxone)").classes("text-xs font-bold uppercase tracking-wider text-sky-500")
+                        ui.label("NGINX One Console Settings").classes("text-xs font-bold uppercase tracking-wider text-sky-500")
                         with ui.row().classes("w-full gap-3"):
                             ui.input(
                                 "NGINX One Console URL *",
@@ -448,13 +471,22 @@ def render_output_profiles_view(
                                     form.update({"n1_synctime": int(e.value or 0)}),
                                     _refresh_preview(),
                                 ),
-                            ).props("outlined dense").classes("w-48").tooltip(
+                            ).props("outlined dense").classes("w-44").tooltip(
                                 "Polling interval in seconds to re-sync remote Source-of-Truth URLs (OpenAPI, WAF, TLS). Set to 0 (default) to disable periodic polling (e.g. 0, 30, 60)."
+                            )
+                            ui.number(
+                                "Submission Timeout (s)",
+                                min=5,
+                                step=10,
+                                value=form["n1_timeout"],
+                                on_change=lambda e: form.update({"n1_timeout": max(1, int(e.value or 120))}),
+                            ).props("outlined dense").classes("w-44").tooltip(
+                                "UI-internal timeout in seconds before giving up when pushing a full declaration to NGINX One Console (increase e.g. to 120–300s when compiling WAF policies; excluded from declarative JSON)."
                             )
 
                         ui.select(
                             options=COMMON_NGINX_MODULES,
-                            label="Dynamic NGINX Modules (.output.nginxone.modules)",
+                            label="Dynamic NGINX Modules",
                             multiple=True,
                             value=form["n1_modules"],
                             new_value_mode="add-unique",
@@ -463,7 +495,7 @@ def render_output_profiles_view(
                             "Dynamic modules loaded in nginx.conf via load_module (e.g. ngx_http_js_module, ngx_http_oidc_module)."
                         )
 
-                # NGINX Plus Subscription Licensing (.output.license)
+                # NGINX Plus Subscription Licensing
                 with ui.column().classes("w-full nd-subcard p-4 gap-3"):
                     def _toggle_license(e: Any) -> None:
                         form["license_enabled"] = bool(e.value)
@@ -471,7 +503,7 @@ def render_output_profiles_view(
                         _refresh_preview()
 
                     ui.switch(
-                        "Configure NGINX Plus Subscription Reporting (.output.license)",
+                        "Configure NGINX Plus Subscription Reporting",
                         value=form["license_enabled"],
                         on_change=_toggle_license,
                     ).tooltip(
@@ -498,7 +530,7 @@ def render_output_profiles_view(
 
                         with ui.row().classes("w-full gap-3 items-center"):
                             ui.checkbox(
-                                "Verify TLS (ssl_verify)",
+                                "Verify TLS",
                                 value=form["license_ssl_verify"],
                                 on_change=lambda e: (
                                     form.update({"license_ssl_verify": bool(e.value)}),
@@ -508,7 +540,7 @@ def render_output_profiles_view(
                                 "Validate the TLS server certificate of the usage reporting endpoint (recommended: enabled)."
                             )
                             ui.checkbox(
-                                "180-Day Grace Period (grace_period)",
+                                "180-Day Grace Period",
                                 value=form["license_grace_period"],
                                 on_change=lambda e: (
                                     form.update({"license_grace_period": bool(e.value)}),

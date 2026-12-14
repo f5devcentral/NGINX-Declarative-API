@@ -12,7 +12,7 @@ from app.builder import (
     compose_full_declaration,
     resolve_deployment_declaration,
 )
-from app.store import RedisStore
+from app.store import RedisStore, resolve_output_submission_timeout
 from app.ui.theme import (
     LiveJsonPanel,
     copy_to_clipboard,
@@ -27,7 +27,6 @@ def render_deployments_view(
     store: RedisStore,
     selected_deployment_id: str,
     on_edit_deployment: Callable[[dict[str, Any]], None],
-    on_navigate: Callable[[str], None],
     on_data_changed: Callable[[], None],
     is_dark_getter: Callable[[], bool],
     register_editor: Callable[[Any], None],
@@ -96,7 +95,7 @@ def render_deployments_view(
             with right_pane:
                 page_title_bar(
                     title="Full Declaration Composer",
-                    subtitle="Combine any persisted Deployment (.declaration) with an Output Profile (.output) to generate and save a complete v5.7 ConfigDeclaration.",
+                    subtitle="Combine any persisted Deployment with an Output Profile to generate and save a complete v5.7 declaration.",
                     icon="rocket_launch",
                     actions=_render_actions,
                 )
@@ -104,7 +103,7 @@ def render_deployments_view(
                     shell_refs["left_col"] = ui.column().classes("flex-1 min-w-[340px] gap-4")
                     with ui.column().classes("w-[400px] 2xl:w-[460px] max-xl:w-full shrink-0"):
                         shell_refs["preview"] = LiveJsonPanel(
-                            title="Full v5.7 ConfigDeclaration JSON",
+                            title="Full v5.7 Declaration JSON",
                             is_dark_getter=is_dark_getter,
                             register_editor=register_editor,
                             height_class="h-[540px]",
@@ -160,17 +159,24 @@ def render_deployments_view(
                 build_and_validate_output(out_rec["output"]),
                 resolve_deployment_declaration(dep_rec, store),
             )
+            timeout_s = resolve_output_submission_timeout(out_rec)
             base = composer_state["dapi_url"].rstrip("/")
             cuid = composer_state["config_uid"].strip()
             url = f"{base}/v5.7/config/{cuid}" if cuid else f"{base}/v5.7/config"
             method = "PATCH" if cuid else "POST"
 
-            async with httpx.AsyncClient(timeout=20.0) as client:
+            async with httpx.AsyncClient(timeout=timeout_s) as client:
                 resp = await client.request(method, url, json=full_json)
             if resp.status_code < 400:
                 ui.notify(f"{method} {url} succeeded (HTTP {resp.status_code})", type="positive")
             else:
                 ui.notify(f"DAPI returned HTTP {resp.status_code}: {resp.text[:160]}", type="warning")
+        except httpx.TimeoutException:
+            ui.notify(
+                f"Communication timeout after {int(resolve_output_submission_timeout(out_rec))}s waiting for NGINX Declarative API / control plane. "
+                "Increase Submission Timeout in the Output Profile if WAF policies are compiling.",
+                type="negative",
+            )
         except Exception as exc:
             ui.notify(f"Could not reach NGINX Declarative API: {exc}", type="negative")
 
@@ -284,7 +290,7 @@ def render_deployments_view(
             container=saved_container,
             section_subtitle="Full Declaration Composers — select or click Add",
             entries=entries,
-            empty_message="No composers saved in Redis yet. Click Add above to combine an Output Profile and a Deployment.",
+            empty_message="No composers stored in Redis yet. Click Add above to combine an Output Profile and a Deployment.",
             on_add=_on_add,
             add_tooltip="Add a new Composer",
         )
@@ -316,7 +322,7 @@ def render_deployments_view(
 
         with left_col:
             with ui.card().classes("nd-card w-full p-5 gap-3"):
-                ui.label("Full Declarative JSON Composer (.output + .declaration)").classes(
+                ui.label("Full Declarative JSON Composer").classes(
                     "text-sm font-bold uppercase tracking-wider text-emerald-500"
                 )
                 with ui.row().classes("w-full gap-3 flex-wrap"):
@@ -348,7 +354,7 @@ def render_deployments_view(
                             _refresh_composer_preview(),
                         ),
                     ).props("outlined dense").classes("flex-1 min-w-[220px]").tooltip(
-                        "Choose a persisted Output Profile (.output) defining the target NGINX Instance Manager or NGINX One Console control plane."
+                        "Choose a persisted Output Profile defining the target NGINX Instance Manager or NGINX One Console control plane."
                     )
 
                     ui.select(
@@ -361,7 +367,7 @@ def render_deployments_view(
                             _refresh_composer_preview(),
                         ),
                     ).props("outlined dense").classes("flex-1 min-w-[220px]").tooltip(
-                        "Choose a persisted API Gateway, Reverse Proxy / LB, or Stream deployment (.declaration) stored in Redis."
+                        "Choose a persisted API Gateway, Reverse Proxy / LB, or Stream deployment stored in Redis."
                     )
                     if selected_dep_rec is not None:
                         ui.button(
@@ -376,11 +382,11 @@ def render_deployments_view(
                 with ui.column().classes("w-full nd-subcard p-3 gap-2"):
                     ui.label("Programmatic REST API Endpoints").classes("text-xs font-semibold nd-muted")
                     _endpoint_copy_row(
-                        label=".output JSON",
+                        label="Output Profile JSON",
                         path=f"/api/v1/outputs/{oid}/declaration",
                     )
                     _endpoint_copy_row(
-                        label=".declaration JSON",
+                        label="Deployment JSON",
                         path=f"/api/v1/deployments/{did}/declaration",
                     )
                     _endpoint_copy_row(

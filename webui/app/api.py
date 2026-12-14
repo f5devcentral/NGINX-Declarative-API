@@ -20,7 +20,7 @@ from app.builder import (
 )
 from app.openapi_validator import validate_openapi_source
 from app.schemas_v57 import Declaration, validate_declaration_semantics
-from app.store import PROFILE_CATEGORIES, RedisStore
+from app.store import PROFILE_CATEGORIES, RedisStore, resolve_output_submission_timeout
 
 
 def get_store(request: Request) -> RedisStore:
@@ -52,6 +52,10 @@ class OutputProfileUpsert(BaseModel):
     name: str = Field(..., min_length=1, description="Display name of the output profile")
     description: str = Field(default="", description="Optional notes")
     output: dict[str, Any] = Field(..., description="Declarative .output object (nms or nginxone)")
+    ui_meta: Optional[dict[str, Any]] = Field(
+        default=None,
+        description="Optional UI-internal metadata (such as submission timeout) excluded from .output",
+    )
 
 
 class ReusableProfileUpsert(BaseModel):
@@ -144,6 +148,7 @@ def create_output_profile(
         name=body.name,
         output_data=clean_output,
         description=body.description,
+        ui_meta=body.ui_meta,
         output_id=body.id,
     )
 
@@ -171,6 +176,7 @@ def update_output_profile(
         name=body.name,
         output_data=clean_output,
         description=body.description,
+        ui_meta=body.ui_meta,
         output_id=output_id,
     )
 
@@ -458,6 +464,8 @@ def publish_full_declaration_to_dapi(
     store: RedisStore = Depends(get_store),
 ) -> dict[str, Any]:
     full_json = _assemble_full_declaration(output_id=req.output_id, deployment_id=req.deployment_id, store=store)
+    out_rec = _guard_redis(store.get_output, req.output_id)
+    timeout_s = resolve_output_submission_timeout(out_rec)
     base_url = (req.dapi_url or store.settings.dapi_base_url).rstrip("/")
     target_url = (
         f"{base_url}/v5.7/config/{req.config_uid.strip()}"
@@ -467,7 +475,7 @@ def publish_full_declaration_to_dapi(
     method = "PATCH" if (req.config_uid and req.config_uid.strip()) else "POST"
 
     try:
-        resp = httpx.request(method, target_url, json=full_json, timeout=20.0)
+        resp = httpx.request(method, target_url, json=full_json, timeout=timeout_s)
         try:
             resp_body: Any = resp.json()
         except Exception:
@@ -479,6 +487,11 @@ def publish_full_declaration_to_dapi(
             "status_code": resp.status_code,
             "response": resp_body,
         }
+    except httpx.TimeoutException as exc:
+        raise HTTPException(
+            status_code=504,
+            detail=f"Submission to NGINX Declarative API at {target_url} timed out after {int(timeout_s)}s: {exc}",
+        ) from exc
     except Exception as exc:
         raise HTTPException(
             status_code=502,

@@ -130,8 +130,9 @@ def default_apigw_state() -> dict[str, Any]:
             "enforce_response_codes": True,
         },
         "authentication": {
+            "attached": False,
             "client_profiles": [],
-            "enforce_on_paths": False,
+            "enforce_on_paths": True,
             "paths": [],
         },
         "authorization_rules": [],
@@ -277,7 +278,7 @@ def render_apigw_view(
                         shell_refs["form_col"] = ui.column().classes("w-full gap-4")
                     with ui.column().classes("w-[380px] 2xl:w-[440px] max-xl:w-full shrink-0"):
                         shell_refs["preview"] = LiveJsonPanel(
-                            title="Live .declaration JSON",
+                            title="Live Declaration JSON",
                             is_dark_getter=is_dark_getter,
                             register_editor=register_editor,
                             height_class="h-[560px]",
@@ -480,7 +481,7 @@ def render_apigw_view(
                         value=state["server_name"],
                         on_change=lambda e: (state.update({"server_name": e.value}), _refresh_preview()),
                     ).props("outlined dense").classes("w-56").tooltip(
-                        "Internal NGINX server block identifier (.declaration.http.servers[].name; alphanumeric, '-', '_', e.g. petstore_apigw)."
+                        "Internal NGINX server block identifier (alphanumeric, '-', '_', e.g. petstore_apigw)."
                     )
                     ui.input(
                         "Virtual Host FQDNs (comma-separated)",
@@ -606,22 +607,23 @@ def render_apigw_view(
                         "Provide an OpenAPI 2.0–3.2 YAML/JSON contract inline (or via file upload) or reference a remote GitOps HTTP(S) URL."
                     )
 
-                    sauth_opts = {"": "(None - Public Source)"} | {a: a for a in server_auth_names}
-                    ui.select(
-                        options=sauth_opts,
-                        label="Source-of-Truth Auth Profile (Redis)",
-                        value=(
-                            state["openapi_server_auth_profile"]
-                            if state["openapi_server_auth_profile"] in sauth_opts
-                            else ""
-                        ),
-                        on_change=lambda e: (
-                            state.update({"openapi_server_auth_profile": e.value or ""}),
-                            _refresh_preview(),
-                        ),
-                    ).props("outlined dense").classes("w-64").tooltip(
-                        "Optional Upstream/SoT authentication profile from Redis used by the Declarative API when fetching protected OpenAPI URLs."
-                    )
+                    if state["openapi_source_type"] == "url":
+                        sauth_opts = {"": "(None - Public Source)"} | {a: a for a in server_auth_names}
+                        ui.select(
+                            options=sauth_opts,
+                            label="Source-of-Truth Auth Profile (Redis)",
+                            value=(
+                                state["openapi_server_auth_profile"]
+                                if state["openapi_server_auth_profile"] in sauth_opts
+                                else ""
+                            ),
+                            on_change=lambda e: (
+                                state.update({"openapi_server_auth_profile": e.value or ""}),
+                                _refresh_preview(),
+                            ),
+                        ).props("outlined dense").classes("w-64").tooltip(
+                            "Optional Upstream/SoT authentication profile from Redis used by the Declarative API when fetching protected OpenAPI URLs."
+                        )
 
                 if state["openapi_source_type"] == "inline":
                     ui.upload(
@@ -719,7 +721,7 @@ def render_apigw_view(
                 enf = state["enforcement"]
                 with ui.row().classes("w-full gap-3 items-center"):
                     ui.input(
-                        "Fallback / Override Upstream Destination URL (api_gateway.server_url)",
+                        "Fallback / Override Upstream Destination URL",
                         placeholder="https://backend.internal.example.com:8443",
                         value=state["server_url"],
                         on_change=lambda e: (state.update({"server_url": e.value}), _refresh_preview()),
@@ -727,7 +729,7 @@ def render_apigw_view(
                         "Optional backend base URL overriding or supplying the OpenAPI 'servers' block (e.g. https://inventory.internal.example.com:8443)."
                     )
                     ui.switch(
-                        "Strip Location Base URI (strip_uri)",
+                        "Strip Location Base URI",
                         value=enf["strip_uri"],
                         on_change=lambda e: (enf.update({"strip_uri": bool(e.value)}), _refresh_preview()),
                     ).tooltip(
@@ -736,25 +738,25 @@ def render_apigw_view(
 
                 with ui.element("div").classes("grid grid-cols-2 max-md:grid-cols-1 gap-3 w-full"):
                     _enforcement_tile(
-                        title="Enforce HTTP Methods (enforce_methods)",
+                        title="Enforce HTTP Methods",
                         desc="Restricts each OpenAPI endpoint strictly to documented HTTP methods via limit_except.",
                         value=enf["enforce_methods"],
                         on_toggle=lambda v: (enf.update({"enforce_methods": v}), _refresh_preview()),
                     )
                     _enforcement_tile(
-                        title="Enforce Request Bodies & Schemas (enforce_bodies · v5.7)",
+                        title="Enforce Request Bodies & Schemas (v5.7)",
                         desc="Validates required bodies, Content-Type, and JSON/form/text schemas via auto-generated njs.",
                         value=enf["enforce_bodies"],
                         on_toggle=lambda v: (enf.update({"enforce_bodies": v}), _refresh_preview()),
                     )
                     _enforcement_tile(
-                        title="Enforce Query & Header Parameters (enforce_parameters)",
+                        title="Enforce Query & Header Parameters",
                         desc="Rejects requests missing mandatory query/header parameters or violating enum constraints.",
                         value=enf["enforce_parameters"],
                         on_toggle=lambda v: (enf.update({"enforce_parameters": v}), _refresh_preview()),
                     )
                     _enforcement_tile(
-                        title="Enforce Upstream Response Codes (enforce_response_codes · v5.7)",
+                        title="Enforce Upstream Response Codes (v5.7)",
                         desc="Masks undocumented upstream HTTP status codes via proxy_intercept_errors.",
                         value=enf["enforce_response_codes"],
                         on_toggle=lambda v: (enf.update({"enforce_response_codes": v}), _refresh_preview()),
@@ -767,42 +769,87 @@ def render_apigw_view(
                 )
 
                 # 4a. Client Authentication
+                auth_cfg = state["authentication"]
+                is_auth_attached = bool(auth_cfg.get("attached") or auth_cfg.get("client_profiles"))
+
+                def _attach_client_auth(ac: dict[str, Any] = auth_cfg) -> None:
+                    cur_selected = [p for p in (ac.get("client_profiles") or []) if p in client_auth_names]
+                    if not (ac.get("attached") or cur_selected):
+                        ac["attached"] = True
+                        ac["enforce_on_paths"] = bool(ac.get("enforce_on_paths", True))
+                        ac["paths"] = list(ac.get("paths") or [])
+                        ac["client_profiles"] = [client_auth_names[0]] if client_auth_names else []
+                    else:
+                        next_prof = next((p for p in client_auth_names if p not in cur_selected), None)
+                        if next_prof:
+                            ac["client_profiles"] = cur_selected + [next_prof]
+                    _rebuild_form()
+                    _refresh_preview()
+
                 with ui.column().classes("w-full nd-subcard p-4 gap-2"):
-                    ui.label("Per-URI Client Authentication").classes("text-xs font-bold uppercase nd-muted")
-                    with ui.row().classes("w-full gap-3 items-center"):
-                        ui.select(
-                            options=client_auth_names,
-                            label="Client Authentication Profiles (JWT / OIDC / mTLS)",
-                            multiple=True,
-                            value=[p for p in state["authentication"]["client_profiles"] if p in client_auth_names],
-                            on_change=lambda e: (
-                                state["authentication"].update({"client_profiles": list(e.value or [])}),
-                                _refresh_preview(),
-                            ),
-                        ).props("outlined dense use-chips").classes("flex-1").tooltip(
-                            "Select one or more Client Authentication profiles from Redis (JWT, OIDC, or mTLS) to enforce on API endpoints."
+                    with ui.row().classes("w-full items-center justify-between"):
+                        ui.label("Per-URI Client Authentication").classes("text-xs font-bold uppercase nd-muted")
+                        ui.button(
+                            "Attach Authentication Profile",
+                            icon="add",
+                            on_click=_attach_client_auth,
+                        ).props("outline dense no-caps size=sm").tooltip(
+                            "Attach a Client Authentication profile from Redis (JWT, OIDC, or mTLS) to enforce on API Gateway paths."
                         )
-                        ui.switch(
-                            "Enforce Only on Selected Paths",
-                            value=state["authentication"]["enforce_on_paths"],
-                            on_change=lambda e: (
-                                state["authentication"].update({"enforce_on_paths": bool(e.value)}),
-                                _refresh_preview(),
-                            ),
-                        ).tooltip("True: enforce only on listed paths · False: enforce on ALL paths except listed paths")
-                    ui.select(
-                        options=discovered_paths,
-                        label="Scoped OpenAPI Paths (authentication.paths)",
-                        multiple=True,
-                        new_value_mode="add-unique",
-                        value=state["authentication"]["paths"],
-                        on_change=lambda e: (
-                            state["authentication"].update({"paths": list(e.value or [])}),
-                            _refresh_preview(),
-                        ),
-                    ).props("outlined dense use-chips").classes("w-full").tooltip(
-                        "OpenAPI relative paths included or excluded from authentication depending on the switch above (e.g. /pets, /pets/{petId})."
-                    )
+                    if is_auth_attached:
+                        with ui.row().classes("w-full items-center gap-2 flex-wrap"):
+                            ui.select(
+                                options=client_auth_names,
+                                label="Authentication Profile",
+                                multiple=True,
+                                value=[p for p in auth_cfg.get("client_profiles", []) if p in client_auth_names],
+                                on_change=lambda e: (
+                                    auth_cfg.update({"client_profiles": list(e.value or [])}),
+                                    _refresh_preview(),
+                                ),
+                            ).props("outlined dense use-chips").classes("w-56").tooltip(
+                                "Select one or more Client Authentication profiles from Redis (JWT, OIDC, or mTLS) enforced on API endpoints."
+                            )
+                            ui.select(
+                                options=discovered_paths,
+                                label="Target / Excluded Paths",
+                                multiple=True,
+                                new_value_mode="add-unique",
+                                value=auth_cfg.get("paths", []),
+                                on_change=lambda e: (
+                                    auth_cfg.update({"paths": list(e.value or [])}),
+                                    _refresh_preview(),
+                                ),
+                            ).props("outlined dense use-chips").classes("flex-1 min-w-[160px]").tooltip(
+                                "OpenAPI paths where client authentication is enforced or bypassed (e.g. /pets, /pets/{petId})."
+                            )
+                            ui.checkbox(
+                                "Only Listed",
+                                value=bool(auth_cfg.get("enforce_on_paths", True)),
+                                on_change=lambda e: (
+                                    auth_cfg.update({"enforce_on_paths": bool(e.value)}),
+                                    _refresh_preview(),
+                                ),
+                            ).tooltip(
+                                "Checked: enforce client authentication only on listed paths. Unchecked: enforce on all gateway paths except listed."
+                            )
+                            ui.button(
+                                icon="delete_outline",
+                                on_click=lambda: (
+                                    auth_cfg.update(
+                                        {
+                                            "attached": False,
+                                            "client_profiles": [],
+                                            "enforce_on_paths": True,
+                                            "paths": [],
+                                        }
+                                    ),
+                                    _rebuild_form(),
+                                    _refresh_preview(),
+                                ),
+                            ).props("flat dense round color=negative").tooltip(
+                                "Remove client authentication attachment"
+                            )
 
                 # 4b. Authorization Rules
                 with ui.column().classes("w-full nd-subcard p-4 gap-2"):
@@ -822,7 +869,9 @@ def render_apigw_view(
                                 _rebuild_form(),
                                 _refresh_preview(),
                             ),
-                        ).props("outline dense no-caps size=sm")
+                        ).props("outline dense no-caps size=sm").tooltip(
+                            "Attach a JWT Claims Authorization profile from Redis to enforce RBAC on API Gateway paths."
+                        )
                     for idx, az_rule in enumerate(state["authorization_rules"]):
                         with ui.row().classes("w-full items-center gap-2"):
                             ui.select(
@@ -1119,7 +1168,7 @@ def render_apigw_view(
                                         _refresh_preview(),
                                     ),
                                 ).props("outlined dense").classes("flex-1 min-w-[200px]").tooltip(
-                                    "Optional HTTP Log Profile from Redis attached at the virtual server level (.http.servers[].log)."
+                                    "Optional HTTP Log Profile from Redis attached at the virtual server level."
                                 )
                                 ui.select(
                                     options=http_log_opts,
@@ -1130,7 +1179,7 @@ def render_apigw_view(
                                         _refresh_preview(),
                                     ),
                                 ).props("outlined dense").classes("flex-1 min-w-[200px]").tooltip(
-                                    "Optional HTTP Log Profile from Redis attached to the OpenAPI Gateway block (.locations[].apigateway.log)."
+                                    "Optional HTTP Log Profile from Redis attached to the OpenAPI Gateway location."
                                 )
                             with ui.row().classes("w-full items-center justify-between"):
                                 ui.label("Per-URI Response Caching").classes("text-xs font-semibold")
