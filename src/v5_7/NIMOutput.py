@@ -211,7 +211,10 @@ def _build_rendered_config_files(
             'modules': modules,
             'license': v5_7.MiscUtils.getDictKey(d, 'output.license')
         },
-        d={'http': v5_7.MiscUtils.getDictKey(d, 'declaration.http')}
+        d={
+            'http': v5_7.MiscUtils.getDictKey(d, 'declaration.http'),
+            'layer4': v5_7.MiscUtils.getDictKey(d, 'declaration.layer4'),
+        }
     )
     b64NginxMain = str(base64.urlsafe_b64encode(nginxMainConf.encode("utf-8")), "utf-8")
 

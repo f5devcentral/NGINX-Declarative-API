@@ -351,7 +351,7 @@ webui:
 
   livenessProbe:
     httpGet:
-      path: /
+      path: /healthz
       port: http
     initialDelaySeconds: 10
     periodSeconds: 20
@@ -360,7 +360,7 @@ webui:
 
   readinessProbe:
     httpGet:
-      path: /
+      path: /healthz
       port: http
     initialDelaySeconds: 5
     periodSeconds: 10
@@ -380,9 +380,8 @@ webui:
 
   podSecurityContext:
     runAsNonRoot: true
-    # uid 101 matches the nginx user in nginxinc/nginx-unprivileged
-    runAsUser: 101
-    fsGroup: 101
+    runAsUser: 1000
+    fsGroup: 1000
 
   containerSecurityContext:
     allowPrivilegeEscalation: false

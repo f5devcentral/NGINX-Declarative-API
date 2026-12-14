@@ -40,8 +40,16 @@ spec:
               containerPort: {{ .Values.webui.containerPort }}
               protocol: TCP
           env:
+            - name: REDIS_HOST
+              value: "redis"
+            - name: REDIS_PORT
+              value: {{ .Values.redis.service.port | quote }}
+            - name: DAPI_HOST
+              value: "nginx-dapi"
             - name: DAPI_PORT
               value: {{ .Values.nginxDapi.service.port | quote }}
+            - name: NICEGUI_STORAGE_PATH
+              value: "/tmp/.nicegui"
             {{- with .Values.webui.env }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -58,13 +66,8 @@ spec:
           securityContext:
             {{- toYaml .Values.webui.containerSecurityContext | nindent 12 }}
           volumeMounts:
-            # nginx requires writable temp dirs. emptyDir mounts ensure chown is
-            # never needed, allowing the pod to run as a non-root user under any
-            # cluster admission policy.
-            - name: nginx-cache
-              mountPath: /var/cache/nginx
-            - name: nginx-run
-              mountPath: /var/run
+            - name: nicegui-storage
+              mountPath: /tmp/.nicegui
             {{- if .Values.webui.persistence.enabled }}
             - name: data
               mountPath: /data
@@ -73,9 +76,7 @@ spec:
             {{- toYaml . | nindent 12 }}
             {{- end }}
       volumes:
-        - name: nginx-cache
-          emptyDir: {}
-        - name: nginx-run
+        - name: nicegui-storage
           emptyDir: {}
         {{- if .Values.webui.persistence.enabled }}
         - name: data

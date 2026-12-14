@@ -185,6 +185,12 @@ def _apply_layer4_patches(declaration_to_patch, current_declaration):
             current_declaration = v5_7.DeclarationPatcher.patchStreamServer(
                 sourceDeclaration=current_declaration, patchedStreamServer=server)
 
+    logformats = v5_7.MiscUtils.getDictKey(declaration_to_patch, 'declaration.layer4.logformats')
+    if logformats and isinstance(logformats, list):
+        for lf in logformats:
+            current_declaration = v5_7.DeclarationPatcher._patch_section_item(
+                current_declaration, ['declaration', 'layer4', 'logformats'], lf)
+
     return current_declaration
 
 

@@ -1,7 +1,11 @@
-.DS_Store
-node_modules
-dist
-*.local
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.nicegui/
+.coverage
+coverage.xml
+htmlcov/
 .env
-coverage
-.vite
+.env.local

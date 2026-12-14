@@ -64,6 +64,9 @@ spec:
         - podSelector:
             matchLabels:
               {{- include "nginx-declarative-api.nginxDapi.selectorLabels" . | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              {{- include "nginx-declarative-api.webui.selectorLabels" . | nindent 14 }}
       ports:
         - port: {{ .Values.redis.containerPort }}
           protocol: TCP

@@ -183,12 +183,12 @@ python3 -m pytest tests/ -v
 
 ### Web UI Test Suite
 
-Runs [Vitest](https://vitest.dev/) unit tests for [`webui/`](/webui):
+Runs `pytest` unit and REST API integration tests for the pure-Python [`webui/`](/webui) SPA and profile service:
 
 ```bash
 cd webui
-npm install
-npm test -- --run
+pip3 install -r requirements.txt pytest pytest-asyncio pytest-cov fakeredis
+python3 -m pytest tests/ -v
 ```
 
 Both test suites run automatically in GitHub Actions on pull requests and release builds.

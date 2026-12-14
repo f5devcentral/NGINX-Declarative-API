@@ -20,6 +20,7 @@ The full JSON Schema is served live at `GET /v5.7/schema` (and `/docs` for Swagg
   - [Declaration Sections](#declaration-sections)
   - [F5 WAF for NGINX Policies and Log Profiles](#f5-waf-for-nginx-policies-and-log-profiles)
   - [TLS Certificates and Keys](#tls-certificates-and-keys)
+  - [Layer 4 Stream Servers and Logging](#layer-4-stream-servers-and-logging)
   - [API Gateway Locations](#api-gateway-locations)
 - [Quickstart Examples](#quickstart-examples)
 
@@ -100,7 +101,7 @@ Top-level keys under `.declaration`:
 | Field | Type | Description |
 | --- | --- | --- |
 | `.declaration.http` | `object` | HTTP servers, locations, API Gateways, upstreams, maps, caches, log formats, `njs` hooks/profiles, ACME issuers, WAF policies, and WAF log profiles |
-| `.declaration.layer4` | `object` | TCP/UDP (`stream`) servers and upstreams |
+| `.declaration.layer4` | `object` | TCP/UDP (`stream`) servers, upstreams, per-server access/error logging, and custom stream log formats |
 | `.declaration.resolvers[]` | `object[]` | DNS resolver profiles referenced by HTTP servers/upstreams or Layer 4 upstreams |
 | `.declaration.certificates[]` | `object[]` | TLS certificates and private keys |
 | `.declaration.authentication` | `object` | Client (`.client[]`: JWT, mTLS, OIDC) and upstream/Source-of-Truth (`.server[]`: Bearer, Basic, header, mTLS) authentication profiles |
@@ -130,6 +131,25 @@ Configured under `.declaration.certificates[]`:
 | `.certificates[].type` | `string` | `"certificate"`, `"key"` | Asset type |
 | `.certificates[].name` | `string` | *(required)* | Asset name without directory path or extension (e.g., `"test-application"`) |
 | `.certificates[].contents` | `object` | `null` | Source of Truth reference (`content` as base64 or HTTP(S) URL, with optional authentication) |
+
+### Layer 4 Stream Servers and Logging
+
+Configured under `.declaration.layer4`:
+
+| Field | Type | Default / Allowed | Description |
+| --- | --- | --- | --- |
+| `.servers[].name` | `string` | *(required)* | Unique alphanumeric/`-`/`_` stream server name |
+| `.servers[].listen.address` | `string` | *(required)* | `[IP\|FQDN:]port` listener address (port required) |
+| `.servers[].listen.protocol` | `string` | `"tcp"` (`"tcp" \| "udp"`) | Layer 4 transport protocol |
+| `.servers[].listen.tls` | `object` | `null` | Optional TLS termination settings (`certificate`, `key`, `ciphers`, `protocols`, `authentication`) for TCP listeners |
+| `.servers[].upstream` | `string` | `""` | Target `.declaration.layer4.upstreams[].name` pool |
+| `.servers[].resolver` | `string` | `""` | Optional `.declaration.resolvers[].name` reference |
+| `.servers[].log.access.destination` | `string` | *(required when `access` set)* | Access log file path, `syslog:server=...` target, or `"off"` |
+| `.servers[].log.access.format` | `string` | `"stream-main"` | Built-in `"stream-main"` or a custom format defined in `.declaration.layer4.logformats[]` |
+| `.servers[].log.access.condition` | `string` | `""` | Optional NGINX variable condition (`if=<condition>`) |
+| `.servers[].log.error.destination` | `string` | *(required when `error` set)* | Error log file path or `syslog:server=...` target |
+| `.servers[].log.error.level` | `string` | `"info"` | Severity level: `"debug"`, `"info"`, `"notice"`, `"warn"`, `"error"`, `"crit"`, `"alert"`, or `"emerg"` |
+| `.logformats[]` | `object[]` | `[]` | Custom NGINX `stream` `log_format` definitions (`name`, `escape`: `"default" \| "json" \| "none"`, `format`) |
 
 ### API Gateway Locations
 

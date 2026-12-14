@@ -109,35 +109,22 @@ $ docker-compose -f docker-compose.dev.yaml up -d
 
 ```bash
 $ cd ../../webui
-$ npm install  # first time only
-$ npm run dev
-
-NGINX Declarative API Web UI
-  ➜  Local:   http://localhost:3000/
+$ pip install -r requirements.txt  # first time only
+$ REDIS_HOST=localhost REDIS_PORT=6379 DAPI_BASE_URL=http://localhost:5000 uvicorn app.main:app --host 0.0.0.0 --port 3000 --reload
 ```
 
-The Vite dev server automatically proxies API requests to the containerized backend on `localhost:5000`.
+Access the local Web UI at `http://localhost:3000/`.
 
 **Using custom ports:**
 
-If you started the backend with a custom DAPI port (e.g., `-a 8088`), you need to set the corresponding environment variable for the webui:
+If you started the backend with custom Redis or Declarative API ports (e.g., `-a 8088 -r 6380`), pass the matching environment variables when starting the Web UI:
 
 ```bash
-$ ./nginx-dapi.sh -c start -m dev -a 8088
+$ ./nginx-dapi.sh -c start -m dev -a 8088 -r 6380
 
 # Then in the webui directory:
 $ cd ../../webui
-$ VITE_DAPI_PORT=8088 npm run dev
-```
-
-Or use the script with default ports:
-
-```bash
-$ ./nginx-dapi.sh -c start -m dev
-
-# Then in the webui directory:
-$ cd ../../webui
-$ npm run dev  # Defaults to port 5000
+$ REDIS_HOST=localhost REDIS_PORT=6380 DAPI_BASE_URL=http://localhost:8088 uvicorn app.main:app --host 0.0.0.0 --port 3000 --reload
 ```
 
 **Benefits:**

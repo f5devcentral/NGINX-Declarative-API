@@ -18,7 +18,7 @@ services:
     build:
       context: ../devportal/redocly
       dockerfile: Dockerfile
-    user: "${USERID}:${USERGROUP}"
+    user: "${USERID:-1000}:${USERGROUP:-1000}"
     container_name: "devportal"
     restart: always
     ports:
@@ -29,9 +29,9 @@ services:
   nginx-dapi:
     image: nginx-declarative-api
     build:
-      context: ../../
+      context: ../..
       dockerfile: Dockerfile
-    user: "${USERID}:${USERGROUP}"
+    user: "${USERID:-1000}:${USERGROUP:-1000}"
     container_name: "nginx-dapi"
     restart: always
     depends_on:
