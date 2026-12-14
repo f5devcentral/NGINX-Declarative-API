@@ -142,7 +142,7 @@ redis:
 
   image:
     repository: redis
-    tag: "8.10"
+    tag: "8.12"
     pullPolicy: IfNotPresent
 
   replicaCount: 1
