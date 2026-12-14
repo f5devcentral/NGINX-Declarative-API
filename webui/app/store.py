@@ -21,6 +21,7 @@ PROFILE_CATEGORIES: tuple[str, ...] = (
     "waf",
     "certificates",
     "cache",
+    "logging",
 )
 
 CORE_PROFILE_CATEGORIES: tuple[str, ...] = (

@@ -81,7 +81,7 @@ The collection (`NGINX Declarative API.postman_collection.json`) contains **127 
   - `GET /{{ngc_api_version}}/schema` introspection in `Housekeeping - common endpoints`.
   - **Advanced HTTPS Reverse Proxy**: `.declaration.http.maps[]`, JSON `.declaration.http.logformats[]`, conditional access logging, `.declaration.http.cache[]` + `.declaration.http.caching[]`, `.declaration.http.rate_limit[]`, `.declaration.http.snippet`, active `health_check`, `sticky` cookie affinity, and weighted/backup origins with `slow_start`.
   - **F5 WAF Custom Security Log Profiles**: `PATCH` support for `.declaration.http.log_profiles[]` (`type: "app_protect"`, `format: "user-defined"`).
-  - **Layer 4 Stream TLS & Telemetry**: `listen.tls` on TCP stream servers, `.declaration.layer4.logformats[]`, weighted primary origins, and backup failover origins.
+  - **Layer 4 Stream TLS & Telemetry**: `listen.tls` on TCP stream servers, per-server `log.access` & `log.error` on TCP and UDP stream servers, `.declaration.layer4.logformats[]`, weighted primary origins, and backup failover origins.
   - **Extended CRUD Automation**: Incremental `PATCH` create/update/delete-by-name across HTTP, Layer 4, `resolvers`, `http.rate_limit`, `http.cache`, `http.maps`, and `http.logformats`.
 - **24 Built-In Collection Variables**: Parameterized endpoints, control-plane credentials, GitOps URLs, and sample JWT tokens work out-of-the-box without requiring a separate environment file.
 
@@ -226,9 +226,9 @@ Upstream and GitOps Source-of-Truth authentication using `.declaration.authentic
 - **`NGINX Javascript test`** (`POST`) — Loads `ngx_http_js_module` and `ngx_stream_js_module`, defines `.declaration.http.njs_profiles[]` (`njs_set_variable` and `njs_set_content`), evaluates `js_set` (`$httpVarSetByNjs`) at the HTTP level, and binds `js_content` (`njsSetContent`) to a location on `njs-test.vm-test.ie.ff.lan`.
 
 ### 6.11 `Stream server`
-Layer 4 TCP and UDP load balancing (`.declaration.layer4`) (**2 requests**):
-1. **`Create stream server`** (`POST`) — Configures a UDP DNS load balancer (`DNS Load Balancer` listening on port `10053`, `protocol: "udp"`) fronting `ns1.google.com:53` and `ns2.google.com:53`.
-2. **`Create TLS-terminated TCP & UDP stream servers with custom log format`** (`POST`) — Defines a stream log format (`stream_telemetry` in `.declaration.layer4.logformats[]`), a weighted UDP DNS load balancer (`0.0.0.0:10053`), and a TLS-terminated TCP LDAPS load balancer (`0.0.0.0:10636`, `listen.tls`) with weighted primary and `backup: true` origins.
+Layer 4 TCP and UDP load balancing and logging (`.declaration.layer4`) (**2 requests**):
+1. **`Create stream server`** (`POST`) — Configures a UDP DNS load balancer (`DNS Load Balancer` listening on port `10053`, `protocol: "udp"`) fronting `ns1.google.com:53` and `ns2.google.com:53` with per-server `log.access` (`stream-main`) and `log.error` logging.
+2. **`Create TLS-terminated TCP & UDP stream servers with custom log format`** (`POST`) — Defines a stream log format (`stream_telemetry` in `.declaration.layer4.logformats[]`), a weighted UDP DNS load balancer (`0.0.0.0:10053`), and a TLS-terminated TCP LDAPS load balancer (`0.0.0.0:10636`, `listen.tls`) with per-server `log.access` (`format: "stream_telemetry"`) and `log.error` profiles, plus weighted primary and `backup: true` origins.
 
 ### 6.12 `F5 WAF for NGINX`
 End-to-end F5 WAF for NGINX (`ngx_http_app_protect_module`) policy and logging lifecycle (**5 requests**):

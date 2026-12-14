@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
+import copy
 import json
+import re
 from typing import Any
 from urllib.parse import urlparse
 
@@ -11,12 +13,16 @@ import httpx
 
 from app.openapi_validator import validate_openapi_source
 from app.schemas_v57 import (
+    ALPHANUM_REGEXP,
     Authentication_Client,
     Authentication_Server,
     Authorization,
     CacheProfile,
     ConfigDeclaration,
     Declaration,
+    HttpLogFormat,
+    L4LogFormat,
+    Log,
     LogProfile,
     NGINXPolicy,
     Output,
@@ -327,6 +333,30 @@ def validate_reusable_profile(category: str, subtype: str, data: dict[str, Any])
         model_ca = CacheProfile.model_validate(cleaned_in)
         return model_ca.name, "http_cache", _clean_empty(model_ca.model_dump(exclude_none=True))
 
+    if category == "logging":
+        prof_name = str(cleaned_in.get("name") or "").strip()
+        if not prof_name or not re.search(ALPHANUM_REGEXP, prof_name):
+            raise ValueError(f"Invalid log profile name [{prof_name}] should match regexp {ALPHANUM_REGEXP}")
+        scope = str(subtype or cleaned_in.get("scope") or "http").strip().lower()
+        if scope not in ("http", "stream"):
+            raise ValueError(f"Invalid log profile scope [{scope}] must be 'http' or 'stream'")
+        raw_log = cleaned_in.get("log")
+        if not isinstance(raw_log, dict) or (not raw_log.get("access") and not raw_log.get("error")):
+            raise ValueError("Log profile must configure at least an Access Log or an Error Log.")
+        validated_log = Log.model_validate(raw_log)
+        clean_log = _clean_empty(validated_log.model_dump(exclude_none=True))
+        result_log_prof: dict[str, Any] = {
+            "name": prof_name,
+            "scope": scope,
+            "log": clean_log,
+        }
+        raw_lf = cleaned_in.get("logformat")
+        if isinstance(raw_lf, dict) and str(raw_lf.get("name") or "").strip():
+            lf_cls = L4LogFormat if scope == "stream" else HttpLogFormat
+            validated_lf = lf_cls.model_validate(raw_lf)
+            result_log_prof["logformat"] = _clean_empty(validated_lf.model_dump(exclude_none=True))
+        return prof_name, scope, result_log_prof
+
     raise ValueError(f"Unknown profile category '{category}'.")
 
 
@@ -349,6 +379,8 @@ class _ProfileAccumulator:
         self.waf_log_profiles: dict[str, dict[str, Any]] = {}
         self.certificates: dict[str, dict[str, Any]] = {}
         self.caches: dict[str, dict[str, Any]] = {}
+        self.http_logformats: dict[str, dict[str, Any]] = {}
+        self.l4_logformats: dict[str, dict[str, Any]] = {}
 
     def include_resolver(self, name: str) -> None:
         if not name or name in self.resolvers:
@@ -433,6 +465,26 @@ class _ProfileAccumulator:
             raise ValueError(f"Cache profile '{name}' was not found in Redis.")
         self.caches[name] = rec["data"]
 
+    def resolve_log_profile(self, name: str, target_scope: str = "http") -> dict[str, Any] | None:
+        clean_name = (name or "").strip()
+        if not clean_name:
+            return None
+        rec = (
+            self.store.find_profile_by_name("logging", clean_name, subtype=target_scope)
+            or self.store.find_profile_by_name("logging", clean_name)
+        )
+        if not rec:
+            raise ValueError(f"Log Profile '{clean_name}' was not found in Redis.")
+        d = rec.get("data") or {}
+        log_block = copy.deepcopy(d.get("log") or {})
+        lf = d.get("logformat")
+        if isinstance(lf, dict) and lf.get("name") and lf.get("format"):
+            if target_scope == "stream":
+                self.l4_logformats[lf["name"]] = copy.deepcopy(lf)
+            else:
+                self.http_logformats[lf["name"]] = copy.deepcopy(lf)
+        return log_block or None
+
     def apply_to_declaration(self, decl: dict[str, Any]) -> dict[str, Any]:
         if self.resolvers:
             decl["resolvers"] = list(self.resolvers.values())
@@ -457,6 +509,15 @@ class _ProfileAccumulator:
                 decl["http"]["log_profiles"] = list(self.waf_log_profiles.values())
             if self.caches:
                 decl["http"]["cache"] = list(self.caches.values())
+            if self.http_logformats:
+                existing_http_lfs = {lf["name"]: lf for lf in (decl["http"].get("logformats") or []) if lf.get("name")}
+                merged_http_lfs = {**self.http_logformats, **existing_http_lfs}
+                decl["http"]["logformats"] = list(merged_http_lfs.values())
+
+        if "layer4" in decl and isinstance(decl["layer4"], dict) and self.l4_logformats:
+            existing_l4_lfs = {lf["name"]: lf for lf in (decl["layer4"].get("logformats") or []) if lf.get("name")}
+            merged_l4_lfs = {**self.l4_logformats, **existing_l4_lfs}
+            decl["layer4"]["logformats"] = list(merged_l4_lfs.values())
         return decl
 
 
@@ -496,7 +557,7 @@ def _build_listen_block(listen_cfg: dict[str, Any] | None, acc: _ProfileAccumula
     return listen_obj
 
 
-def _build_log_block(log_cfg: dict[str, Any] | None) -> dict[str, Any] | None:
+def _build_log_block(log_cfg: dict[str, Any] | None, default_format: str = "combined") -> dict[str, Any] | None:
     if not log_cfg:
         return None
     out: dict[str, Any] = {}
@@ -504,7 +565,7 @@ def _build_log_block(log_cfg: dict[str, Any] | None) -> dict[str, Any] | None:
     if acc_dest:
         acc_obj: dict[str, Any] = {
             "destination": acc_dest,
-            "format": str(log_cfg.get("access_format") or "combined").strip() or "combined",
+            "format": str(log_cfg.get("access_format") or default_format).strip() or default_format,
         }
         cond = str(log_cfg.get("access_condition") or "").strip()
         if cond:
@@ -704,7 +765,12 @@ def build_api_gateway_declaration(ui_state: dict[str, Any], store: RedisStore) -
             }
         ]
 
-    agw_log = _build_log_block(ui_state.get("apigw_log"))
+    agw_log_prof = str(ui_state.get("apigw_log_profile") or "").strip()
+    agw_log = (
+        acc.resolve_log_profile(agw_log_prof, target_scope="http")
+        if agw_log_prof
+        else _build_log_block(ui_state.get("apigw_log"))
+    )
     if agw_log:
         apigw_obj["log"] = agw_log
 
@@ -733,7 +799,12 @@ def build_api_gateway_declaration(ui_state: dict[str, Any], store: RedisStore) -
     if listen_obj:
         srv_obj["listen"] = listen_obj
 
-    srv_log = _build_log_block(ui_state.get("server_log"))
+    srv_log_prof = str(ui_state.get("server_log_profile") or "").strip()
+    srv_log = (
+        acc.resolve_log_profile(srv_log_prof, target_scope="http")
+        if srv_log_prof
+        else _build_log_block(ui_state.get("server_log"))
+    )
     if srv_log:
         srv_obj["log"] = srv_log
 
@@ -941,7 +1012,12 @@ def build_reverse_proxy_declaration(ui_state: dict[str, Any], store: RedisStore)
                 if headers_out:
                     loc_obj["headers"] = headers_out
 
-                loc_log = _build_log_block(loc.get("log"))
+                loc_log_prof = str(loc.get("log_profile") or "").strip()
+                loc_log = (
+                    acc.resolve_log_profile(loc_log_prof, target_scope="http")
+                    if loc_log_prof
+                    else _build_log_block(loc.get("log"))
+                )
                 if loc_log:
                     loc_obj["log"] = loc_log
 
@@ -974,7 +1050,12 @@ def build_reverse_proxy_declaration(ui_state: dict[str, Any], store: RedisStore)
                 acc.include_authorization(srv_az)
                 srv_obj["authorization"] = {"profile": srv_az}
 
-            srv_log = _build_log_block(s.get("log"))
+            srv_log_prof = str(s.get("log_profile") or "").strip()
+            srv_log = (
+                acc.resolve_log_profile(srv_log_prof, target_scope="http")
+                if srv_log_prof
+                else _build_log_block(s.get("log"))
+            )
             if srv_log:
                 srv_obj["log"] = srv_log
 
@@ -1050,6 +1131,18 @@ def build_reverse_proxy_declaration(ui_state: dict[str, Any], store: RedisStore)
             }
             if s_res:
                 s_obj["resolver"] = s_res
+            l4_log_prof = str(s.get("log_profile") or "").strip()
+            l4_log = (
+                acc.resolve_log_profile(l4_log_prof, target_scope="stream")
+                if l4_log_prof
+                else (
+                    copy.deepcopy(s["log"])
+                    if isinstance(s.get("log"), dict) and ("access" in s["log"] or "error" in s["log"])
+                    else _build_log_block(s.get("log"), default_format="stream-main")
+                )
+            )
+            if l4_log:
+                s_obj["log"] = l4_log
             l4_srvs_out.append(s_obj)
 
         layer4_block: dict[str, Any] = {}
@@ -1178,6 +1271,19 @@ def build_stream_declaration(ui_state: dict[str, Any], store: RedisStore) -> dic
             if s_auth:
                 acc.include_server_auth(s_auth)
             s_obj["snippet"] = _to_sot_object(s_snip_raw, s_auth)
+
+        s_log_prof = str(s.get("log_profile") or "").strip()
+        s_log = (
+            acc.resolve_log_profile(s_log_prof, target_scope="stream")
+            if s_log_prof
+            else (
+                copy.deepcopy(s["log"])
+                if isinstance(s.get("log"), dict) and ("access" in s["log"] or "error" in s["log"])
+                else _build_log_block(s.get("log"), default_format="stream-main")
+            )
+        )
+        if s_log:
+            s_obj["log"] = s_log
 
         l4_srvs_out.append(s_obj)
 

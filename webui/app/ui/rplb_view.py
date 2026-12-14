@@ -79,6 +79,7 @@ def default_rplb_state() -> dict[str, Any]:
                     "log_profile_name": "",
                     "log_destination": "syslog:server=127.0.0.1:514",
                 },
+                "log_profile": "",
                 "log": {
                     "access_destination": "",
                     "access_format": "combined",
@@ -105,6 +106,7 @@ def default_rplb_state() -> dict[str, Any]:
                         "server_auth_profile": "",
                         "authorization_profile": "",
                         "cache_profile": "",
+                        "log_profile": "",
                         "waf": {
                             "enabled": False,
                             "policy": "",
@@ -384,11 +386,13 @@ def render_rplb_view(
             cert_names = [p["name"] for p in all_certs if p.get("subtype") == "certificate"]
             key_names = [p["name"] for p in all_certs if p.get("subtype") == "key"]
             cache_names = [p["name"] for p in store.list_profiles("cache")]
+            http_log_names = [p["name"] for p in store.list_profiles("logging") if p.get("subtype") != "stream"]
         except Exception:
             client_auth_names = mtls_auth_names = server_auth_names = authz_names = rl_names = []
-            resolver_names = waf_policy_names = cert_names = key_names = cache_names = []
+            resolver_names = waf_policy_names = cert_names = key_names = cache_names = http_log_names = []
 
         res_opts = {"": "(None)"} | {r: r for r in resolver_names}
+        log_opts = {"": "(None)"} | {lp: lp for lp in http_log_names}
         http_pool_names = [u.get("name", "") for u in state["http_upstreams"] if u.get("name")]
         upstream_url_opts = (
             [f"http://{n}" for n in http_pool_names] + [f"https://{n}" for n in http_pool_names]
@@ -691,8 +695,19 @@ def render_rplb_view(
                                         s["waf"].update({"enabled": bool(e.value), "policy": e.value or ""}),
                                         _refresh_preview(),
                                     ),
-                                ).props("outlined dense").classes("flex-1 min-w-[180px]").tooltip(
+                                ).props("outlined dense").classes("flex-1 min-w-[160px]").tooltip(
                                     "Optional server-wide F5 WAF Policy from Redis protecting all locations in this server."
+                                )
+                                ui.select(
+                                    options=log_opts,
+                                    label="Server Log Profile (Redis)",
+                                    value=srv.get("log_profile", "") if srv.get("log_profile", "") in log_opts else "",
+                                    on_change=lambda e, s=srv: (
+                                        s.update({"log_profile": e.value or ""}),
+                                        _refresh_preview(),
+                                    ),
+                                ).props("outlined dense").classes("flex-1 min-w-[160px]").tooltip(
+                                    "Optional HTTP Log Profile from Redis configuring access_log and error_log on this virtual server."
                                 )
 
                             _render_srv_tls()
@@ -719,6 +734,7 @@ def render_rplb_view(
                                                 "server_auth_profile": "",
                                                 "authorization_profile": "",
                                                 "cache_profile": "",
+                                                "log_profile": "",
                                                 "waf": {"enabled": False, "policy": ""},
                                                 "headers": {
                                                     "to_server_set": [],
@@ -835,7 +851,7 @@ def render_rplb_view(
                                             "Optional location-specific F5 WAF Policy overriding or supplementing the server WAF policy."
                                         )
 
-                                    with ui.expansion("Active Health Check, Upstream Auth, Cache & HTTP Headers", icon="settings_ethernet").classes("w-full text-xs"):
+                                    with ui.expansion("Active Health Check, Upstream Auth, Cache, Logging & HTTP Headers", icon="settings_ethernet").classes("w-full text-xs"):
                                         with ui.column().classes("w-full gap-2 pt-2"):
                                             hc = loc.setdefault(
                                                 "health_check",
@@ -889,6 +905,17 @@ def render_rplb_view(
                                                     ),
                                                 ).props("outlined dense").classes("w-40").tooltip(
                                                     "Optional Cache Profile from Redis enabling proxy_cache on this location (e.g. edge_response_cache)."
+                                                )
+                                                ui.select(
+                                                    options=log_opts,
+                                                    label="Location Log Profile",
+                                                    value=loc.get("log_profile", "") if loc.get("log_profile", "") in log_opts else "",
+                                                    on_change=lambda e, lc=loc: (
+                                                        lc.update({"log_profile": e.value or ""}),
+                                                        _refresh_preview(),
+                                                    ),
+                                                ).props("outlined dense").classes("w-44").tooltip(
+                                                    "Optional HTTP Log Profile from Redis overriding access_log / error_log on this specific location."
                                                 )
 
                                             # Header manipulation quick editor

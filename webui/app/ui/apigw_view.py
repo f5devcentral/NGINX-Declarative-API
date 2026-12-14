@@ -168,6 +168,8 @@ def default_apigw_state() -> dict[str, Any]:
             "moesif_application_id": "",
             "moesif_plugin_path": "/usr/local/share/lua/5.1/resty/moesif",
         },
+        "server_log_profile": "",
+        "apigw_log_profile": "",
         "server_log": {
             "access_destination": "",
             "access_format": "combined",
@@ -440,9 +442,10 @@ def render_apigw_view(
             cert_names = [p["name"] for p in all_certs if p.get("subtype") == "certificate"]
             key_names = [p["name"] for p in all_certs if p.get("subtype") == "key"]
             cache_names = [p["name"] for p in store.list_profiles("cache")]
+            http_log_names = [p["name"] for p in store.list_profiles("logging") if p.get("subtype") != "stream"]
         except Exception:
             client_auth_names = mtls_auth_names = server_auth_names = authz_names = rl_names = []
-            resolver_names = waf_policy_names = waf_log_names = cert_names = key_names = cache_names = []
+            resolver_names = waf_policy_names = waf_log_names = cert_names = key_names = cache_names = http_log_names = []
 
         rep = spec_report_holder.get("report") or _run_spec_validation(False)
         discovered_paths: list[str] = rep.get("paths") or []
@@ -1092,9 +1095,9 @@ def render_apigw_view(
 
                     _render_devportal_inner()
 
-                # 4f. API Visibility (Moesif) & Optional Response Caching
+                # 4f. API Visibility (Moesif), Logging & Optional Response Caching
                 with ui.expansion(
-                    "API Visibility (Moesif) & Response Caching",
+                    "API Visibility (Moesif), Logging & Response Caching",
                     icon="tune",
                     value=expansion_state["telemetry"],
                     on_value_change=lambda e: expansion_state.update({"telemetry": bool(e.value)}),
@@ -1103,7 +1106,32 @@ def render_apigw_view(
 
                     def _render_telemetry_inner() -> None:
                         telemetry_inner.clear()
+                        http_log_opts = {"": "(None)"} | {lp: lp for lp in http_log_names}
                         with telemetry_inner:
+                            ui.label("Access & Error Log Profiles (from Redis)").classes("text-xs font-semibold")
+                            with ui.row().classes("w-full items-center gap-3 flex-wrap"):
+                                ui.select(
+                                    options=http_log_opts,
+                                    label="Server Log Profile (from Redis)",
+                                    value=state.get("server_log_profile", "") if state.get("server_log_profile", "") in http_log_opts else "",
+                                    on_change=lambda e: (
+                                        state.update({"server_log_profile": e.value or ""}),
+                                        _refresh_preview(),
+                                    ),
+                                ).props("outlined dense").classes("flex-1 min-w-[200px]").tooltip(
+                                    "Optional HTTP Log Profile from Redis attached at the virtual server level (.http.servers[].log)."
+                                )
+                                ui.select(
+                                    options=http_log_opts,
+                                    label="API Gateway Log Profile (from Redis)",
+                                    value=state.get("apigw_log_profile", "") if state.get("apigw_log_profile", "") in http_log_opts else "",
+                                    on_change=lambda e: (
+                                        state.update({"apigw_log_profile": e.value or ""}),
+                                        _refresh_preview(),
+                                    ),
+                                ).props("outlined dense").classes("flex-1 min-w-[200px]").tooltip(
+                                    "Optional HTTP Log Profile from Redis attached to the OpenAPI Gateway block (.locations[].apigateway.log)."
+                                )
                             with ui.row().classes("w-full items-center justify-between"):
                                 ui.label("Per-URI Response Caching").classes("text-xs font-semibold")
                                 if cache_names:

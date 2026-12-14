@@ -33,6 +33,25 @@ server {
     proxy_pass {{ s.upstream }};
     {% endif %}
 
+    {% if s.log and s.log.access -%}
+    {% if s.log.access.destination == "off" -%}
+    access_log off;
+    {% else -%}
+    {%- set has_custom_combined = namespace(found=False) -%}
+    {%- if declaration is defined and declaration and declaration.layer4 and declaration.layer4.logformats -%}
+    {%- for lf in declaration.layer4.logformats -%}
+    {%- if lf.name == "combined" -%}{%- set has_custom_combined.found = True -%}{%- endif -%}
+    {%- endfor -%}
+    {%- endif -%}
+    {%- set stream_fmt = "stream-main" if (s.log.access.format == "combined" and not has_custom_combined.found) else (s.log.access.format or "stream-main") -%}
+    access_log {{ s.log.access.destination }} {{ stream_fmt }}{% if s.log.access.condition %} if={{ s.log.access.condition }}{% endif %};
+    {% endif -%}
+    {% endif %}
+
+    {% if s.log and s.log.error -%}
+    error_log {{ s.log.error.destination }}{% if s.log.error.level %} {{ s.log.error.level }}{% endif %};
+    {% endif %}
+
     {% if s.snippet and s.snippet.content %}{{ s.snippet.content | b64decode }}{% endif %}
 
     {%- if s.listen %}

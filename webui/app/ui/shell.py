@@ -20,7 +20,7 @@ NAV_GROUPS: list[tuple[str, list[dict[str, str]]]] = [
     (
         "Output",
         [
-            {"key": "outputs", "label": "Output Profiles (.output)", "icon": "cloud_upload"},
+            {"key": "outputs", "label": "Output Profiles", "icon": "cloud_upload"},
         ],
     ),
     (
@@ -33,6 +33,7 @@ NAV_GROUPS: list[tuple[str, list[dict[str, str]]]] = [
             {"key": "prof_waf", "label": "WAF Policies", "icon": "shield"},
             {"key": "prof_certificates", "label": "TLS", "icon": "lock"},
             {"key": "prof_cache", "label": "Cache Profiles", "icon": "cached"},
+            {"key": "prof_logging", "label": "Log Profiles", "icon": "subject"},
         ],
     ),
     (
@@ -172,6 +173,7 @@ def mount_spa_page(store: RedisStore) -> None:
                 "prof_waf": by_cat.get("waf", 0),
                 "prof_certificates": by_cat.get("certificates", 0),
                 "prof_cache": by_cat.get("cache", 0),
+                "prof_logging": by_cat.get("logging", 0),
                 "apigw": counts.get("deployments_api_gateway", 0),
                 "rplb": counts.get("deployments_reverse_proxy", 0),
                 "stream": counts.get("deployments_stream", 0),

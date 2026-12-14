@@ -925,6 +925,7 @@ class L4Server(BaseModel, extra="forbid"):
     name: str
     resolver: Optional[str] = ""
     listen: Optional[ListenL4] = None
+    log: Optional[Log] = None
     upstream: Optional[str] = ""
     snippet: Optional[ObjectFromSourceOfTruth] = None
 

@@ -95,6 +95,11 @@ CATEGORY_META: dict[str, dict[str, str]] = {
         "subtitle": "Reusable NGINX HTTP response cache zones (.declaration.http.cache[]) attachable to API Gateways, HTTP servers, and locations.",
         "icon": "cached",
     },
+    "logging": {
+        "title": "Log Profiles",
+        "subtitle": "Reusable Access & Error logging profiles (with optional custom log_format) for HTTP, API Gateway, and Stream (TCP / UDP) servers.",
+        "icon": "subject",
+    },
 }
 
 
@@ -297,6 +302,8 @@ def render_profiles_view(
                 return "key" if (dtype or sub_k) == "key" else "cert"
             if cat_k == "cache":
                 return "cache"
+            if cat_k == "logging":
+                return "stream log" if sub_k == "stream" else "http log"
             return sub_k or cat_k
 
         entries: list[dict[str, Any]] = []
@@ -360,6 +367,8 @@ def render_profiles_view(
                     _render_tls_fields(state, server_auth_names, _rebuild_editor, _refresh_preview)
                 elif category == "cache":
                     _render_cache_fields(state, _refresh_preview)
+                elif category == "logging":
+                    _render_logging_fields(state, _rebuild_editor, _refresh_preview)
 
                 ui.input(
                     "Description / Notes (stored in Redis metadata)",
@@ -491,6 +500,25 @@ def _default_state_for(category: str) -> dict[str, Any]:
             "cache_ttl": "10m",
             "cache_max_size": "1g",
             "cache_min_free": "",
+        }
+    if category == "logging":
+        return {
+            "id": "",
+            "description": "",
+            "effective_category": "logging",
+            "name": "",
+            "log_scope": "http",
+            "access_enabled": True,
+            "access_destination": "/var/log/nginx/access.log",
+            "format_mode": "builtin",
+            "builtin_format": "combined",
+            "custom_format_name": "custom_telemetry",
+            "custom_format_escape": "default",
+            "custom_format_string": '$remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent',
+            "access_condition": "",
+            "error_enabled": True,
+            "error_destination": "/var/log/nginx/error.log",
+            "error_level": "info",
         }
     # TLS certificates & keys
     return {
@@ -654,6 +682,41 @@ def _extract_data_and_subtype(eff_cat: str, s: dict[str, Any]) -> tuple[dict[str
             "max_size": s["cache_max_size"].strip(),
             "min_free": s["cache_min_free"].strip(),
         }, "http_cache"
+
+    if eff_cat == "logging":
+        scope = str(s.get("log_scope") or "http").strip().lower()
+        log_obj: dict[str, Any] = {}
+        if s.get("access_enabled"):
+            fmt_name = (
+                str(s.get("custom_format_name") or "").strip()
+                if s.get("format_mode") == "custom"
+                else str(s.get("builtin_format") or ("stream-main" if scope == "stream" else "combined")).strip()
+            )
+            acc_obj: dict[str, Any] = {
+                "destination": str(s.get("access_destination") or "").strip(),
+                "format": fmt_name,
+            }
+            cond = str(s.get("access_condition") or "").strip()
+            if cond:
+                acc_obj["condition"] = cond
+            log_obj["access"] = acc_obj
+        if s.get("error_enabled"):
+            log_obj["error"] = {
+                "destination": str(s.get("error_destination") or "").strip(),
+                "level": str(s.get("error_level") or "info").strip() or "info",
+            }
+        out_log: dict[str, Any] = {
+            "name": str(s.get("name") or "").strip(),
+            "scope": scope,
+            "log": log_obj,
+        }
+        if s.get("access_enabled") and s.get("format_mode") == "custom":
+            out_log["logformat"] = {
+                "name": str(s.get("custom_format_name") or "").strip(),
+                "escape": str(s.get("custom_format_escape") or "default").strip(),
+                "format": str(s.get("custom_format_string") or "").strip(),
+            }
+        return out_log, scope
 
     # TLS certificates & private keys
     mode = s.get("cert_source_mode", "inline")
@@ -846,6 +909,37 @@ def _populate_state_from_record(view_cat: str, s: dict[str, Any], rec: dict[str,
                 "cache_ttl": d.get("ttl", "10m"),
                 "cache_max_size": d.get("max_size", ""),
                 "cache_min_free": d.get("min_free", ""),
+            }
+        )
+
+    elif rec["category"] == "logging":
+        scope = str(rec.get("subtype") or d.get("scope") or "http").strip().lower()
+        log_d = d.get("log") or {}
+        acc_d = log_d.get("access") or {}
+        err_d = log_d.get("error") or {}
+        lf_d = d.get("logformat") or {}
+        has_custom_lf = bool(lf_d.get("name") and lf_d.get("format"))
+        default_builtin = "stream-main" if scope == "stream" else "combined"
+        s.update(
+            {
+                "name": d.get("name", ""),
+                "log_scope": scope if scope in ("http", "stream") else "http",
+                "access_enabled": bool(acc_d),
+                "access_destination": acc_d.get("destination", "/var/log/nginx/access.log"),
+                "format_mode": "custom" if has_custom_lf else "builtin",
+                "builtin_format": default_builtin if has_custom_lf else (acc_d.get("format") or default_builtin),
+                "custom_format_name": lf_d.get("name", "custom_telemetry"),
+                "custom_format_escape": lf_d.get("escape", "default"),
+                "custom_format_string": lf_d.get(
+                    "format",
+                    "$remote_addr [$time_local] $protocol $status $bytes_sent $bytes_received $session_time"
+                    if scope == "stream"
+                    else '$remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent',
+                ),
+                "access_condition": acc_d.get("condition", ""),
+                "error_enabled": bool(err_d),
+                "error_destination": err_d.get("destination", "/var/log/nginx/error.log"),
+                "error_level": err_d.get("level", "info"),
             }
         )
 
@@ -1642,3 +1736,171 @@ def _render_cache_fields(s: dict[str, Any], refresh: Callable[[], None]) -> None
         ).props("outlined dense").classes("flex-1 min-w-[160px]").tooltip(
             "Optional minimum free filesystem space threshold before automatic cache pruning begins (e.g. 100m, 1g)."
         )
+
+
+DEFAULT_HTTP_LOG_FMT = '$remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent'
+DEFAULT_STREAM_LOG_FMT = "$remote_addr [$time_local] $protocol $status $bytes_sent $bytes_received $session_time"
+
+
+def _render_logging_fields(s: dict[str, Any], rebuild: Callable[[], None], refresh: Callable[[], None]) -> None:
+    def _on_scope_change(e: Any) -> None:
+        new_scope = e.value
+        s["log_scope"] = new_scope
+        if new_scope == "stream":
+            if s.get("builtin_format") in ("combined", "main"):
+                s["builtin_format"] = "stream-main"
+            if s.get("custom_format_string") == DEFAULT_HTTP_LOG_FMT:
+                s["custom_format_string"] = DEFAULT_STREAM_LOG_FMT
+            if s.get("access_destination") == "/var/log/nginx/access.log":
+                s["access_destination"] = "/var/log/nginx/stream-access.log"
+            if s.get("error_destination") == "/var/log/nginx/error.log":
+                s["error_destination"] = "/var/log/nginx/stream-error.log"
+        else:
+            if s.get("builtin_format") == "stream-main":
+                s["builtin_format"] = "combined"
+            if s.get("custom_format_string") == DEFAULT_STREAM_LOG_FMT:
+                s["custom_format_string"] = DEFAULT_HTTP_LOG_FMT
+            if s.get("access_destination") == "/var/log/nginx/stream-access.log":
+                s["access_destination"] = "/var/log/nginx/access.log"
+            if s.get("error_destination") == "/var/log/nginx/stream-error.log":
+                s["error_destination"] = "/var/log/nginx/error.log"
+        rebuild()
+        refresh()
+
+    with ui.row().classes("w-full items-center justify-between gap-3 flex-wrap"):
+        ui.toggle(
+            {
+                "http": "HTTP / API Gateway (.http)",
+                "stream": "Stream TCP / UDP (.layer4)",
+            },
+            value=s.get("log_scope", "http"),
+            on_change=_on_scope_change,
+        ).props("no-caps unelevated toggle-color=primary").tooltip(
+            "Select whether this Log Profile targets HTTP/HTTPS servers, locations & API Gateways (.http) or Layer 4 TCP/UDP stream servers (.layer4)."
+        )
+
+    ui.input(
+        "Log Profile Name * (alphanumeric, '-', '_')",
+        value=s["name"],
+        on_change=lambda e: (s.update({"name": e.value}), refresh()),
+    ).props("outlined dense").classes("w-full").tooltip(
+        "Unique Log Profile identifier referenced by HTTP/API Gateway or Stream servers (e.g. edge_http_log, stream_audit_log)."
+    )
+
+    is_stream = s.get("log_scope") == "stream"
+
+    # Access Log Subcard
+    with ui.column().classes("w-full nd-subcard p-4 gap-3"):
+        with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
+            ui.label("Access Logging (.log.access)").classes("text-xs font-bold uppercase tracking-wider text-emerald-500")
+            ui.switch(
+                "Enable Access Log",
+                value=bool(s.get("access_enabled", True)),
+                on_change=lambda e: (s.update({"access_enabled": bool(e.value)}), rebuild(), refresh()),
+            ).tooltip(
+                "Configure NGINX access_log destination, format, and optional conditional logging (use destination 'off' to disable inherited access logs)."
+            )
+
+        if s.get("access_enabled"):
+            with ui.row().classes("w-full items-center gap-3 flex-wrap"):
+                ui.input(
+                    "Access Log Destination * (file path, syslog:..., or 'off')",
+                    placeholder="/var/log/nginx/access.log or syslog:server=127.0.0.1:514",
+                    value=s.get("access_destination", ""),
+                    on_change=lambda e: (s.update({"access_destination": e.value}), refresh()),
+                ).props("outlined dense").classes("flex-1 min-w-[220px]").tooltip(
+                    "File path, syslog endpoint, or 'off' (e.g. /var/log/nginx/access.log, syslog:server=10.0.0.5:514,tag=nginx, or off)."
+                )
+                ui.toggle(
+                    {
+                        "builtin": "Built-in / Existing Format",
+                        "custom": "Bundle Custom log_format",
+                    },
+                    value=s.get("format_mode", "builtin"),
+                    on_change=lambda e: (s.update({"format_mode": e.value}), rebuild(), refresh()),
+                ).props("dense no-caps unelevated toggle-color=primary").tooltip(
+                    "Reference an existing NGINX log format (e.g. combined, http-main, stream-main) or bundle a custom log_format definition with this profile."
+                )
+
+            if s.get("format_mode") == "custom":
+                with ui.row().classes("w-full items-center gap-3 flex-wrap"):
+                    ui.input(
+                        "Custom Format Name *",
+                        value=s.get("custom_format_name", ""),
+                        on_change=lambda e: (s.update({"custom_format_name": e.value}), refresh()),
+                    ).props("outlined dense").classes("w-52").tooltip(
+                        "Unique log_format name automatically added to .http.logformats[] or .layer4.logformats[] (e.g. json_analytics, stream_audit)."
+                    )
+                    ui.select(
+                        options=["default", "json", "none"],
+                        label="Escape Mode",
+                        value=s.get("custom_format_escape", "default"),
+                        on_change=lambda e: (s.update({"custom_format_escape": e.value}), refresh()),
+                    ).props("outlined dense").classes("w-36").tooltip(
+                        "Character escaping applied to NGINX variables in log entries: 'default', 'json', or 'none'."
+                    )
+                    ui.input(
+                        "Condition Variable (optional)",
+                        placeholder="$loggable",
+                        value=s.get("access_condition", ""),
+                        on_change=lambda e: (s.update({"access_condition": e.value}), refresh()),
+                    ).props("outlined dense").classes("flex-1 min-w-[160px]").tooltip(
+                        "Optional NGINX variable appended as 'if=<condition>' on access_log; logs only when non-empty and not '0' (e.g. $loggable)."
+                    )
+                ui.input(
+                    "Log Format Pattern *",
+                    value=s.get("custom_format_string", ""),
+                    on_change=lambda e: (s.update({"custom_format_string": e.value}), refresh()),
+                ).props("outlined dense").classes("w-full font-mono text-xs").tooltip(
+                    "NGINX log_format string using stream variables ($protocol, $session_time, $bytes_sent) or HTTP variables ($request, $status, $upstream_response_time)."
+                )
+            else:
+                builtin_presets = ["stream-main"] if is_stream else ["combined", "main"]
+                fmt_opts, fmt_val = select_opts_with_value(builtin_presets, s.get("builtin_format", builtin_presets[0]))
+                with ui.row().classes("w-full items-center gap-3 flex-wrap"):
+                    ui.select(
+                        options=fmt_opts,
+                        label="Log Format Name *",
+                        value=fmt_val,
+                        new_value_mode="add-unique",
+                        on_change=lambda e: (s.update({"builtin_format": e.value or ""}), refresh()),
+                    ).props("outlined dense").classes("w-64").tooltip(
+                        "Built-in or pre-declared NGINX log_format name ('stream-main' for Stream TCP/UDP; 'combined' or 'main' for HTTP)."
+                    )
+                    ui.input(
+                        "Condition Variable (optional)",
+                        placeholder="$loggable",
+                        value=s.get("access_condition", ""),
+                        on_change=lambda e: (s.update({"access_condition": e.value}), refresh()),
+                    ).props("outlined dense").classes("flex-1 min-w-[180px]").tooltip(
+                        "Optional NGINX variable appended as 'if=<condition>' on access_log; logs only when non-empty and not '0' (e.g. $loggable)."
+                    )
+
+    # Error Log Subcard
+    with ui.column().classes("w-full nd-subcard p-4 gap-3"):
+        with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
+            ui.label("Error Logging (.log.error)").classes("text-xs font-bold uppercase tracking-wider text-emerald-500")
+            ui.switch(
+                "Enable Error Log",
+                value=bool(s.get("error_enabled", True)),
+                on_change=lambda e: (s.update({"error_enabled": bool(e.value)}), rebuild(), refresh()),
+            ).tooltip("Configure NGINX error_log destination and minimum severity level.")
+
+        if s.get("error_enabled"):
+            with ui.row().classes("w-full items-center gap-3 flex-wrap"):
+                ui.input(
+                    "Error Log Destination * (file path, stderr, or syslog:...)",
+                    placeholder="/var/log/nginx/error.log or stderr",
+                    value=s.get("error_destination", ""),
+                    on_change=lambda e: (s.update({"error_destination": e.value}), refresh()),
+                ).props("outlined dense").classes("flex-1 min-w-[220px]").tooltip(
+                    "File path, 'stderr', or syslog endpoint for NGINX error_log (e.g. /var/log/nginx/error.log, stderr, or syslog:server=10.0.0.5:514)."
+                )
+                ui.select(
+                    options=["debug", "info", "notice", "warn", "error", "crit", "alert", "emerg"],
+                    label="Severity Level *",
+                    value=s.get("error_level", "info"),
+                    on_change=lambda e: (s.update({"error_level": e.value or "info"}), refresh()),
+                ).props("outlined dense").classes("w-44").tooltip(
+                    "Minimum severity level written to error_log (from most verbose 'debug' / 'info' / 'warn' to 'error' / 'crit' / 'emerg')."
+                )

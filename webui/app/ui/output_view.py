@@ -119,7 +119,7 @@ def render_output_profiles_view(
             right_pane.clear()
             with right_pane:
                 page_title_bar(
-                    title="Output Profiles (.output)",
+                    title="Output Profiles",
                     subtitle="Configure NGINX Instance Manager (2.22+) and NGINX One Console targets, licensing, and GitOps sync intervals.",
                     icon="cloud_upload",
                 )
@@ -234,7 +234,7 @@ def render_output_profiles_view(
         except Exception as exc:
             render_saved_redis_sidebar(
                 container=saved_container,
-                section_subtitle="Output Profiles (.output)",
+                section_subtitle="Output Profiles",
                 error_message=str(exc),
                 on_add=_on_add,
                 add_tooltip="Add a new Output Profile",
@@ -265,7 +265,7 @@ def render_output_profiles_view(
 
         render_saved_redis_sidebar(
             container=saved_container,
-            section_subtitle="Output Profiles (.output) — select or click Add",
+            section_subtitle="Output Profiles — select or click Add",
             entries=entries,
             empty_message="No output profiles saved yet. Click Add above to create one.",
             on_add=_on_add,

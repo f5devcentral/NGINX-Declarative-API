@@ -1310,8 +1310,9 @@ def _process_layer4_server(ctx: ConfigBuildContext, server):
     if server.get('upstream') and server['upstream'] not in ctx.all_layer4_upstreams:
         return _validation_error(f"invalid Layer4 upstream [{server['upstream']}]")
 
+    declaration = ctx.d.get('declaration') or {}
     rendered = ctx.j2_env.get_template(NcgConfig.config['templates']['server_stream']).render(
-        s=server, ncgconfig=NcgConfig.config)
+        declaration=declaration, s=server, ncgconfig=NcgConfig.config)
     config_file_name = (NcgConfig.config['nms']['server_stream_dir'] + '/' +
                         server['name'].replace(' ', '_') + ".conf")
     ctx.configFiles['files'].append({'contents': _b64(rendered), 'name': config_file_name})

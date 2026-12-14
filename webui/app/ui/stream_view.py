@@ -86,6 +86,7 @@ def default_stream_state() -> dict[str, Any]:
             {
                 "name": "postgres_tcp_listener",
                 "resolver": "",
+                "log_profile": "",
                 "upstream": "postgres_tcp_pool",
                 "listen": {
                     "address": "5432",
@@ -105,6 +106,7 @@ def default_stream_state() -> dict[str, Any]:
             {
                 "name": "dns_udp_listener",
                 "resolver": "",
+                "log_profile": "",
                 "upstream": "dns_udp_pool",
                 "listen": {
                     "address": "5353",
@@ -380,10 +382,12 @@ def render_stream_view(
             all_certs = store.list_profiles("certificates")
             cert_names = [p["name"] for p in all_certs if p.get("subtype") == "certificate"]
             key_names = [p["name"] for p in all_certs if p.get("subtype") == "key"]
+            stream_log_names = [p["name"] for p in store.list_profiles("logging") if p.get("subtype") == "stream"]
         except Exception:
-            client_auth_names = server_auth_names = resolver_names = cert_names = key_names = []
+            client_auth_names = server_auth_names = resolver_names = cert_names = key_names = stream_log_names = []
 
         res_opts = {"": "(None)"} | {r: r for r in resolver_names}
+        log_opts = {"": "(None)"} | {lp: lp for lp in stream_log_names}
         sauth_opts = {"": "(None - Public URL)"} | {a: a for a in server_auth_names}
         mtls_opts = {"": "(None)"} | {c: c for c in client_auth_names}
         l4_pool_names = [u.get("name", "") for u in state["layer4_upstreams"] if u.get("name")]
@@ -651,6 +655,7 @@ def render_stream_view(
                                     {
                                         "name": f"tcp_srv_{len(state['layer4_servers']) + 1}",
                                         "resolver": "",
+                                        "log_profile": "",
                                         "upstream": l4_pool_names[0] if l4_pool_names else "",
                                         "listen": {
                                             "address": "6379",
@@ -680,6 +685,7 @@ def render_stream_view(
                                     {
                                         "name": f"udp_srv_{len(state['layer4_servers']) + 1}",
                                         "resolver": "",
+                                        "log_profile": "",
                                         "upstream": l4_pool_names[0] if l4_pool_names else "",
                                         "listen": {
                                             "address": "5353",
@@ -791,14 +797,23 @@ def render_stream_view(
                                     )
 
                         with stream_sec_row:
-                            ui.select(
-                                options=res_opts,
-                                label="DNS Resolver Profile (from Redis)",
-                                value=lsrv.get("resolver", "") if lsrv.get("resolver", "") in res_opts else "",
-                                on_change=lambda e, s=lsrv: (s.update({"resolver": e.value or ""}), _refresh_preview()),
-                            ).props("outlined dense").classes("w-64").tooltip(
-                                "Optional DNS Resolver profile from Redis included in this stream server block."
-                            )
+                            with ui.row().classes("items-center gap-3 flex-wrap"):
+                                ui.select(
+                                    options=res_opts,
+                                    label="DNS Resolver Profile (from Redis)",
+                                    value=lsrv.get("resolver", "") if lsrv.get("resolver", "") in res_opts else "",
+                                    on_change=lambda e, s=lsrv: (s.update({"resolver": e.value or ""}), _refresh_preview()),
+                                ).props("outlined dense").classes("w-60").tooltip(
+                                    "Optional DNS Resolver profile from Redis included in this stream server block."
+                                )
+                                ui.select(
+                                    options=log_opts,
+                                    label="Stream Log Profile (from Redis)",
+                                    value=lsrv.get("log_profile", "") if lsrv.get("log_profile", "") in log_opts else "",
+                                    on_change=lambda e, s=lsrv: (s.update({"log_profile": e.value or ""}), _refresh_preview()),
+                                ).props("outlined dense").classes("w-60").tooltip(
+                                    "Optional Stream Log Profile from Redis configuring access_log and error_log (plus bundled custom log_format) for this TCP/UDP server."
+                                )
                             if proto == "tcp":
                                 ui.switch(
                                     "TLS Termination (SSL over TCP)",

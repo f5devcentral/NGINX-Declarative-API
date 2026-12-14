@@ -24,7 +24,7 @@ NGINX Declarative API translates JSON/YAML declarations—and Swagger/OpenAPI sp
   - [Client Authorization](#client-authorization)
   - [Upstream and Source of Truth Authentication](#upstream-and-source-of-truth-authentication)
 - [Observability, DNS, and Scripting](#observability-dns-and-scripting)
-  - [HTTP Access and Error Logging](#http-access-and-error-logging)
+  - [HTTP and Stream Access and Error Logging](#http-and-stream-access-and-error-logging)
   - [Access Logging Formats](#access-logging-formats)
   - [DNS Resolvers](#dns-resolvers)
   - [NGINX JavaScript](#nginx-javascript)
@@ -62,7 +62,9 @@ Tested control plane compatibility across NGINX Declarative API releases:
 | **Maps** | ✅ | ✅ | ✅ | Variable mapping; see [Maps](#maps) |
 | **Response caching** | ✅ | ✅ | ✅ | Supported across `http`, `servers[]`, `locations[]`, and API Gateway |
 | **HTTP logging** | ✅ | ✅ | ✅ | Access and error logging for `servers[]`, `locations[]`, and API Gateway |
-| **HTTP access log formats** | ✅ | ✅ | ✅ | Customizable `log_format` definitions |
+| **HTTP access log formats** | ✅ | ✅ | ✅ | Customizable `log_format` definitions under `.declaration.http.logformats[]` |
+| **Stream (`layer4`) logging** | — | — | ✅ | Access and error logging for TCP and UDP servers under `.declaration.layer4.servers[].log` |
+| **Stream access log formats** | ✅ | ✅ | ✅ | Customizable `log_format` definitions under `.declaration.layer4.logformats[]` |
 | **NGINX Plus REST API** | ✅ | ✅ | ✅ | Live activity monitoring and dynamic API endpoint |
 | **F5 WAF for NGINX policies** | ✅ | ✅ | ✅ | Per-policy CRUD at `server`/`location` level, dataplane bundle compilation, and remote policy fetch |
 | **F5 WAF for NGINX log profiles** | — | — | ✅ | Custom App Protect WAF security log profiles |
@@ -466,16 +468,17 @@ Declaration path: `.declaration.http.servers[].locations[].apigateway`
 
 ## Observability, DNS, and Scripting
 
-### HTTP Access and Error Logging
+### HTTP and Stream Access and Error Logging
 
 | Feature | API v5.5 | API v5.6 | API v5.7 | Notes |
 | --- | :---: | :---: | :---: | --- |
-| **Access & error logging** | ✅ | ✅ | ✅ | Supported in `.declaration.http.servers[].log` and `.declaration.http.servers[].locations[].log`.<br>`condition` disables access logging when evaluating to `"0"` or `""`. |
+| **HTTP access & error logging** | ✅ | ✅ | ✅ | Supported in `.declaration.http.servers[].log`, `.declaration.http.servers[].locations[].log`, and `.apigateway.log`.<br>`condition` disables access logging when evaluating to `"0"` or `""`. |
+| **Stream (`layer4`) access & error logging** | — | — | ✅ | Supported for TCP and UDP stream servers in `.declaration.layer4.servers[].log` (`access` and `error`).<br>Defaults access log format to `stream-main` when omitted or `"combined"`, or references any format in `.declaration.layer4.logformats[]`. |
 
-**NGINX references:** [`access_log`](https://nginx.org/en/docs/http/ngx_http_log_module.html#access_log) · [`syslog`](https://nginx.org/en/docs/syslog.html) · [`error_log`](https://nginx.org/en/docs/ngx_core_module.html#error_log)
+**NGINX references:** [`http access_log`](https://nginx.org/en/docs/http/ngx_http_log_module.html#access_log) · [`stream access_log`](https://nginx.org/en/docs/stream/ngx_stream_log_module.html#access_log) · [`syslog`](https://nginx.org/en/docs/syslog.html) · [`error_log`](https://nginx.org/en/docs/ngx_core_module.html#error_log)
 
 <details>
-<summary>Configuration schema: Server / location logging object</summary>
+<summary>Configuration schema: Server / location / stream server logging object</summary>
 
 ```json
 {
@@ -497,7 +500,8 @@ Declaration path: `.declaration.http.servers[].locations[].apigateway`
 
 | Feature | API v5.5 | API v5.6 | API v5.7 | Declaration Path | NGINX Reference |
 | --- | :---: | :---: | :---: | --- | --- |
-| **Custom log formats** | ✅ | ✅ | ✅ | `.declaration.http.logformats[]` | [`log_format`](https://nginx.org/en/docs/http/ngx_http_log_module.html#log_format) |
+| **Custom HTTP log formats** | ✅ | ✅ | ✅ | `.declaration.http.logformats[]` | [`http log_format`](https://nginx.org/en/docs/http/ngx_http_log_module.html#log_format) |
+| **Custom Stream log formats** | ✅ | ✅ | ✅ | `.declaration.layer4.logformats[]` | [`stream log_format`](https://nginx.org/en/docs/stream/ngx_stream_log_module.html#log_format) |
 
 <details>
 <summary>Configuration schema: HTTP access log format</summary>

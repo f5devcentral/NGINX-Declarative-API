@@ -30,7 +30,8 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
         mount_spa_page(fake_store)
         await user.open("/")
         await user.should_see("NGINX Declarative Studio")
-        await user.should_see("Output Profiles (.output)")
+        await user.should_see("Output Profiles")
+        await user.should_not_see("Output Profiles (.output)")
         await user.should_see("Profiles")
 
         # Verify resizable horizontal splitter (unit=px) + independent Saved in Redis & Main Editor panes
@@ -82,6 +83,7 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
             ("WAF Policies", "F5 WAF Policies & Log Profiles", "waf", "WAF Policy Name * (must match policy.name in JSON)", "strict_api_waf"),
             ("TLS", "TLS", "certificates", "TLS Asset Name * (referenced in HTTPS listener or mTLS profile)", "edge_tls_cert"),
             ("Cache Profiles", "Cache Profiles", "cache", "Cache Profile Name * (alphanumeric, '-', '_')", "edge_response_cache"),
+            ("Log Profiles", "Log Profiles", "logging", "Log Profile Name * (alphanumeric, '-', '_')", "edge_http_log"),
         ]:
             user.find(kind=ui.button, content=nav_label).click()
             _assert_right_editor_empty(main_editor)
@@ -161,19 +163,48 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
         await user.should_see("Saved in Redis (1)")
         assert len(fake_store.list_deployments("reverse_proxy")) == 1
 
+        # Also add a Stream Log Profile with a bundled custom log_format, then attach it in Stream (TCP / UDP)
+        user.find(kind=ui.button, content="Log Profiles").click()
+        _click_sidebar_add(user, saved_panel)
+        scope_toggle = next(
+            t for t in user.find(ui.toggle).elements if "stream" in (t.options if isinstance(t.options, dict) else {})
+        )
+        scope_toggle.set_value("stream")
+        fmt_mode_toggle = next(
+            t for t in user.find(ui.toggle).elements if "custom" in (t.options if isinstance(t.options, dict) else {})
+        )
+        fmt_mode_toggle.set_value("custom")
+        stream_lp_inp = next(
+            inp for inp in user.find(ui.input).elements if inp._props.get("label") == "Log Profile Name * (alphanumeric, '-', '_')"
+        )
+        stream_lp_inp.set_value("stream_audit_log")
+        user.find(kind=ui.button, content="Save Profile to Redis").click()
+        assert len(fake_store.list_profiles("logging")) == 2
+
         # Navigate to Stream (TCP / UDP) Builder: right side starts empty until Add is clicked
         user.find(kind=ui.button, content="Stream (TCP / UDP)").click()
         await user.should_see("Saved in Redis (0)")
         _assert_right_editor_empty(main_editor)
         _click_sidebar_add(user, saved_panel)
         await user.should_see("Stream Servers Builder (TCP / UDP)")
+        stream_log_selects = [
+            s for s in user.find(ui.select).elements if s._props.get("label") == "Stream Log Profile (from Redis)"
+        ]
+        assert len(stream_log_selects) == 2
+        assert set(stream_log_selects[0].options.keys()) == {"", "stream_audit_log"}
+        stream_log_selects[0].set_value("stream_audit_log")
+        stream_log_selects[1].set_value("stream_audit_log")
         st_name_inp = next(inp for inp in user.find(ui.input).elements if inp._props.get("label") == "Deployment Name *")
         assert st_name_inp.value == ""
         st_name_inp.set_value("TCP & UDP Stream Load Balancer")
         user.find(kind=ui.button, content="Save Deployment to Redis").click()
         await user.should_see("Update Deployment")
         await user.should_see("Saved in Redis (1)")
-        assert len(fake_store.list_deployments("stream")) == 1
+        saved_stream_deps = fake_store.list_deployments("stream")
+        assert len(saved_stream_deps) == 1
+        assert saved_stream_deps[0]["declaration"]["layer4"]["servers"][0]["log"]["access"]["format"] == "custom_telemetry"
+        assert saved_stream_deps[0]["declaration"]["layer4"]["servers"][1]["log"]["access"]["format"] == "custom_telemetry"
+        assert saved_stream_deps[0]["declaration"]["layer4"]["logformats"][0]["name"] == "custom_telemetry"
 
         # Click delete inside "Saved in Redis (1)" -> confirmation dialog -> Delete returns right side to empty!
         del_btn = next(

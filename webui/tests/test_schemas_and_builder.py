@@ -108,6 +108,40 @@ def _seed_all_reusable_profiles(store: RedisStore) -> None:
             "key",
             {"type": "key", "name": "edge_key", "contents": "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----"},
         ),
+        (
+            "logging",
+            "http",
+            {
+                "name": "http_json_log",
+                "scope": "http",
+                "log": {
+                    "access": {"destination": "/var/log/nginx/http-json.log", "format": "http_json_fmt", "condition": "$loggable"},
+                    "error": {"destination": "/var/log/nginx/http-error.log", "level": "warn"},
+                },
+                "logformat": {
+                    "name": "http_json_fmt",
+                    "escape": "json",
+                    "format": '{"remote":"$remote_addr","req":"$request","status":"$status"}',
+                },
+            },
+        ),
+        (
+            "logging",
+            "stream",
+            {
+                "name": "stream_audit_log",
+                "scope": "stream",
+                "log": {
+                    "access": {"destination": "/var/log/nginx/stream-audit.log", "format": "stream_audit_fmt"},
+                    "error": {"destination": "/var/log/nginx/stream-error.log", "level": "notice"},
+                },
+                "logformat": {
+                    "name": "stream_audit_fmt",
+                    "escape": "default",
+                    "format": "$remote_addr [$time_local] $protocol $status $bytes_sent $bytes_received $session_time",
+                },
+            },
+        ),
     ]:
         p_name, r_sub, clean = validate_reusable_profile(cat, sub, payload)
         store.save_profile(category=cat, name=p_name, data=clean, subtype=r_sub)
@@ -154,6 +188,8 @@ def test_api_gateway_full_declaration_matches_upstream_v57(fake_store: RedisStor
     }
     agw_state["developer_portal"].update({"enabled": True, "type": "readme", "readme_api_key": "rdme_key", "readme_unique_id": "petstore-v1"})
     agw_state["visibility"].update({"enabled": True, "moesif_application_id": "moesif-app-123"})
+    agw_state["server_log_profile"] = "http_json_log"
+    agw_state["apigw_log_profile"] = "http_json_log"
 
     decl_dict = build_api_gateway_declaration(agw_state, fake_store)
     full_dict = compose_full_declaration(output_dict, decl_dict)
@@ -168,6 +204,9 @@ def test_api_gateway_full_declaration_matches_upstream_v57(fake_store: RedisStor
     assert len(parsed.declaration.http.policies) == 1
     assert len(parsed.declaration.http.log_profiles) == 1
     assert len(parsed.declaration.http.rate_limit) == 1
+    assert len(parsed.declaration.http.logformats) == 1
+    assert parsed.declaration.http.servers[0].log.access.format == "http_json_fmt"
+    assert parsed.declaration.http.servers[0].locations[0].apigateway.log.error.level == "warn"
     assert parsed.declaration.http.servers[0].locations[0].apigateway.api_gateway.enforce_bodies is True
 
 
@@ -294,6 +333,7 @@ def test_stream_tcp_and_udp_deployment_matches_upstream_v57(fake_store: RedisSto
     st["layer4_upstreams"][0]["resolver"] = "corp_dns"
     st["layer4_upstreams"][0]["snippet_mode"] = "inline"
     st["layer4_servers"][0]["resolver"] = "corp_dns"
+    st["layer4_servers"][0]["log_profile"] = "stream_audit_log"
     st["layer4_servers"][0]["listen"].update(
         {
             "tls_enabled": True,
@@ -303,6 +343,7 @@ def test_stream_tcp_and_udp_deployment_matches_upstream_v57(fake_store: RedisSto
             "ciphers": "HIGH:!aNULL:!MD5",
         }
     )
+    st["layer4_servers"][1]["log_profile"] = "stream_audit_log"
     st["layer4_servers"][1]["snippet_mode"] = "inline"
     st["logformats"] = [
         {
@@ -322,4 +363,7 @@ def test_stream_tcp_and_udp_deployment_matches_upstream_v57(fake_store: RedisSto
     assert parsed.declaration.layer4.servers[0].listen.protocol == "tcp"
     assert parsed.declaration.layer4.servers[0].listen.tls.certificate == "edge_cert"
     assert parsed.declaration.layer4.servers[1].listen.protocol == "udp"
-    assert len(parsed.declaration.layer4.logformats) == 1
+    assert parsed.declaration.layer4.servers[0].log.access.format == "stream_audit_fmt"
+    assert parsed.declaration.layer4.servers[0].log.error.level == "notice"
+    assert parsed.declaration.layer4.servers[1].log.access.destination == "/var/log/nginx/stream-audit.log"
+    assert {lf.name for lf in parsed.declaration.layer4.logformats} == {"stream_audit_fmt", "stream_json_fmt"}
