@@ -37,6 +37,16 @@ exit 1
 #
 # NGINX Declarative API deployment
 #
+ensure_webui_image() {
+  local webui_image="ghcr.io/f5devcentral/nginx-declarative-api-webui"
+  local webui_cmd
+  webui_cmd=$(docker image inspect --format '{{join .Config.Cmd " "}}' "$webui_image" 2>/dev/null || true)
+  if [[ "$webui_cmd" != *"app.main:app"* ]]; then
+    echo "-> Building Web UI image ($webui_image) from webui/Dockerfile..."
+    docker build -t "$webui_image" -f "$REPO_ROOT/webui/Dockerfile" "$REPO_ROOT/webui"
+  fi
+}
+
 nginx_dapi_start() {
 
 # Docker compose variables
@@ -48,17 +58,21 @@ export DEVPORTAL_PORT=${DEVPORTAL_PORT:-5001}
 export REDIS_PORT=${REDIS_PORT:-6379}
 export MCP_PORT=${MCP_PORT:-8800}
 
+if [ "$DEPLOY_MODE" = "full" ]; then
+  ensure_webui_image
+fi
+
 echo "-> Deploying NGINX Declarative API ($DEPLOY_MODE mode)"
 echo "   NGINX Declarative API port: $DAPI_PORT"
 if [ "$DEPLOY_MODE" = "full" ]; then
   echo "   Web UI port: $WEBUI_PORT"
 else
-  echo "   Web UI: Run locally with 'cd ../../webui && npm run dev'"
+  echo "   Web UI: Run locally with 'cd ../../webui && uvicorn app.main:app --host 0.0.0.0 --port 3000 --reload'"
 fi
 echo "   Developer Portal port: $DEVPORTAL_PORT"
 echo "   Redis port: $REDIS_PORT"
 echo "   MCP port: $MCP_PORT"
-COMPOSE_HTTP_TIMEOUT=240 $COMPOSE_CMD -p $PROJECT_NAME -f $DOCKER_COMPOSE_YAML up -d --remove-orphans
+COMPOSE_BAKE=false COMPOSE_HTTP_TIMEOUT=240 $COMPOSE_CMD -p "$PROJECT_NAME" -f "$SCRIPT_DIR/$DOCKER_COMPOSE_YAML" up -d --remove-orphans
 }
 
 #
@@ -71,7 +85,7 @@ export USERID=${USERID:-$(id -u 2>/dev/null || echo 1000)}
 export USERGROUP=${USERGROUP:-$(id -g 2>/dev/null || echo 1000)}
 
 echo "-> Undeploying NGINX Declarative API"
-COMPOSE_HTTP_TIMEOUT=240 $COMPOSE_CMD -p $PROJECT_NAME -f $DOCKER_COMPOSE_YAML down
+COMPOSE_BAKE=false COMPOSE_HTTP_TIMEOUT=240 $COMPOSE_CMD -p "$PROJECT_NAME" -f "$SCRIPT_DIR/$DOCKER_COMPOSE_YAML" down
 }
 
 #
@@ -85,22 +99,29 @@ export USERGROUP=${USERGROUP:-$(id -g 2>/dev/null || echo 1000)}
 
 echo "-> Building NGINX Declarative API Docker images"
 
-COMPOSE_HTTP_TIMEOUT=240 $COMPOSE_CMD -p $PROJECT_NAME -f $DOCKER_COMPOSE_YAML build
+docker build -t ghcr.io/f5devcentral/nginx-declarative-api -f "$REPO_ROOT/Dockerfile" "$REPO_ROOT"
+docker build -t ghcr.io/f5devcentral/nginx-declarative-api-devportal -f "$REPO_ROOT/contrib/devportal/redocly/Dockerfile" "$REPO_ROOT/contrib/devportal/redocly"
+if [ "$DEPLOY_MODE" = "full" ]; then
+  docker build -t ghcr.io/f5devcentral/nginx-declarative-api-webui -f "$REPO_ROOT/webui/Dockerfile" "$REPO_ROOT/webui"
+  docker build -t ghcr.io/f5devcentral/nginx-declarative-api-mcp -f "$REPO_ROOT/contrib/mcp/Dockerfile" "$REPO_ROOT/contrib/mcp"
+fi
 }
 
 #
 # Main
 #
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 PROJECT_NAME="nginx-dapi"
 DEPLOY_MODE="full"
 
-if command -v docker-compose &> /dev/null; then
-  COMPOSE_CMD="docker-compose"
-elif docker compose version &> /dev/null; then
+if docker compose version &> /dev/null; then
   COMPOSE_CMD="docker compose"
-else
+elif command -v docker-compose &> /dev/null; then
   COMPOSE_CMD="docker-compose"
+else
+  COMPOSE_CMD="docker compose"
 fi
 
 while getopts 'hc:m:a:w:d:r:M:' OPTION

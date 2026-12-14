@@ -56,25 +56,29 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         with:
           context: .
+          file: Dockerfile
           push: false
 
       # Build WebUI container
       - name: Build WebUI image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         with:
-          context: webui/.
+          context: webui
+          file: webui/Dockerfile
           push: false
 
       # Build DevPortal container
       - name: Build DevPortal image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         with:
-          context: contrib/devportal/redocly/.
+          context: contrib/devportal/redocly
+          file: contrib/devportal/redocly/Dockerfile
           push: false
 
       # Build MCP container
       - name: Build MCP image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         with:
-          context: contrib/mcp/.
+          context: contrib/mcp
+          file: contrib/mcp/Dockerfile
           push: false

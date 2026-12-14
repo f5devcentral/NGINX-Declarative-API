@@ -73,6 +73,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         with:
           context: .
+          file: Dockerfile
           push: true
           tags: ${{ steps.meta-dapi.outputs.tags }}
           labels: ${{ steps.meta-dapi.outputs.labels }}
@@ -90,7 +91,8 @@ jobs:
       - name: Build and push WebUI image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         with:
-          context: webui/.
+          context: webui
+          file: webui/Dockerfile
           push: true
           tags: ${{ steps.meta-webui.outputs.tags }}
           labels: ${{ steps.meta-webui.outputs.labels }}
@@ -108,7 +110,8 @@ jobs:
       - name: Build and push DevPortal image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         with:
-          context: contrib/devportal/redocly/.
+          context: contrib/devportal/redocly
+          file: contrib/devportal/redocly/Dockerfile
           push: true
           tags: ${{ steps.meta-devportal.outputs.tags }}
           labels: ${{ steps.meta-devportal.outputs.labels }}
@@ -126,7 +129,8 @@ jobs:
       - name: Build and push MCP image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         with:
-          context: contrib/mcp/.
+          context: contrib/mcp
+          file: contrib/mcp/Dockerfile
           push: true
           tags: ${{ steps.meta-mcp.outputs.tags }}
           labels: ${{ steps.meta-mcp.outputs.labels }}
