@@ -233,19 +233,13 @@ def render_output_profiles_view(
                 if out_type == "nms"
                 else f"NGINX One · {(item['output'].get('nginxone') or {}).get('namespace', '')}"
             )
-            badges: list[tuple[str, str]] = [
-                ("NIM" if out_type == "nms" else "NGINX One", "emerald" if out_type == "nms" else "sky"),
-            ]
-            if not item["output"].get("synchronous", True):
-                badges.append(("Async Queue", "amber"))
             entries.append(
                 {
                     "title": item["name"],
-                    "id_display": f"ID: {item['id'][:12]}...",
                     "subtitle": target_label,
-                    "badges": badges,
+                    "type_badge": "NIM" if out_type == "nms" else "NGINX One",
+                    "type_variant": "sky",
                     "is_selected": item["id"] == form["id"],
-                    "icon": "cloud_upload",
                     "on_select": lambda r=item: _load_record(r),
                     "copy_endpoint": f"/api/v1/outputs/{item['id']}/declaration",
                     "delete_kind_label": "Output Profile",

@@ -79,7 +79,7 @@ body {
 }
 
 .nd-saved-panel {
-  width: 296px;
+  width: 320px;
   flex-shrink: 0;
   background: var(--nd-surface) !important;
   border-right: 1px solid var(--nd-border) !important;
@@ -201,6 +201,15 @@ body {
     letter-spacing: 0.01em !important;
   }
 
+  .nd-type-pill {
+    font-size: 0.65rem !important;
+    font-weight: 700 !important;
+    padding: 2px 7px !important;
+    border-radius: 9999px !important;
+    line-height: 1.2 !important;
+    white-space: nowrap !important;
+  }
+
   /* Green badges: crisp white text on vibrant green in BOTH Light and Dark mode */
   .nd-badge-emerald,
   .q-badge.bg-primary,
@@ -317,6 +326,13 @@ body {
   border: 1px solid var(--nd-border);
   border-radius: 10px;
   overflow: hidden;
+}
+
+.nd-saved-action-btn {
+  width: 24px !important;
+  height: 24px !important;
+  min-width: 24px !important;
+  min-height: 24px !important;
 }
 
 .q-field__control {
@@ -519,11 +535,11 @@ def render_saved_redis_sidebar(
     empty_message: str = "No objects saved in Redis yet.",
     error_message: str | None = None,
 ) -> None:
-    """Populate the vertical 'Saved in Redis' column immediately right of the navigation menu."""
+    """Populate the compact vertical 'Saved in Redis' column immediately right of the navigation menu."""
     items = entries or []
     container.clear()
     with container:
-        with ui.column().classes("w-full nd-saved-panel-header px-3.5 py-3 gap-1"):
+        with ui.column().classes("w-full nd-saved-panel-header px-3.5 py-2.5 gap-0.5"):
             with ui.row().classes("w-full items-center justify-between no-wrap gap-2"):
                 with ui.row().classes("items-center gap-1.5 no-wrap"):
                     ui.icon("storage", size="15px").classes("text-emerald-500")
@@ -535,7 +551,7 @@ def render_saved_redis_sidebar(
                 )
             ui.label(section_subtitle).classes("text-[11px] nd-muted leading-snug")
 
-        with ui.column().classes("w-full p-3 gap-2.5 flex-1"):
+        with ui.column().classes("w-full p-2.5 gap-1.5 flex-1"):
             if error_message:
                 ui.label(f"Redis unavailable: {error_message}").classes(
                     "w-full text-xs text-red-400 bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2"
@@ -544,7 +560,7 @@ def render_saved_redis_sidebar(
 
             if not items:
                 with ui.column().classes("w-full nd-subcard p-4 items-center text-center gap-1.5 my-1"):
-                    ui.icon("inventory_2", size="22px").classes("nd-muted opacity-70")
+                    ui.icon("inventory_2", size="20px").classes("nd-muted opacity-70")
                     ui.label(empty_message).classes("text-xs nd-muted leading-relaxed")
                 return
 
@@ -552,12 +568,10 @@ def render_saved_redis_sidebar(
                 is_sel = bool(entry.get("is_selected"))
                 card_cls = "nd-saved-item nd-saved-item-active" if is_sel else "nd-saved-item"
                 title = str(entry.get("title") or "")
-                id_display = str(entry.get("id_display") or "")
                 subtitle = str(entry.get("subtitle") or "")
                 badges: list[tuple[str, str]] = list(entry.get("badges") or [])
-                active_label = str(entry.get("active_label") or "Editing")
-                icon_name = entry.get("icon")
-                icon_cls = str(entry.get("icon_class") or "text-emerald-500")
+                type_badge = str(entry.get("type_badge") or (badges[0][0] if badges else "")).strip()
+                type_variant = str(entry.get("type_variant") or "sky")
                 on_select = entry.get("on_select")
                 on_edit = entry.get("on_edit") or on_select
                 edit_tooltip = str(entry.get("edit_tooltip") or "Load into editor")
@@ -566,44 +580,42 @@ def render_saved_redis_sidebar(
                 on_delete = entry.get("on_delete")
                 del_kind = str(entry.get("delete_kind_label") or "item")
 
-                with ui.column().classes(f"w-full p-2.5 gap-1.5 {card_cls}"):
-                    click_col = ui.column().classes("w-full gap-1 cursor-pointer")
+                with ui.row().classes(
+                    f"w-full items-center justify-between no-wrap px-2.5 py-1.5 gap-1.5 {card_cls}"
+                ):
+                    click_row = ui.row().classes("items-center gap-1.5 no-wrap flex-1 min-w-0 cursor-pointer")
                     if callable(on_select):
-                        click_col.on("click", lambda _, cb=on_select: cb())
-                    with click_col:
-                        with ui.row().classes("w-full items-start gap-1.5 no-wrap"):
-                            if icon_name:
-                                ui.icon(icon_name, size="15px").classes(f"{icon_cls} mt-0.5 shrink-0")
-                            ui.label(title).classes("text-xs font-semibold leading-snug break-words flex-1")
+                        click_row.on("click", lambda _, cb=on_select: cb())
+                    with click_row:
+                        if type_badge:
+                            nd_badge(type_badge, variant=type_variant, extra_classes="nd-type-pill shrink-0")
+                        name_lbl = ui.label(title).classes("text-xs font-semibold truncate flex-1 min-w-0")
+                        tip_text = f"{title} — {subtitle}" if subtitle else title
+                        if tip_text:
+                            name_lbl.tooltip(tip_text)
 
-                        if badges or is_sel:
-                            with ui.row().classes("w-full items-center gap-1 flex-wrap"):
-                                for b_txt, b_var in badges:
-                                    nd_badge(b_txt, variant=b_var, extra_classes="text-[10px]")
-                                if is_sel and active_label:
-                                    nd_badge(active_label, variant="emerald", extra_classes="text-[10px]")
-
-                        if id_display:
-                            ui.label(id_display).classes("text-[10px] font-mono nd-muted truncate w-full")
-                        if subtitle:
-                            ui.label(subtitle).classes("text-[11px] nd-muted leading-snug break-words")
-
-                    with ui.row().classes("w-full items-center justify-end gap-0.5 pt-1 border-t border-slate-500/15"):
+                    with ui.row().classes("items-center gap-0.5 no-wrap shrink-0"):
                         if copy_ep:
                             ui.button(
-                                icon="link",
+                                icon="content_copy",
                                 on_click=lambda _, p=copy_ep: copy_to_clipboard(p, f"Copied {p}"),
-                            ).props("flat dense round size=xs").tooltip(f"Copy REST endpoint: {copy_ep}")
+                            ).props("flat dense round size=xs").classes("nd-saved-action-btn").tooltip(
+                                f"Copy REST endpoint: {copy_ep}"
+                            )
                         if callable(on_edit):
                             ui.button(
                                 icon="edit",
                                 on_click=lambda _, cb=on_edit: cb(),
-                            ).props("flat dense round size=xs color=primary").tooltip(edit_tooltip)
+                            ).props("flat dense round size=xs color=primary").classes("nd-saved-action-btn").tooltip(
+                                edit_tooltip
+                            )
                         if callable(on_clone):
                             ui.button(
-                                icon="content_copy",
+                                icon="control_point_duplicate",
                                 on_click=lambda _, cb=on_clone: cb(),
-                            ).props("flat dense round size=xs").tooltip("Clone deployment")
+                            ).props("flat dense round size=xs").classes("nd-saved-action-btn").tooltip(
+                                "Clone deployment"
+                            )
                         if callable(on_delete):
                             ui.button(
                                 icon="delete_outline",
@@ -612,7 +624,9 @@ def render_saved_redis_sidebar(
                                     nm,
                                     cb,
                                 ),
-                            ).props("flat dense round size=xs color=negative").tooltip("Delete from Redis")
+                            ).props("flat dense round size=xs color=negative").classes("nd-saved-action-btn").tooltip(
+                                "Delete from Redis"
+                            )
 
 
 def page_title_bar(

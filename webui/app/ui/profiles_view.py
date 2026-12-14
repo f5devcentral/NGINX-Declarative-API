@@ -239,19 +239,37 @@ def render_profiles_view(
             )
             return
 
+        def _compact_profile_type(rec: dict[str, Any]) -> str:
+            cat_k = str(rec.get("category") or "")
+            sub_k = str(rec.get("subtype") or "")
+            dtype = str((rec.get("data") or {}).get("type") or "")
+            if cat_k == "authentication":
+                if sub_k == "client":
+                    return dtype or "client"
+                return f"sot · {dtype}" if dtype else "server"
+            if cat_k == "authorization":
+                return "jwt"
+            if cat_k == "rate_limit":
+                return "rate limit"
+            if cat_k == "resolvers":
+                return "resolver"
+            if cat_k == "waf":
+                return "log profile" if sub_k == "log_profile" else "waf policy"
+            if cat_k == "certificates":
+                return "key" if (dtype or sub_k) == "key" else "cert"
+            if cat_k == "cache":
+                return "cache"
+            return sub_k or cat_k
+
         entries: list[dict[str, Any]] = []
         for item in items:
-            badge_txt = f"{item.get('subtype') or item.get('category')}"
-            if item.get("data", {}).get("type"):
-                badge_txt = f"{badge_txt} · {item['data']['type']}"
             entries.append(
                 {
                     "title": item["name"],
-                    "id_display": f"ID: {item['id'][:12]}...",
                     "subtitle": item.get("description") or "",
-                    "badges": [(badge_txt, "sky")],
+                    "type_badge": _compact_profile_type(item),
+                    "type_variant": "sky",
                     "is_selected": item["id"] == state.get("id"),
-                    "icon": meta["icon"],
                     "on_select": lambda r=item: _load_item(r),
                     "copy_endpoint": f"/api/v1/profiles/{item['category']}/{item['id']}",
                     "delete_kind_label": "Profile",

@@ -347,17 +347,13 @@ def render_apigw_view(
 
         entries: list[dict[str, Any]] = []
         for item in items:
-            ui_st = item.get("ui_state") or {}
-            base_uri = ui_st.get("base_uri") or ""
-            badge_txt = f"api_gateway · {base_uri}" if base_uri else "api_gateway"
             entries.append(
                 {
                     "title": item["name"],
-                    "id_display": f"ID: {item['id'][:12]}...",
                     "subtitle": item.get("description") or "",
-                    "badges": [(badge_txt, "sky")],
+                    "type_badge": "API GW",
+                    "type_variant": "sky",
                     "is_selected": item["id"] == state.get("deployment_id"),
-                    "icon": "hub",
                     "on_select": lambda r=item: _load_saved_deployment(r),
                     "copy_endpoint": f"/api/v1/deployments/{item['id']}/declaration",
                     "delete_kind_label": "API Gateway deployment",

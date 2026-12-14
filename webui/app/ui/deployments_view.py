@@ -183,26 +183,15 @@ def render_deployments_view(
                 return "Stream"
             return "LB/RP"
 
-        def _uc_meta(uc: str) -> tuple[str, str, str, str]:
-            if uc == "api_gateway":
-                return "hub", "text-emerald-500", "API Gateway", "sky"
-            if uc == "stream":
-                return "cable", "text-amber-500", "Stream (TCP / UDP)", "amber"
-            return "alt_route", "text-sky-500", "Reverse Proxy / LB", "sky"
-
         entries: list[dict[str, Any]] = []
         for dep in curr_deps:
-            ic_name, ic_cls, bdg_label, bdg_var = _uc_meta(dep.get("use_case", "reverse_proxy"))
             entries.append(
                 {
                     "title": dep["name"],
-                    "id_display": f"ID: {dep['id'][:12]}...",
                     "subtitle": dep.get("description") or "",
-                    "badges": [(bdg_label, bdg_var)],
+                    "type_badge": _uc_short(dep.get("use_case", "reverse_proxy")),
+                    "type_variant": "sky",
                     "is_selected": dep["id"] == composer_state["deployment_id"],
-                    "active_label": "Selected",
-                    "icon": ic_name,
-                    "icon_class": ic_cls,
                     "on_select": lambda d=dep: (
                         composer_state.update({"deployment_id": d["id"]}),
                         _rebuild_left(),

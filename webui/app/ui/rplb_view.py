@@ -268,19 +268,13 @@ def render_rplb_view(
 
         entries: list[dict[str, Any]] = []
         for item in items:
-            ui_st = item.get("ui_state") or {}
-            srv_cnt = len(ui_st.get("http_servers") or [])
-            up_cnt = len(ui_st.get("http_upstreams") or [])
-            badge_txt = f"{srv_cnt} Servers · {up_cnt} Upstreams"
             entries.append(
                 {
                     "title": item["name"],
-                    "id_display": f"ID: {item['id'][:12]}...",
                     "subtitle": item.get("description") or "",
-                    "badges": [(badge_txt, "sky")],
+                    "type_badge": "LB / RP",
+                    "type_variant": "sky",
                     "is_selected": item["id"] == state.get("deployment_id"),
-                    "icon": "alt_route",
-                    "icon_class": "text-sky-500",
                     "on_select": lambda r=item: _load_saved_deployment(r),
                     "copy_endpoint": f"/api/v1/deployments/{item['id']}/declaration",
                     "delete_kind_label": "Reverse Proxy / LB deployment",

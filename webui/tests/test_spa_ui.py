@@ -60,6 +60,16 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
             user.find(kind=ui.button, content="Save Profile to Redis").click()
             await user.should_see("Update Profile in Redis")
             assert len(fake_store.list_profiles(cat_key)) == 1
+            # Verify compact Saved in Redis row: no ID text, sky-blue type balloon on the left of profile name, and copy/edit/delete icons on same row
+            assert not any("ID:" in str(getattr(c, "text", "")) for c in saved_panel.descendants())
+            item_row = next(el for el in saved_panel.descendants() if isinstance(el, ui.row) and "nd-saved-item" in el._classes)
+            row_children = list(item_row.default_slot.children)
+            assert len(row_children) == 2
+            left_children = list(row_children[0].default_slot.children)
+            assert isinstance(left_children[0], ui.badge) and "nd-badge-sky" in left_children[0]._classes
+            assert isinstance(left_children[1], ui.label)
+            action_icons = [b._props.get("icon") for b in row_children[1].descendants() if isinstance(b, ui.button)]
+            assert action_icons == ["content_copy", "edit", "delete_outline"]
 
         # Navigate to API Gateway Builder, verify Saved in Redis section and Developer Portal expansion behavior
         user.find(kind=ui.button, content="API Gateway").click()
@@ -137,6 +147,7 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
         await user.should_see("Saved in Redis (3)")
         await user.should_see("All Persisted Deployments")
         assert any("Saved in Redis (3)" in str(getattr(c, "text", "")) for c in saved_panel.descendants())
+        assert not any("ID:" in str(getattr(c, "text", "")) for c in saved_panel.descendants())
         assert not any("Saved in Redis" in str(getattr(c, "text", "")) for c in main_editor.descendants())
         await user.should_see("Full Declarative JSON Composer")
         await user.should_see("Petstore API Gateway")

@@ -269,20 +269,13 @@ def render_stream_view(
 
         entries: list[dict[str, Any]] = []
         for item in items:
-            ui_st = item.get("ui_state") or {}
-            srvs = ui_st.get("layer4_servers") or []
-            tcp_cnt = sum(1 for s in srvs if (s.get("listen") or {}).get("protocol", "tcp") == "tcp")
-            udp_cnt = sum(1 for s in srvs if (s.get("listen") or {}).get("protocol") == "udp")
-            badge_txt = f"stream · {tcp_cnt} TCP / {udp_cnt} UDP"
             entries.append(
                 {
                     "title": item["name"],
-                    "id_display": f"ID: {item['id'][:12]}...",
                     "subtitle": item.get("description") or "",
-                    "badges": [(badge_txt, "amber")],
+                    "type_badge": "Stream",
+                    "type_variant": "sky",
                     "is_selected": item["id"] == state.get("deployment_id"),
-                    "icon": "cable",
-                    "icon_class": "text-amber-500",
                     "on_select": lambda r=item: _load_saved_deployment(r),
                     "copy_endpoint": f"/api/v1/deployments/{item['id']}/declaration",
                     "delete_kind_label": "Stream deployment",
