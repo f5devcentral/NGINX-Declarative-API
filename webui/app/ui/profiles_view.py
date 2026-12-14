@@ -118,39 +118,58 @@ def render_profiles_view(
     """Render the selected reusable profile category editor and Redis list."""
     meta = CATEGORY_META.get(category, CATEGORY_META["authentication"])
 
-    # Local mutable form state tailored per category
-    state: dict[str, Any] = _default_state_for(category)
-
-    def _reset_new() -> None:
-        state.clear()
-        state.update(_default_state_for(category))
-        _rebuild_list()
-        _rebuild_editor()
-        _refresh_preview()
-
-    page_title_bar(
-        title=meta["title"],
-        subtitle=meta["subtitle"],
-        icon=meta["icon"],
-        actions=lambda: ui.button("New Profile", icon="add", on_click=_reset_new)
-        .props("unelevated no-caps color=primary dense")
-        .classes("px-3"),
-    )
-
     if saved_container is None:
         saved_container = ui.column().classes("w-full gap-2")
 
-    with ui.row().classes("w-full items-start gap-5 no-wrap max-xl:flex-wrap"):
-        with ui.column().classes("flex-1 min-w-[320px] gap-4"):
-            editor_container = ui.column().classes("w-full gap-3")
+    # Local mutable form state tailored per category
+    state: dict[str, Any] = _default_state_for(category)
+    view_mode: dict[str, bool] = {"open": False}
+    right_pane = ui.column().classes("w-full gap-4")
+    shell_refs: dict[str, Any] = {"mounted": False, "editor_container": None, "preview": None}
 
-        with ui.column().classes("w-[380px] 2xl:w-[420px] max-xl:w-full shrink-0"):
-            preview = LiveJsonPanel(
-                title="Profile Declaration Snippet",
-                is_dark_getter=is_dark_getter,
-                register_editor=register_editor,
-                height_class="h-[460px]",
-            )
+    def _active_profile_name() -> str:
+        eff_cat = state.get("effective_category", category)
+        if eff_cat == "waf" and state.get("subtype") == "log_profile":
+            return str(state.get("lp_name") or "").strip()
+        if eff_cat == "certificates":
+            return str(state.get("cert_name") or "").strip()
+        if eff_cat == "cache":
+            return str(state.get("cache_name") or "").strip()
+        return str(state.get("name") or "").strip()
+
+    def _ensure_right_pane() -> bool:
+        if not view_mode["open"]:
+            right_pane.clear()
+            shell_refs.update({"mounted": False, "editor_container": None, "preview": None})
+            return False
+        if not shell_refs["mounted"]:
+            right_pane.clear()
+            with right_pane:
+                page_title_bar(
+                    title=meta["title"],
+                    subtitle=meta["subtitle"],
+                    icon=meta["icon"],
+                )
+                with ui.row().classes("w-full items-start gap-5 no-wrap max-xl:flex-wrap"):
+                    with ui.column().classes("flex-1 min-w-[320px] gap-4"):
+                        shell_refs["editor_container"] = ui.column().classes("w-full gap-3")
+                    with ui.column().classes("w-[380px] 2xl:w-[420px] max-xl:w-full shrink-0"):
+                        shell_refs["preview"] = LiveJsonPanel(
+                            title="Profile Declaration Snippet",
+                            is_dark_getter=is_dark_getter,
+                            register_editor=register_editor,
+                            height_class="h-[460px]",
+                        )
+            shell_refs["mounted"] = True
+        return True
+
+    def _on_add() -> None:
+        state.clear()
+        state.update(_default_state_for(category))
+        view_mode["open"] = True
+        _rebuild_list()
+        _rebuild_editor()
+        _refresh_preview()
 
     def _compile_profile() -> tuple[str, str, str, dict[str, Any]]:
         """Return ``(effective_category, name, subtype, validated_dict)``."""
@@ -160,8 +179,18 @@ def render_profiles_view(
         return eff_cat, prof_name, resolved_sub, clean_data
 
     def _refresh_preview() -> None:
+        if not _ensure_right_pane() or shell_refs["preview"] is None:
+            return
+        preview: LiveJsonPanel = shell_refs["preview"]
         eff_cat = state.get("effective_category", category)
         ep = f"/api/v1/profiles/{eff_cat}/{state['id']}" if state.get("id") else ""
+        if not _active_profile_name():
+            preview.update_preview(
+                payload={},
+                error="Profile name is required — enter a name to validate and preview the v5.7 profile snippet.",
+                endpoint_url=ep,
+            )
+            return
         try:
             _, _, _, clean_data = _compile_profile()
             preview.update_preview(payload=clean_data, error=None, endpoint_url=ep)
@@ -169,6 +198,9 @@ def render_profiles_view(
             preview.update_preview(payload=None, error=str(exc), endpoint_url=ep)
 
     def _save_to_redis() -> None:
+        if not _active_profile_name():
+            ui.notify("Profile name is required.", type="negative")
+            return
         try:
             eff_cat = state.get("effective_category", category)
             ui_meta: dict[str, Any] = {}
@@ -216,14 +248,18 @@ def render_profiles_view(
         store.delete_profile(cat_key, pid)
         if state.get("id") == pid:
             state["id"] = ""
+            view_mode["open"] = False
+            _ensure_right_pane()
         ui.notify("Profile deleted from Redis.", type="info")
         _rebuild_list()
-        _rebuild_editor()
-        _refresh_preview()
+        if view_mode["open"]:
+            _rebuild_editor()
+            _refresh_preview()
         on_data_changed()
 
     def _load_item(rec: dict[str, Any]) -> None:
         _populate_state_from_record(category, state, rec)
+        view_mode["open"] = True
         _rebuild_list()
         _rebuild_editor()
         _refresh_preview()
@@ -236,6 +272,8 @@ def render_profiles_view(
                 container=saved_container,
                 section_subtitle=meta["title"],
                 error_message=str(exc),
+                on_add=_on_add,
+                add_tooltip=f"Add a new {meta['title'].rstrip('s')}",
             )
             return
 
@@ -269,7 +307,7 @@ def render_profiles_view(
                     "subtitle": item.get("description") or "",
                     "type_badge": _compact_profile_type(item),
                     "type_variant": "sky",
-                    "is_selected": item["id"] == state.get("id"),
+                    "is_selected": view_mode["open"] and item["id"] == state.get("id"),
                     "on_select": lambda r=item: _load_item(r),
                     "copy_endpoint": f"/api/v1/profiles/{item['category']}/{item['id']}",
                     "delete_kind_label": "Profile",
@@ -279,12 +317,17 @@ def render_profiles_view(
 
         render_saved_redis_sidebar(
             container=saved_container,
-            section_subtitle=f"{meta['title']} — click to edit",
+            section_subtitle=f"{meta['title']} — select or click Add",
             entries=entries,
-            empty_message=f"No {meta['title'].lower()} stored in Redis yet.",
+            empty_message=f"No {meta['title'].lower()} stored in Redis yet. Click Add above to create one.",
+            on_add=_on_add,
+            add_tooltip=f"Add a new {meta['title'].rstrip('s')}",
         )
 
     def _rebuild_editor() -> None:
+        if not _ensure_right_pane() or shell_refs["editor_container"] is None:
+            return
+        editor_container = shell_refs["editor_container"]
         editor_container.clear()
         with editor_container:
             with ui.card().classes("nd-card w-full p-5 gap-4"):
@@ -334,8 +377,6 @@ def render_profiles_view(
                     ).props("unelevated no-caps color=primary")
 
     _rebuild_list()
-    _rebuild_editor()
-    _refresh_preview()
 
 
 # ---------------------------------------------------------------------------
@@ -350,7 +391,7 @@ def _default_state_for(category: str) -> dict[str, Any]:
             "description": "",
             "effective_category": "authentication",
             "subtype": "client",
-            "name": "corp_jwt_auth",
+            "name": "",
             "client_type": "jwt",
             "jwt_realm": "API Gateway Realm",
             "jwt_key": "https://idp.example.com/.well-known/jwks.json",
@@ -386,7 +427,7 @@ def _default_state_for(category: str) -> dict[str, Any]:
             "id": "",
             "description": "",
             "effective_category": "authorization",
-            "name": "jwt_admin_rbac",
+            "name": "",
             "claims": [
                 {"name": "roles", "values_csv": "admin, platform-ops", "errorcode": 403},
             ],
@@ -396,7 +437,7 @@ def _default_state_for(category: str) -> dict[str, Any]:
             "id": "",
             "description": "",
             "effective_category": "rate_limit",
-            "name": "per_client_100rps",
+            "name": "",
             "key": "$binary_remote_addr",
             "size": "10m",
             "rate": "100r/s",
@@ -406,7 +447,7 @@ def _default_state_for(category: str) -> dict[str, Any]:
             "id": "",
             "description": "",
             "effective_category": "resolvers",
-            "name": "coredns_internal",
+            "name": "",
             "address": "1.1.1.1",
             "valid": "10s",
             "ipv4": True,
@@ -419,7 +460,7 @@ def _default_state_for(category: str) -> dict[str, Any]:
             "description": "",
             "effective_category": "waf",
             "subtype": "policy",
-            "name": "strict_api_waf",
+            "name": "",
             "active_tag": "v1",
             "versions": [
                 {
@@ -432,7 +473,7 @@ def _default_state_for(category: str) -> dict[str, Any]:
                     "server_auth": "",
                 }
             ],
-            "lp_name": "sec_log_all",
+            "lp_name": "",
             "lp_source_mode": "inline",
             "lp_json": SAMPLE_WAF_LOG_PROFILE_JSON,
             "lp_url": "https://gitops.example.com/waf/sec_log_all.json",
@@ -444,7 +485,7 @@ def _default_state_for(category: str) -> dict[str, Any]:
             "id": "",
             "description": "",
             "effective_category": "cache",
-            "cache_name": "edge_response_cache",
+            "cache_name": "",
             "cache_basepath": "/var/cache/nginx",
             "cache_size": "20m",
             "cache_ttl": "10m",
@@ -457,7 +498,7 @@ def _default_state_for(category: str) -> dict[str, Any]:
         "description": "",
         "effective_category": "certificates",
         "asset_kind": "certificate",
-        "cert_name": "edge_tls_cert",
+        "cert_name": "",
         "cert_source_mode": "inline",
         "cert_pem": SAMPLE_PEM_CERT,
         "cert_url": "https://gitops.example.com/certs/edge.crt",
@@ -1471,14 +1512,10 @@ def _render_tls_fields(
         s["effective_category"] = "certificates"
         if new_kind == "key" and s.get("cert_pem") == SAMPLE_PEM_CERT:
             s["cert_pem"] = SAMPLE_PEM_KEY
-            if s.get("cert_name") == "edge_tls_cert":
-                s["cert_name"] = "edge_tls_key"
             if s.get("cert_url", "").endswith(".crt"):
                 s["cert_url"] = "https://gitops.example.com/certs/edge.key"
         elif new_kind == "certificate" and s.get("cert_pem") == SAMPLE_PEM_KEY:
             s["cert_pem"] = SAMPLE_PEM_CERT
-            if s.get("cert_name") == "edge_tls_key":
-                s["cert_name"] = "edge_tls_cert"
             if s.get("cert_url", "").endswith(".key"):
                 s["cert_url"] = "https://gitops.example.com/certs/edge.crt"
         rebuild()

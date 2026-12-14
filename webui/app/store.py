@@ -78,6 +78,9 @@ class RedisStore:
     def _deployments_key(self) -> str:
         return f"{self._prefix}:deployments"
 
+    def _compositions_key(self) -> str:
+        return f"{self._prefix}:compositions"
+
     # ------------------------------------------------------------------
     # Health & Summary
     # ------------------------------------------------------------------
@@ -112,6 +115,7 @@ class RedisStore:
                     "deployments_api_gateway": 0,
                     "deployments_reverse_proxy": 0,
                     "deployments_stream": 0,
+                    "compositions": 0,
                 },
             }
 
@@ -124,6 +128,7 @@ class RedisStore:
         agw_count = sum(1 for d in deployments if d.get("use_case") == "api_gateway")
         rp_count = sum(1 for d in deployments if d.get("use_case") == "reverse_proxy")
         stream_count = sum(1 for d in deployments if d.get("use_case") == "stream")
+        compositions_count = int(self._client.hlen(self._compositions_key()))
 
         return {
             "redis_connected": True,
@@ -140,6 +145,7 @@ class RedisStore:
                 "deployments_api_gateway": agw_count,
                 "deployments_reverse_proxy": rp_count,
                 "deployments_stream": stream_count,
+                "compositions": compositions_count,
             },
         }
 
@@ -299,3 +305,50 @@ class RedisStore:
 
     def delete_deployment(self, deployment_id: str) -> bool:
         return bool(self._client.hdel(self._deployments_key(), deployment_id))
+
+    # ------------------------------------------------------------------
+    # Saved Composers (.output + .declaration pairs)
+    # ------------------------------------------------------------------
+
+    def list_compositions(self) -> list[dict[str, Any]]:
+        raw_map = self._client.hgetall(self._compositions_key())
+        items = [json.loads(v) for v in raw_map.values()]
+        items.sort(key=lambda x: x.get("updated_at", ""), reverse=True)
+        return items
+
+    def get_composition(self, composition_id: str) -> dict[str, Any] | None:
+        raw = self._client.hget(self._compositions_key(), composition_id)
+        return json.loads(raw) if raw else None
+
+    def save_composition(
+        self,
+        name: str,
+        output_id: str,
+        deployment_id: str,
+        description: str = "",
+        dapi_url: str = "",
+        config_uid: str = "",
+        composition_id: str | None = None,
+    ) -> dict[str, Any]:
+        clean_name = name.strip()
+        if not clean_name:
+            raise ValueError("Composer name is required.")
+        cid = (composition_id or "").strip() or str(uuid.uuid4())
+        existing = self.get_composition(cid)
+        now = utc_now_iso()
+        record = {
+            "id": cid,
+            "name": clean_name,
+            "description": description.strip(),
+            "output_id": output_id.strip(),
+            "deployment_id": deployment_id.strip(),
+            "dapi_url": dapi_url.strip(),
+            "config_uid": config_uid.strip(),
+            "created_at": existing["created_at"] if existing else now,
+            "updated_at": now,
+        }
+        self._client.hset(self._compositions_key(), cid, json.dumps(record))
+        return record
+
+    def delete_composition(self, composition_id: str) -> bool:
+        return bool(self._client.hdel(self._compositions_key(), composition_id))

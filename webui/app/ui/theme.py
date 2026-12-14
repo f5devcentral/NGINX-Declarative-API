@@ -42,6 +42,11 @@ body.body--dark {
   --nd-sidebar-bg: #0f172a;
 }
 
+html, body {
+  height: 100%;
+  overflow: hidden;
+}
+
 body {
   font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif !important;
   background-color: var(--nd-bg) !important;
@@ -64,29 +69,57 @@ body {
   border-right: 1px solid var(--nd-border) !important;
 }
 
+.q-page {
+  height: calc(100vh - 3.5rem) !important;
+  min-height: 0 !important;
+  max-height: calc(100vh - 3.5rem) !important;
+  overflow: hidden !important;
+}
+
 .nicegui-content {
   padding: 0 !important;
   gap: 0 !important;
   width: 100% !important;
+  height: 100% !important;
+  overflow: hidden !important;
 }
 
-.nd-workspace-shell {
-  display: flex;
-  flex-direction: row;
-  align-items: stretch;
-  width: 100%;
-  min-height: calc(100vh - 3.5rem);
+.nd-workspace-splitter {
+  width: 100% !important;
+  height: calc(100vh - 3.5rem) !important;
+  background: var(--nd-bg) !important;
+}
+
+.nd-workspace-splitter > .q-splitter__before {
+  height: 100% !important;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  background: var(--nd-surface) !important;
+}
+
+.nd-workspace-splitter > .q-splitter__after {
+  height: 100% !important;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  background: var(--nd-bg) !important;
+}
+
+.nd-workspace-splitter > .q-splitter__separator {
+  width: 5px !important;
+  background-color: var(--nd-border) !important;
+  cursor: col-resize !important;
+  transition: background-color 0.14s ease;
+}
+
+.nd-workspace-splitter > .q-splitter__separator:hover,
+.nd-workspace-splitter > .q-splitter__separator:active {
+  background-color: var(--nd-accent) !important;
 }
 
 .nd-saved-panel {
-  width: 320px;
-  flex-shrink: 0;
+  width: 100%;
+  min-height: 100%;
   background: var(--nd-surface) !important;
-  border-right: 1px solid var(--nd-border) !important;
-  position: sticky;
-  top: 3.5rem;
-  height: calc(100vh - 3.5rem);
-  overflow-y: auto;
   display: flex;
   flex-direction: column;
 }
@@ -117,26 +150,12 @@ body {
 }
 
 .nd-main-editor {
-  flex: 1 1 0%;
+  width: 100%;
   min-width: 0;
   padding: 1.25rem 1.5rem;
   display: flex;
   flex-direction: column;
   gap: 1rem;
-}
-
-@media (max-width: 1023px) {
-  .nd-workspace-shell {
-    flex-direction: column;
-  }
-  .nd-saved-panel {
-    width: 100%;
-    position: static;
-    height: auto;
-    max-height: 320px;
-    border-right: none !important;
-    border-bottom: 1px solid var(--nd-border) !important;
-  }
 }
 
 .nd-card {
@@ -534,21 +553,32 @@ def render_saved_redis_sidebar(
     entries: list[dict[str, Any]] | None = None,
     empty_message: str = "No objects saved in Redis yet.",
     error_message: str | None = None,
+    on_add: Callable[[], Any] | None = None,
+    add_tooltip: str = "Add new entry",
 ) -> None:
     """Populate the compact vertical 'Saved in Redis' column immediately right of the navigation menu."""
     items = entries or []
     container.clear()
     with container:
-        with ui.column().classes("w-full nd-saved-panel-header px-3.5 py-2.5 gap-0.5"):
+        with ui.column().classes("w-full nd-saved-panel-header px-3.5 py-2.5 gap-1"):
             with ui.row().classes("w-full items-center justify-between no-wrap gap-2"):
-                with ui.row().classes("items-center gap-1.5 no-wrap"):
-                    ui.icon("storage", size="15px").classes("text-emerald-500")
-                    ui.label(f"Saved in Redis ({len(items)})").classes("text-xs font-bold tracking-tight")
-                nd_badge(
-                    str(len(items)),
-                    variant="emerald" if len(items) > 0 else "neutral",
-                    extra_classes="text-[10px] font-mono",
-                )
+                with ui.row().classes("items-center gap-1.5 no-wrap min-w-0"):
+                    ui.icon("storage", size="15px").classes("text-emerald-500 shrink-0")
+                    ui.label(f"Saved in Redis ({len(items)})").classes("text-xs font-bold tracking-tight truncate")
+                if callable(on_add):
+                    ui.button(
+                        "Add",
+                        icon="add",
+                        on_click=on_add,
+                    ).props("unelevated dense no-caps size=sm color=primary").classes("px-2.5 shrink-0").tooltip(
+                        add_tooltip
+                    )
+                else:
+                    nd_badge(
+                        str(len(items)),
+                        variant="emerald" if len(items) > 0 else "neutral",
+                        extra_classes="text-[10px] font-mono",
+                    )
             ui.label(section_subtitle).classes("text-[11px] nd-muted leading-snug")
 
         with ui.column().classes("w-full p-2.5 gap-1.5 flex-1"):

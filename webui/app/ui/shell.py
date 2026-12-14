@@ -175,7 +175,7 @@ def mount_spa_page(store: RedisStore) -> None:
                 "apigw": counts.get("deployments_api_gateway", 0),
                 "rplb": counts.get("deployments_reverse_proxy", 0),
                 "stream": counts.get("deployments_stream", 0),
-                "deployments": counts.get("deployments_total", 0),
+                "deployments": counts.get("compositions", 0),
             }
             for nav_key, bdg in nav_badges.items():
                 val = int(badge_counts.get(nav_key, 0))
@@ -206,10 +206,21 @@ def mount_spa_page(store: RedisStore) -> None:
                 ui.label("NGINX Declarative API v5.7").classes("text-xs font-semibold")
                 ui.label("NIM 2.22+ · NGINX One · OAS 2.0–3.2").classes("text-[11px] nd-muted")
 
-        # ---------------- VERTICAL SAVED-IN-REDIS COLUMN + MAIN EDITING WORKSPACE ----------------
-        with ui.element("div").classes("nd-workspace-shell"):
-            saved_sidebar = ui.column().classes("nd-saved-panel gap-0")
-            main_workspace = ui.column().classes("nd-main-editor")
+        # ---------------- RESIZABLE SAVED-IN-REDIS COLUMN + MAIN EDITING WORKSPACE ----------------
+        initial_col_px = float(user_store.get("saved_col_width", 320))
+        initial_col_px = max(220.0, min(640.0, initial_col_px))
+
+        with ui.splitter(
+            value=initial_col_px,
+            limits=(220, 640),
+            on_change=lambda e: user_store.update({"saved_col_width": float(e.value or 320)}),
+        ).props("unit=px").classes("nd-workspace-splitter") as workspace_splitter:
+            with workspace_splitter.before:
+                saved_sidebar = ui.column().classes("nd-saved-panel w-full gap-0")
+            with workspace_splitter.separator:
+                ui.element("div").classes("w-1 h-8 rounded-full bg-slate-400/50")
+            with workspace_splitter.after:
+                main_workspace = ui.column().classes("nd-main-editor w-full")
 
         def _update_nav_highlights() -> None:
             curr = session_state["section"]

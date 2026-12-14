@@ -91,6 +91,16 @@ class PublishToDapiRequest(BaseModel):
     config_uid: Optional[str] = Field(default=None, description="Optional existing configUid to PATCH instead of POST")
 
 
+class CompositionUpsert(BaseModel):
+    id: Optional[str] = Field(default=None, description="Optional custom unique ID (defaults to UUID4)")
+    name: str = Field(..., min_length=1, description="Display name of the saved Composer configuration")
+    description: str = Field(default="", description="Optional notes")
+    output_id: str = Field(..., min_length=1, description="Unique ID of the saved Output Profile")
+    deployment_id: str = Field(..., min_length=1, description="Unique ID of the saved Deployment")
+    dapi_url: str = Field(default="", description="Optional Declarative API target URL")
+    config_uid: str = Field(default="", description="Optional existing configUid for PATCH updates")
+
+
 # ---------------------------------------------------------------------------
 # Router Definition
 # ---------------------------------------------------------------------------
@@ -474,3 +484,56 @@ def publish_full_declaration_to_dapi(
             status_code=502,
             detail=f"Could not reach NGINX Declarative API at {target_url}: {exc}",
         ) from exc
+
+
+# ---------------- Saved Composers ----------------
+
+
+@router.get("/compositions", summary="List all saved Composer configurations")
+def list_compositions(store: RedisStore = Depends(get_store)) -> list[dict[str, Any]]:
+    return _guard_redis(store.list_compositions)
+
+
+@router.post("/compositions", status_code=201, summary="Create or save a Composer configuration in Redis")
+def create_composition(
+    body: CompositionUpsert,
+    store: RedisStore = Depends(get_store),
+) -> dict[str, Any]:
+    _assemble_full_declaration(output_id=body.output_id, deployment_id=body.deployment_id, store=store)
+    return _guard_redis(
+        store.save_composition,
+        name=body.name,
+        output_id=body.output_id,
+        deployment_id=body.deployment_id,
+        description=body.description,
+        dapi_url=body.dapi_url,
+        config_uid=body.config_uid,
+        composition_id=body.id,
+    )
+
+
+@router.get("/compositions/{composition_id}", summary="Retrieve a saved Composer record by unique ID")
+def get_composition(composition_id: str, store: RedisStore = Depends(get_store)) -> dict[str, Any]:
+    rec = _guard_redis(store.get_composition, composition_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail=f"Composition '{composition_id}' not found.")
+    return rec
+
+
+@router.get(
+    "/compositions/{composition_id}/declaration",
+    summary="Assemble and retrieve the full v5.7 declarative JSON for a saved Composer",
+)
+def get_composition_full_declaration(composition_id: str, store: RedisStore = Depends(get_store)) -> dict[str, Any]:
+    rec = _guard_redis(store.get_composition, composition_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail=f"Composition '{composition_id}' not found.")
+    return _assemble_full_declaration(output_id=rec["output_id"], deployment_id=rec["deployment_id"], store=store)
+
+
+@router.delete("/compositions/{composition_id}", summary="Delete a saved Composer record by unique ID")
+def delete_composition(composition_id: str, store: RedisStore = Depends(get_store)) -> dict[str, Any]:
+    deleted = _guard_redis(store.delete_composition, composition_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Composition '{composition_id}' not found.")
+    return {"deleted": True, "id": composition_id}

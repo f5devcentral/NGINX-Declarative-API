@@ -29,8 +29,8 @@ COMMON_NGINX_MODULES = [
 def _default_output_form() -> dict[str, Any]:
     return {
         "id": "",
-        "name": "Production NIM Control Plane",
-        "description": "Primary NGINX Instance Manager target",
+        "name": "",
+        "description": "",
         "type": "nms",
         "synchronous": True,
         "nms_url": "https://nim.example.com",
@@ -103,41 +103,51 @@ def render_output_profiles_view(
             }
         return build_and_validate_output(payload)
 
-    def _reset_new() -> None:
+    if saved_container is None:
+        saved_container = ui.column().classes("w-full gap-2")
+
+    view_mode: dict[str, bool] = {"open": False}
+    right_pane = ui.column().classes("w-full gap-4")
+    shell_refs: dict[str, Any] = {"mounted": False, "editor_container": None, "preview": None}
+
+    def _ensure_right_pane() -> bool:
+        if not view_mode["open"]:
+            right_pane.clear()
+            shell_refs.update({"mounted": False, "editor_container": None, "preview": None})
+            return False
+        if not shell_refs["mounted"]:
+            right_pane.clear()
+            with right_pane:
+                page_title_bar(
+                    title="Output Profiles (.output)",
+                    subtitle="Configure NGINX Instance Manager (2.22+) and NGINX One Console targets, licensing, and GitOps sync intervals.",
+                    icon="cloud_upload",
+                )
+                with ui.row().classes("w-full items-start gap-5 no-wrap max-xl:flex-wrap"):
+                    with ui.column().classes("flex-1 min-w-[320px] gap-4"):
+                        shell_refs["editor_container"] = ui.column().classes("w-full gap-3")
+                    with ui.column().classes("w-[380px] 2xl:w-[430px] max-xl:w-full shrink-0"):
+                        shell_refs["preview"] = LiveJsonPanel(
+                            title="Live .output JSON",
+                            is_dark_getter=is_dark_getter,
+                            register_editor=register_editor,
+                            height_class="h-[480px]",
+                        )
+            shell_refs["mounted"] = True
+        return True
+
+    def _on_add() -> None:
+        form.clear()
         form.update(_default_output_form())
+        view_mode["open"] = True
         _rebuild_saved_list()
         _rebuild_form_area()
         _refresh_preview()
 
-    page_title_bar(
-        title="Output Profiles (.output)",
-        subtitle="Configure NGINX Instance Manager (2.22+) and NGINX One Console targets, licensing, and GitOps sync intervals.",
-        icon="cloud_upload",
-        actions=lambda: ui.button(
-            "New Output Profile",
-            icon="add",
-            on_click=_reset_new,
-        ).props("unelevated no-caps color=primary dense").classes("px-3"),
-    )
-
-    if saved_container is None:
-        saved_container = ui.column().classes("w-full gap-2")
-
-    with ui.row().classes("w-full items-start gap-5 no-wrap max-xl:flex-wrap"):
-        # Left / Center: Form Builder
-        with ui.column().classes("flex-1 min-w-[320px] gap-4"):
-            editor_container = ui.column().classes("w-full gap-3")
-
-        # Right: Live .output JSON Preview
-        with ui.column().classes("w-[380px] 2xl:w-[430px] max-xl:w-full shrink-0"):
-            preview = LiveJsonPanel(
-                title="Live .output JSON",
-                is_dark_getter=is_dark_getter,
-                register_editor=register_editor,
-                height_class="h-[480px]",
-            )
-
     def _refresh_preview() -> None:
+        if not _ensure_right_pane() or shell_refs["preview"] is None:
+            return
+        preview: LiveJsonPanel = shell_refs["preview"]
         ep = f"/api/v1/outputs/{form['id']}/declaration" if form["id"] else ""
         try:
             out_dict = _compile_current()
@@ -179,6 +189,7 @@ def render_output_profiles_view(
                 "license_proxy_password": (lic or {}).get("proxy_password", ""),
             }
         )
+        view_mode["open"] = True
         _rebuild_saved_list()
         _rebuild_form_area()
         _refresh_preview()
@@ -208,10 +219,13 @@ def render_output_profiles_view(
         store.delete_output(oid)
         if form["id"] == oid:
             form["id"] = ""
+            view_mode["open"] = False
+            _ensure_right_pane()
         ui.notify("Output profile deleted from Redis.", type="info")
         _rebuild_saved_list()
-        _rebuild_form_area()
-        _refresh_preview()
+        if view_mode["open"]:
+            _rebuild_form_area()
+            _refresh_preview()
         on_data_changed()
 
     def _rebuild_saved_list() -> None:
@@ -222,6 +236,8 @@ def render_output_profiles_view(
                 container=saved_container,
                 section_subtitle="Output Profiles (.output)",
                 error_message=str(exc),
+                on_add=_on_add,
+                add_tooltip="Add a new Output Profile",
             )
             return
 
@@ -239,7 +255,7 @@ def render_output_profiles_view(
                     "subtitle": target_label,
                     "type_badge": "NIM" if out_type == "nms" else "NGINX One",
                     "type_variant": "sky",
-                    "is_selected": item["id"] == form["id"],
+                    "is_selected": view_mode["open"] and item["id"] == form["id"],
                     "on_select": lambda r=item: _load_record(r),
                     "copy_endpoint": f"/api/v1/outputs/{item['id']}/declaration",
                     "delete_kind_label": "Output Profile",
@@ -249,12 +265,17 @@ def render_output_profiles_view(
 
         render_saved_redis_sidebar(
             container=saved_container,
-            section_subtitle="Output Profiles (.output) — click to edit",
+            section_subtitle="Output Profiles (.output) — select or click Add",
             entries=entries,
-            empty_message="No output profiles saved yet. Configure NIM or NGINX One on the right and click Save.",
+            empty_message="No output profiles saved yet. Click Add above to create one.",
+            on_add=_on_add,
+            add_tooltip="Add a new Output Profile",
         )
 
     def _rebuild_form_area() -> None:
+        if not _ensure_right_pane() or shell_refs["editor_container"] is None:
+            return
+        editor_container = shell_refs["editor_container"]
         editor_container.clear()
         with editor_container:
             with ui.card().classes("nd-card w-full p-5 gap-4"):
@@ -273,6 +294,7 @@ def render_output_profiles_view(
                 with ui.row().classes("w-full gap-3"):
                     ui.input(
                         "Profile Name *",
+                        placeholder="e.g. Production NIM Control Plane",
                         value=form["name"],
                         on_change=lambda e: form.update({"name": e.value}),
                     ).props("outlined dense").classes("flex-1").tooltip(
@@ -541,5 +563,3 @@ def render_output_profiles_view(
                     ).props("unelevated no-caps color=primary")
 
     _rebuild_saved_list()
-    _rebuild_form_area()
-    _refresh_preview()

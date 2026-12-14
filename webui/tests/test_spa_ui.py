@@ -1,4 +1,4 @@
-"""Automated NiceGUI SPA UI interaction tests across all navigation views, badges, WAF/TLS SoT, and Developer Portal."""
+"""Automated NiceGUI SPA UI interaction tests across resizable split layout, Add/Edit master-detail flow, badges, and TLS."""
 
 from __future__ import annotations
 
@@ -12,6 +12,18 @@ from app.store import RedisStore
 from app.ui.shell import mount_spa_page
 
 
+def _assert_right_editor_empty(main_editor: ui.column) -> None:
+    """Assert no cards or input controls are rendered in the right-hand edit area."""
+    assert not any(isinstance(el, (ui.card, ui.input)) for el in main_editor.descendants())
+
+
+def _click_sidebar_add(user, saved_panel: ui.column) -> None:
+    add_btn = next(
+        b for b in saved_panel.descendants() if isinstance(b, ui.button) and b.text == "Add"
+    )
+    UserInteraction(user, {add_btn}, ui.button).click()
+
+
 @pytest.mark.asyncio
 async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: RedisStore) -> None:
     async with user_simulation() as user:
@@ -21,18 +33,34 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
         await user.should_see("Output Profiles (.output)")
         await user.should_see("Profiles")
 
-        # Verify dedicated vertical 'Saved in Redis' column sits beside the main editor (not inside main editor)
+        # Verify resizable horizontal splitter (unit=px) + independent Saved in Redis & Main Editor panes
+        splitter = next(el for el in user.find(ui.splitter).elements if "nd-workspace-splitter" in el._classes)
+        assert splitter._props.get("unit") == "px"
         saved_panel = next(el for el in user.find(ui.column).elements if "nd-saved-panel" in el._classes)
         main_editor = next(el for el in user.find(ui.column).elements if "nd-main-editor" in el._classes)
         assert any("Saved in Redis (0)" in str(getattr(c, "text", "")) for c in saved_panel.descendants())
         assert not any("Saved in Redis" in str(getattr(c, "text", "")) for c in main_editor.descendants())
+
+        # Right side starts empty until a Saved in Redis entry is selected or 'Add' is clicked
+        _assert_right_editor_empty(main_editor)
+
+        # Click 'Add' in Output Profiles: right editor appears with empty mandatory Profile Name
+        _click_sidebar_add(user, saved_panel)
+        await user.should_see("Create Output Profile")
+        out_name_inp = next(inp for inp in user.find(ui.input).elements if inp._props.get("label") == "Profile Name *")
+        assert out_name_inp.value == ""
 
         # Verify contextual tooltips are rendered above the field/pointer and GitOps Sync Interval defaults to 0
         tooltips = list(user.find(ui.tooltip).elements)
         assert len(tooltips) >= 8
         assert all(t._props.get("anchor") == "top middle" and t._props.get("self") == "bottom middle" for t in tooltips)
 
-        # Save default Output Profile via UI button
+        # Saving with empty mandatory name is blocked
+        user.find(kind=ui.button, content="Save Output Profile to Redis").click()
+        assert len(fake_store.list_outputs()) == 0
+
+        # Populate mandatory name and save Output Profile
+        out_name_inp.set_value("Production NIM Control Plane")
         user.find(kind=ui.button, content="Save Output Profile to Redis").click()
         await user.should_see("Update in Redis")
         outputs = fake_store.list_outputs()
@@ -45,18 +73,27 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
         user.find(kind=ui.button, content="Dark").click()
         await user.should_see("Light")
 
-        # Navigate through all Reusable Profile sections (including TLS and Cache Profiles) and save each default profile
-        for nav_label, expected_heading, cat_key in [
-            ("Authentication", "Authentication Profiles", "authentication"),
-            ("Authorization", "Authorization Profiles", "authorization"),
-            ("Rate Limiting", "Rate Limiting Profiles", "rate_limit"),
-            ("DNS Resolvers", "DNS Resolver Profiles", "resolvers"),
-            ("WAF Policies", "F5 WAF Policies & Log Profiles", "waf"),
-            ("TLS", "TLS", "certificates"),
-            ("Cache Profiles", "Cache Profiles", "cache"),
+        # Navigate through all Reusable Profile sections: verify right side starts empty, Add shows empty mandatory name, then save
+        for nav_label, expected_heading, cat_key, name_label, sample_name in [
+            ("Authentication", "Authentication Profiles", "authentication", "Profile Name * (alphanumeric, '-', '_')", "corp_jwt_auth"),
+            ("Authorization", "Authorization Profiles", "authorization", "Authorization Profile Name *", "jwt_admin_rbac"),
+            ("Rate Limiting", "Rate Limiting Profiles", "rate_limit", "Rate Limit Zone Name *", "per_client_100rps"),
+            ("DNS Resolvers", "DNS Resolver Profiles", "resolvers", "Resolver Profile Name *", "coredns_internal"),
+            ("WAF Policies", "F5 WAF Policies & Log Profiles", "waf", "WAF Policy Name * (must match policy.name in JSON)", "strict_api_waf"),
+            ("TLS", "TLS", "certificates", "TLS Asset Name * (referenced in HTTPS listener or mTLS profile)", "edge_tls_cert"),
+            ("Cache Profiles", "Cache Profiles", "cache", "Cache Profile Name * (alphanumeric, '-', '_')", "edge_response_cache"),
         ]:
             user.find(kind=ui.button, content=nav_label).click()
+            _assert_right_editor_empty(main_editor)
+            _click_sidebar_add(user, saved_panel)
             await user.should_see(expected_heading)
+            prof_inp = next(inp for inp in user.find(ui.input).elements if inp._props.get("label") == name_label)
+            assert prof_inp.value == ""
+            # Mandatory check blocks empty save
+            user.find(kind=ui.button, content="Save Profile to Redis").click()
+            assert len(fake_store.list_profiles(cat_key)) == 0
+            # Enter name and save
+            prof_inp.set_value(sample_name)
             user.find(kind=ui.button, content="Save Profile to Redis").click()
             await user.should_see("Update Profile in Redis")
             assert len(fake_store.list_profiles(cat_key)) == 1
@@ -71,11 +108,18 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
             action_icons = [b._props.get("icon") for b in row_children[1].descendants() if isinstance(b, ui.button)]
             assert action_icons == ["content_copy", "edit", "delete_outline"]
 
-        # Navigate to API Gateway Builder, verify Saved in Redis section and Developer Portal expansion behavior
+        # Navigate to API Gateway Builder: right side starts empty until Add is clicked
         user.find(kind=ui.button, content="API Gateway").click()
-        await user.should_see("API Gateway Builder")
         await user.should_see("Saved in Redis (0)")
+        _assert_right_editor_empty(main_editor)
+        _click_sidebar_add(user, saved_panel)
+        await user.should_see("API Gateway Builder")
         await user.should_see("Petstore Inventory API")
+
+        agw_name_inp = next(inp for inp in user.find(ui.input).elements if inp._props.get("label") == "Deployment Name *")
+        assert agw_name_inp.value == ""
+        user.find(kind=ui.button, content="Save Deployment to Redis").click()
+        assert len(fake_store.list_deployments("api_gateway")) == 0
 
         devportal_exp = next(
             el for el in user.find(ui.expansion).elements if el._props.get("label") == "Developer Portal"
@@ -89,7 +133,6 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
         await user.should_see("Portal Type")
         assert devportal_exp.value is True  # stays open after enabling!
 
-        # Select another portal type and confirm expansion remains open
         portal_select = next(
             el for el in user.find(ui.select).elements if el._props.get("label") == "Portal Type"
         )
@@ -97,62 +140,84 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
         await user.should_see("Component Name *")
         assert devportal_exp.value is True  # stays open after changing portal type!
 
-        # Reset portal to disabled so sample deployment saves without extra required fields if needed, or keep valid backstage
+        agw_name_inp = next(inp for inp in user.find(ui.input).elements if inp._props.get("label") == "Deployment Name *")
+        agw_name_inp.set_value("Petstore API Gateway")
         user.find(kind=ui.button, content="Save Deployment to Redis").click()
         await user.should_see("Update Deployment")
         await user.should_see("Saved in Redis (1)")
         assert len(fake_store.list_deployments("api_gateway")) == 1
 
-        # Navigate to Reverse Proxy / LB Builder, verify Saved in Redis section, and save deployment
+        # Navigate to Reverse Proxy / LB Builder: right side starts empty until Add is clicked
         user.find(kind=ui.button, content="Reverse Proxy / LB").click()
-        await user.should_see("Reverse Proxy & Load Balancer Builder")
         await user.should_see("Saved in Redis (0)")
+        _assert_right_editor_empty(main_editor)
+        _click_sidebar_add(user, saved_panel)
+        await user.should_see("Reverse Proxy & Load Balancer Builder")
+        rp_name_inp = next(inp for inp in user.find(ui.input).elements if inp._props.get("label") == "Deployment Name *")
+        assert rp_name_inp.value == ""
+        rp_name_inp.set_value("Web App Reverse Proxy & Load Balancer")
         user.find(kind=ui.button, content="Save Deployment to Redis").click()
         await user.should_see("Update Deployment")
         await user.should_see("Saved in Redis (1)")
         assert len(fake_store.list_deployments("reverse_proxy")) == 1
 
-        # Navigate to Stream (TCP / UDP) Builder, save deployment, and test delete confirmation popup
+        # Navigate to Stream (TCP / UDP) Builder: right side starts empty until Add is clicked
         user.find(kind=ui.button, content="Stream (TCP / UDP)").click()
-        await user.should_see("Stream Servers Builder (TCP / UDP)")
         await user.should_see("Saved in Redis (0)")
+        _assert_right_editor_empty(main_editor)
+        _click_sidebar_add(user, saved_panel)
+        await user.should_see("Stream Servers Builder (TCP / UDP)")
+        st_name_inp = next(inp for inp in user.find(ui.input).elements if inp._props.get("label") == "Deployment Name *")
+        assert st_name_inp.value == ""
+        st_name_inp.set_value("TCP & UDP Stream Load Balancer")
         user.find(kind=ui.button, content="Save Deployment to Redis").click()
         await user.should_see("Update Deployment")
         await user.should_see("Saved in Redis (1)")
         assert len(fake_store.list_deployments("stream")) == 1
 
-        # Click the delete button inside the vertical "Saved in Redis (1)" panel and verify confirmation popup blocks accidental deletion
+        # Click delete inside "Saved in Redis (1)" -> confirmation dialog -> Delete returns right side to empty!
         del_btn = next(
             b for b in saved_panel.descendants() if isinstance(b, ui.button) and b._props.get("icon") == "delete_outline"
         )
         UserInteraction(user, {del_btn}, ui.button).click()
         await user.should_see("Confirm Deletion")
-        # Cancel keeps the deployment intact in Redis
         user.find(kind=ui.button, content="Cancel").click()
         assert len(fake_store.list_deployments("stream")) == 1
 
-        # Open confirmation dialog again and confirm deletion, then re-save for the Composer test
         UserInteraction(user, {del_btn}, ui.button).click()
         await user.should_see("Confirm Deletion")
         user.find(kind=ui.button, content="Delete").click()
         await user.should_see("Saved in Redis (0)")
         assert len(fake_store.list_deployments("stream")) == 0
+        _assert_right_editor_empty(main_editor)
+
+        # Re-add Stream deployment for Composer
+        _click_sidebar_add(user, saved_panel)
+        st_name_inp2 = next(inp for inp in user.find(ui.input).elements if inp._props.get("label") == "Deployment Name *")
+        st_name_inp2.set_value("TCP & UDP Stream Load Balancer")
         user.find(kind=ui.button, content="Save Deployment to Redis").click()
         await user.should_see("Saved in Redis (1)")
-        assert len(fake_store.list_deployments("stream")) == 1
 
-        # Navigate to Saved Deployments & Full Composer: vertical panel refreshes with all 3 persisted deployments
+        # Navigate to Composer: right side starts empty until Add is clicked; mandatory empty name; saves to Redis
         user.find(kind=ui.button, content="Saved & Full Composer").click()
-        await user.should_see("Saved Deployments & Full Declaration Composer")
-        await user.should_see("Saved in Redis (3)")
-        await user.should_see("All Persisted Deployments")
-        assert any("Saved in Redis (3)" in str(getattr(c, "text", "")) for c in saved_panel.descendants())
+        await user.should_see("Saved in Redis (0)")
+        _assert_right_editor_empty(main_editor)
+
+        _click_sidebar_add(user, saved_panel)
+        await user.should_see("Full Declaration Composer")
+        comp_name_inp = next(
+            inp for inp in user.find(ui.input).elements if inp._props.get("label") == "Profile / Composer Name *"
+        )
+        assert comp_name_inp.value == ""
+        user.find(kind=ui.button, content="Save Composer to Redis").click()
+        assert len(fake_store.list_compositions()) == 0
+
+        comp_name_inp.set_value("Prod Edge Full Config")
+        user.find(kind=ui.button, content="Save Composer to Redis").click()
+        await user.should_see("Update Composer")
+        await user.should_see("Saved in Redis (1)")
+        assert len(fake_store.list_compositions()) == 1
         assert not any("ID:" in str(getattr(c, "text", "")) for c in saved_panel.descendants())
-        assert not any("Saved in Redis" in str(getattr(c, "text", "")) for c in main_editor.descendants())
-        await user.should_see("Full Declarative JSON Composer")
-        await user.should_see("Petstore API Gateway")
-        await user.should_see("Web App Reverse Proxy & Load Balancer")
-        await user.should_see("TCP & UDP Stream Load Balancer")
         await asyncio.sleep(0.05)
 
 
@@ -162,7 +227,9 @@ async def test_stream_builder_upstream_rename_and_delete_keeps_listeners_synced(
     async with user_simulation() as user:
         mount_spa_page(fake_store)
         await user.open("/")
+        saved_panel = next(el for el in user.find(ui.column).elements if "nd-saved-panel" in el._classes)
         user.find(kind=ui.button, content="Stream (TCP / UDP)").click()
+        _click_sidebar_add(user, saved_panel)
         await user.should_see("Stream Servers Builder (TCP / UDP)")
 
         # 1. Delete the second upstream pool (dns_udp_pool) -> dns_udp_listener auto-rebinds to postgres_tcp_pool
@@ -177,7 +244,6 @@ async def test_stream_builder_upstream_rename_and_delete_keeps_listeners_synced(
         assert len(up_del_btns) == 2
         UserInteraction(user, {up_del_btns[1]}, ui.button).click()
 
-        # Verify both stream listeners AND both 'Target Stream Upstream *' selects still rendered without crashing
         target_up_selects = [
             s for s in user.find(ui.select).elements if s._props.get("label") == "Target Stream Upstream *"
         ]
@@ -203,7 +269,6 @@ async def test_stream_builder_upstream_rename_and_delete_keeps_listeners_synced(
         )
         pool_name_input.set_value("dns_pool")
 
-        # Remaining listener's Target Stream Upstream select stays visible and automatically tracks 'dns_pool'
         rem_select = next(
             s for s in user.find(ui.select).elements if s._props.get("label") == "Target Stream Upstream *"
         )
@@ -228,8 +293,7 @@ async def test_stream_builder_upstream_rename_and_delete_keeps_listeners_synced(
 
 @pytest.mark.asyncio
 async def test_tls_toggle_all_builders_and_in_place_deployment_update(fake_store: RedisStore) -> None:
-    """Verify Composer menu section, L4 removal from RP/LB, crash-free TLS panels, mTLS-only filter, and in-place Update Deployment."""
-    # Seed one JWT client auth profile and one mTLS client auth profile to verify strict mTLS dropdown filtering
+    """Verify idle-until-selected, Add button, TLS panels, mTLS-only filter, and in-place Update Deployment."""
     fake_store.save_profile(
         category="authentication",
         name="jwt_only_prof",
@@ -247,9 +311,13 @@ async def test_tls_toggle_all_builders_and_in_place_deployment_update(fake_store
         mount_spa_page(fake_store)
         await user.open("/")
         await user.should_see("Composer")
+        saved_panel = next(el for el in user.find(ui.column).elements if "nd-saved-panel" in el._classes)
+        main_editor = next(el for el in user.find(ui.column).elements if "nd-main-editor" in el._classes)
 
-        # 1. API Gateway: toggle TLS ON (even with 0 certs in Redis) -> full TLS panel appears & mTLS dropdown lists ONLY mTLS profiles
+        # 1. API Gateway: starts empty on right; click Add -> TLS ON -> mTLS dropdown lists ONLY mTLS profiles
         user.find(kind=ui.button, content="API Gateway").click()
+        _assert_right_editor_empty(main_editor)
+        _click_sidebar_add(user, saved_panel)
         user.find(kind=ui.switch, content="TLS / HTTPS").click()
         await user.should_see("TLS Termination Settings (Certificate, Key, Protocols & Ciphers)")
         await user.should_see("SSL Ciphers (optional)")
@@ -259,19 +327,22 @@ async def test_tls_toggle_all_builders_and_in_place_deployment_update(fake_store
         )
         assert set(agw_mtls_sel.options.keys()) == {"", "mtls_only_prof"}
         assert "jwt_only_prof" not in agw_mtls_sel.options
-        user.find(kind=ui.switch, content="TLS / HTTPS").click()  # turn back off and save
+        user.find(kind=ui.switch, content="TLS / HTTPS").click()
+        dep_name_inp = next(
+            inp for inp in user.find(ui.input).elements if inp._props.get("label") == "Deployment Name *"
+        )
+        dep_name_inp.set_value("Petstore API Gateway")
         user.find(kind=ui.button, content="Save Deployment to Redis").click()
         await user.should_see("Update Deployment")
         orig_agw = fake_store.list_deployments("api_gateway")
         assert len(orig_agw) == 1
         orig_id = orig_agw[0]["id"]
 
-        # Click 'New API Gateway' -> button resets to 'Save Deployment to Redis'
-        user.find(kind=ui.button, content="New API Gateway").click()
-        await user.should_see("Save Deployment to Redis")
+        # Re-navigate to API Gateway -> right side is empty again until Saved in Redis entry is selected
+        user.find(kind=ui.button, content="API Gateway").click()
+        _assert_right_editor_empty(main_editor)
 
-        # Click 'edit' icon on the existing deployment in the vertical 'Saved in Redis (1)' column -> becomes 'Update Deployment' and updates in-place
-        saved_panel = next(el for el in user.find(ui.column).elements if "nd-saved-panel" in el._classes)
+        # Click 'edit' icon on the existing deployment in the vertical 'Saved in Redis (1)' column -> opens & updates in-place
         edit_btn = next(
             b for b in saved_panel.descendants() if isinstance(b, ui.button) and b._props.get("icon") == "edit"
         )
@@ -279,19 +350,21 @@ async def test_tls_toggle_all_builders_and_in_place_deployment_update(fake_store
         await user.should_see("Update Deployment")
         await user.should_not_see("Save Deployment to Redis")
 
-        dep_name_inp = next(
+        dep_name_inp2 = next(
             inp for inp in user.find(ui.input).elements if inp._props.get("label") == "Deployment Name *"
         )
-        dep_name_inp.set_value("Petstore API Gateway v2")
+        dep_name_inp2.set_value("Petstore API Gateway v2")
         user.find(kind=ui.button, content="Update Deployment").click()
 
         updated_agw = fake_store.list_deployments("api_gateway")
-        assert len(updated_agw) == 1  # updated in-place, NOT duplicated!
+        assert len(updated_agw) == 1
         assert updated_agw[0]["id"] == orig_id
         assert updated_agw[0]["name"] == "Petstore API Gateway v2"
 
-        # 2. Reverse Proxy / LB: Layer 4 mode removed, TLS panel opens cleanly, and mTLS dropdown lists ONLY mTLS profiles
+        # 2. Reverse Proxy / LB: starts empty -> click Add -> Layer 4 mode removed, TLS panel opens, mTLS-only filter
         user.find(kind=ui.button, content="Reverse Proxy / LB").click()
+        _assert_right_editor_empty(main_editor)
+        _click_sidebar_add(user, saved_panel)
         await user.should_not_see("Layer 4 TCP / UDP Stream")
         user.find(kind=ui.switch, content="TLS Termination").click()
         await user.should_see("TLS Termination Settings (Certificate, Key, Protocols & Ciphers)")
@@ -302,8 +375,10 @@ async def test_tls_toggle_all_builders_and_in_place_deployment_update(fake_store
         )
         assert set(rp_mtls_sel.options.keys()) == {"", "mtls_only_prof"}
 
-        # 3. Stream (TCP / UDP): TLS panel opens cleanly and mTLS dropdown lists ONLY mTLS profiles
+        # 3. Stream (TCP / UDP): starts empty -> click Add -> TLS panel opens cleanly, mTLS-only filter
         user.find(kind=ui.button, content="Stream (TCP / UDP)").click()
+        _assert_right_editor_empty(main_editor)
+        _click_sidebar_add(user, saved_panel)
         user.find(kind=ui.switch, content="TLS Termination (SSL over TCP)").click()
         await user.should_see("TLS Termination Settings (Certificate, Key, Protocols & Ciphers)")
         await user.should_see("SSL Ciphers (optional)")

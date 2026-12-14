@@ -1,8 +1,7 @@
-"""Saved Deployments catalog and Full v5.7 Declarative JSON Composer (.output + .declaration)."""
+"""Saved Composers catalog and Full v5.7 Declarative JSON Composer (.output + .declaration)."""
 
 from __future__ import annotations
 
-import json
 from typing import Any, Callable
 
 import httpx
@@ -17,6 +16,7 @@ from app.store import RedisStore
 from app.ui.theme import (
     LiveJsonPanel,
     copy_to_clipboard,
+    format_ui_error,
     nd_badge,
     page_title_bar,
     render_saved_redis_sidebar,
@@ -33,58 +33,89 @@ def render_deployments_view(
     register_editor: Callable[[Any], None],
     saved_container: Any | None = None,
 ) -> None:
-    """Render persisted Deployments catalog + Full Declarative JSON Composer."""
-    outputs = store.list_outputs()
-    deployments = store.list_deployments()
-
-    composer_state: dict[str, str] = {
-        "output_id": outputs[0]["id"] if outputs else "",
-        "deployment_id": (
-            selected_deployment_id
-            if any(d["id"] == selected_deployment_id for d in deployments)
-            else (deployments[0]["id"] if deployments else "")
-        ),
-        "dapi_url": store.settings.dapi_base_url,
-        "config_uid": "",
-    }
-
-    page_title_bar(
-        title="Saved Deployments & Full Declaration Composer",
-        subtitle="Combine any persisted Deployment (.declaration) with an Output Profile (.output) to generate a complete v5.7 ConfigDeclaration.",
-        icon="rocket_launch",
-        actions=lambda: (
-            ui.button(
-                "New API Gateway",
-                icon="hub",
-                on_click=lambda: on_navigate("apigw"),
-            ).props("outline no-caps dense"),
-            ui.button(
-                "New Reverse Proxy / LB",
-                icon="alt_route",
-                on_click=lambda: on_navigate("rplb"),
-            ).props("outline no-caps dense"),
-            ui.button(
-                "New Stream (TCP/UDP)",
-                icon="cable",
-                on_click=lambda: on_navigate("stream"),
-            ).props("unelevated no-caps color=primary dense"),
-        ),
-    )
-
+    """Render Redis-persisted Composers sidebar + Full Declarative JSON Composer editor."""
     if saved_container is None:
         saved_container = ui.column().classes("w-full gap-2")
 
-    with ui.row().classes("w-full items-start gap-5 no-wrap max-xl:flex-wrap"):
-        left_col = ui.column().classes("flex-1 min-w-[340px] gap-4")
-        with ui.column().classes("w-[400px] 2xl:w-[460px] max-xl:w-full shrink-0"):
-            preview = LiveJsonPanel(
-                title="Full v5.7 ConfigDeclaration JSON",
-                is_dark_getter=is_dark_getter,
-                register_editor=register_editor,
-                height_class="h-[540px]",
-            )
+    def _default_composer_state() -> dict[str, str]:
+        outputs = store.list_outputs()
+        deployments = store.list_deployments()
+        return {
+            "id": "",
+            "name": "",
+            "description": "",
+            "output_id": outputs[0]["id"] if outputs else "",
+            "deployment_id": (
+                selected_deployment_id
+                if any(d["id"] == selected_deployment_id for d in deployments)
+                else (deployments[0]["id"] if deployments else "")
+            ),
+            "dapi_url": store.settings.dapi_base_url,
+            "config_uid": "",
+        }
+
+    composer_state: dict[str, str] = _default_composer_state()
+    view_mode: dict[str, bool] = {"open": False}
+    right_pane = ui.column().classes("w-full gap-4")
+    shell_refs: dict[str, Any] = {
+        "mounted": False,
+        "left_col": None,
+        "preview": None,
+        "actions_row": None,
+    }
+
+    def _rebuild_actions() -> None:
+        row = shell_refs.get("actions_row")
+        if row is None:
+            return
+        row.clear()
+        with row:
+            if composer_state.get("id"):
+                ui.button(
+                    "Save as Copy",
+                    icon="content_copy",
+                    on_click=lambda: _save_composition(as_copy=True),
+                ).props("outline no-caps dense")
+            ui.button(
+                "Update Composer" if composer_state.get("id") else "Save Composer to Redis",
+                icon="save",
+                on_click=lambda: _save_composition(as_copy=False),
+            ).props("unelevated no-caps color=primary dense").classes("px-3")
+
+    def _render_actions() -> None:
+        shell_refs["actions_row"] = ui.row().classes("items-center gap-2")
+        _rebuild_actions()
+
+    def _ensure_right_pane() -> bool:
+        if not view_mode["open"]:
+            right_pane.clear()
+            shell_refs.update({"mounted": False, "left_col": None, "preview": None, "actions_row": None})
+            return False
+        if not shell_refs["mounted"]:
+            right_pane.clear()
+            with right_pane:
+                page_title_bar(
+                    title="Full Declaration Composer",
+                    subtitle="Combine any persisted Deployment (.declaration) with an Output Profile (.output) to generate and save a complete v5.7 ConfigDeclaration.",
+                    icon="rocket_launch",
+                    actions=_render_actions,
+                )
+                with ui.row().classes("w-full items-start gap-5 no-wrap max-xl:flex-wrap"):
+                    shell_refs["left_col"] = ui.column().classes("flex-1 min-w-[340px] gap-4")
+                    with ui.column().classes("w-[400px] 2xl:w-[460px] max-xl:w-full shrink-0"):
+                        shell_refs["preview"] = LiveJsonPanel(
+                            title="Full v5.7 ConfigDeclaration JSON",
+                            is_dark_getter=is_dark_getter,
+                            register_editor=register_editor,
+                            height_class="h-[540px]",
+                        )
+            shell_refs["mounted"] = True
+        return True
 
     def _refresh_composer_preview() -> None:
+        if not _ensure_right_pane() or shell_refs["preview"] is None:
+            return
+        preview: LiveJsonPanel = shell_refs["preview"]
         oid = composer_state["output_id"]
         did = composer_state["deployment_id"]
         if not oid or not did:
@@ -100,7 +131,11 @@ def render_deployments_view(
             out_rec = store.get_output(oid)
             dep_rec = store.get_deployment(did)
             if not out_rec or not dep_rec:
-                preview.update_preview(payload=None, error="Selected profile or deployment no longer exists.", endpoint_url=full_ep)
+                preview.update_preview(
+                    payload=None,
+                    error="Selected Output Profile or Deployment no longer exists in Redis.",
+                    endpoint_url=full_ep,
+                )
                 return
             out_dict = build_and_validate_output(out_rec["output"])
             decl_dict = resolve_deployment_declaration(dep_rec, store)
@@ -139,42 +174,128 @@ def render_deployments_view(
         except Exception as exc:
             ui.notify(f"Could not reach NGINX Declarative API: {exc}", type="negative")
 
-    def _delete_deployment(did: str) -> None:
-        store.delete_deployment(did)
-        if composer_state["deployment_id"] == did:
-            remaining = store.list_deployments()
-            composer_state["deployment_id"] = remaining[0]["id"] if remaining else ""
-        ui.notify("Deployment deleted from Redis.", type="info")
-        on_data_changed()
+    def _on_add() -> None:
+        composer_state.clear()
+        composer_state.update(_default_composer_state())
+        view_mode["open"] = True
+        _rebuild_saved_list()
         _rebuild_left()
+        _rebuild_actions()
         _refresh_composer_preview()
 
-    def _clone_deployment(dep: dict[str, Any]) -> None:
-        cloned = store.save_deployment(
-            name=f"{dep['name']} (Copy)",
-            use_case=dep["use_case"],
-            declaration=dep["declaration"],
-            ui_state=dep.get("ui_state"),
-            description=dep.get("description", ""),
+    def _load_composition(rec: dict[str, Any]) -> None:
+        fresh = store.get_composition(rec["id"]) or rec
+        composer_state.clear()
+        composer_state.update(
+            {
+                "id": fresh["id"],
+                "name": fresh.get("name", ""),
+                "description": fresh.get("description", ""),
+                "output_id": fresh.get("output_id", ""),
+                "deployment_id": fresh.get("deployment_id", ""),
+                "dapi_url": fresh.get("dapi_url") or store.settings.dapi_base_url,
+                "config_uid": fresh.get("config_uid", ""),
+            }
         )
-        composer_state["deployment_id"] = cloned["id"]
-        ui.notify(f"Cloned deployment as '{cloned['name']}'", type="positive")
-        on_data_changed()
+        view_mode["open"] = True
+        _rebuild_saved_list()
         _rebuild_left()
+        _rebuild_actions()
         _refresh_composer_preview()
 
-    def _rebuild_left() -> None:
-        left_col.clear()
+    def _save_composition(as_copy: bool = False) -> None:
+        if not str(composer_state["name"]).strip():
+            ui.notify("Profile / Composer name is required.", type="negative")
+            return
+        if not composer_state["output_id"] or not composer_state["deployment_id"]:
+            ui.notify("Select both an Output Profile and a Saved Deployment.", type="negative")
+            return
         try:
-            curr_outputs = store.list_outputs()
-            curr_deps = store.list_deployments()
+            target_id = None if as_copy else (composer_state["id"] or None)
+            target_name = f"{composer_state['name']} (Copy)" if as_copy else composer_state["name"]
+            is_update = target_id is not None
+            saved = store.save_composition(
+                name=target_name,
+                output_id=composer_state["output_id"],
+                deployment_id=composer_state["deployment_id"],
+                description=composer_state["description"],
+                dapi_url=composer_state["dapi_url"],
+                config_uid=composer_state["config_uid"],
+                composition_id=target_id,
+            )
+            composer_state["id"] = saved["id"]
+            composer_state["name"] = saved["name"]
+            verb = "Updated" if is_update else "Saved"
+            ui.notify(f"{verb} Composer '{saved['name']}'", type="positive")
+            _rebuild_saved_list()
+            _rebuild_left()
+            _rebuild_actions()
+            _refresh_composer_preview()
+            on_data_changed()
+        except Exception as exc:
+            ui.notify(format_ui_error(exc), type="negative")
+
+    def _delete_composition(cid: str) -> None:
+        store.delete_composition(cid)
+        if composer_state.get("id") == cid:
+            composer_state["id"] = ""
+            view_mode["open"] = False
+            _ensure_right_pane()
+        ui.notify("Composer deleted from Redis.", type="info")
+        _rebuild_saved_list()
+        if view_mode["open"]:
+            _rebuild_left()
+            _rebuild_actions()
+            _refresh_composer_preview()
+        on_data_changed()
+
+    def _rebuild_saved_list() -> None:
+        try:
+            items = store.list_compositions()
         except Exception as exc:
             render_saved_redis_sidebar(
                 container=saved_container,
-                section_subtitle="All Persisted Deployments",
+                section_subtitle="Full Declaration Composers",
                 error_message=str(exc),
+                on_add=_on_add,
+                add_tooltip="Add a new Composer",
             )
             return
+
+        entries: list[dict[str, Any]] = []
+        for comp in items:
+            oid = comp.get("output_id", "")
+            did = comp.get("deployment_id", "")
+            entries.append(
+                {
+                    "title": comp["name"],
+                    "subtitle": comp.get("description") or "",
+                    "type_badge": "Full",
+                    "type_variant": "sky",
+                    "is_selected": view_mode["open"] and comp["id"] == composer_state.get("id"),
+                    "on_select": lambda r=comp: _load_composition(r),
+                    "copy_endpoint": f"/api/v1/declarations/full?output_id={oid}&deployment_id={did}",
+                    "delete_kind_label": "Composer",
+                    "on_delete": lambda cid_val=comp["id"]: _delete_composition(cid_val),
+                }
+            )
+
+        render_saved_redis_sidebar(
+            container=saved_container,
+            section_subtitle="Full Declaration Composers — select or click Add",
+            entries=entries,
+            empty_message="No composers saved in Redis yet. Click Add above to combine an Output Profile and a Deployment.",
+            on_add=_on_add,
+            add_tooltip="Add a new Composer",
+        )
+
+    def _rebuild_left() -> None:
+        if not _ensure_right_pane() or shell_refs["left_col"] is None:
+            return
+        left_col = shell_refs["left_col"]
+        left_col.clear()
+        curr_outputs = store.list_outputs()
+        curr_deps = store.list_deployments()
 
         def _uc_short(uc: str) -> str:
             if uc == "api_gateway":
@@ -183,49 +304,40 @@ def render_deployments_view(
                 return "Stream"
             return "LB/RP"
 
-        entries: list[dict[str, Any]] = []
-        for dep in curr_deps:
-            entries.append(
-                {
-                    "title": dep["name"],
-                    "subtitle": dep.get("description") or "",
-                    "type_badge": _uc_short(dep.get("use_case", "reverse_proxy")),
-                    "type_variant": "sky",
-                    "is_selected": dep["id"] == composer_state["deployment_id"],
-                    "on_select": lambda d=dep: (
-                        composer_state.update({"deployment_id": d["id"]}),
-                        _rebuild_left(),
-                        _refresh_composer_preview(),
-                    ),
-                    "on_edit": lambda d=dep: on_edit_deployment(d),
-                    "edit_tooltip": "Open in visual builder",
-                    "on_clone": lambda d=dep: _clone_deployment(d),
-                    "copy_endpoint": f"/api/v1/deployments/{dep['id']}/declaration",
-                    "delete_kind_label": "Deployment",
-                    "on_delete": lambda did_val=dep["id"]: _delete_deployment(did_val),
-                }
-            )
-
-        render_saved_redis_sidebar(
-            container=saved_container,
-            section_subtitle="All Persisted Deployments — click to select or edit",
-            entries=entries,
-            empty_message="No deployments saved yet. Build an API Gateway, Reverse Proxy / LB, or Stream deployment first.",
-        )
-
-        out_opts = {o["id"]: f"{o['name']} ({o['output'].get('type', 'nms').upper()} · {o['id'][:8]})" for o in curr_outputs}
+        out_opts = {
+            o["id"]: f"{o['name']} ({o['output'].get('type', 'nms').upper()} · {o['id'][:8]})"
+            for o in curr_outputs
+        }
         dep_opts = {
             d["id"]: f"{d['name']} ({_uc_short(d.get('use_case', ''))} · {d['id'][:8]})"
             for d in curr_deps
         }
+        selected_dep_rec = next((d for d in curr_deps if d["id"] == composer_state["deployment_id"]), None)
 
         with left_col:
-            # Full Declarative JSON Composer Card
             with ui.card().classes("nd-card w-full p-5 gap-3"):
                 ui.label("Full Declarative JSON Composer (.output + .declaration)").classes(
                     "text-sm font-bold uppercase tracking-wider text-emerald-500"
                 )
                 with ui.row().classes("w-full gap-3 flex-wrap"):
+                    ui.input(
+                        "Profile / Composer Name *",
+                        placeholder="e.g. Prod EU Petstore Full Config",
+                        value=composer_state["name"],
+                        on_change=lambda e: composer_state.update({"name": e.value}),
+                    ).props("outlined dense").classes("flex-1 min-w-[200px]").tooltip(
+                        "Mandatory name stored in Redis for this Composer configuration."
+                    )
+                    ui.input(
+                        "Description",
+                        placeholder="Optional release or target notes",
+                        value=composer_state["description"],
+                        on_change=lambda e: composer_state.update({"description": e.value}),
+                    ).props("outlined dense").classes("flex-1 min-w-[200px]").tooltip(
+                        "Optional human-readable notes describing this Output + Deployment pairing."
+                    )
+
+                with ui.row().classes("w-full gap-3 flex-wrap items-center"):
                     ui.select(
                         options=out_opts,
                         label="Select Output Profile (Unique ID) *",
@@ -251,8 +363,14 @@ def render_deployments_view(
                     ).props("outlined dense").classes("flex-1 min-w-[220px]").tooltip(
                         "Choose a persisted API Gateway, Reverse Proxy / LB, or Stream deployment (.declaration) stored in Redis."
                     )
+                    if selected_dep_rec is not None:
+                        ui.button(
+                            icon="open_in_new",
+                            on_click=lambda _, d=selected_dep_rec: on_edit_deployment(d),
+                        ).props("outline dense round size=sm color=primary").tooltip(
+                            "Open selected Deployment in its visual builder"
+                        )
 
-                # REST API Endpoints Summary Table
                 oid = composer_state["output_id"] or "<output_id>"
                 did = composer_state["deployment_id"] or "<deployment_id>"
                 with ui.column().classes("w-full nd-subcard p-3 gap-2"):
@@ -269,8 +387,12 @@ def render_deployments_view(
                         label="Full v5.7 JSON",
                         path=f"/api/v1/declarations/full?output_id={oid}&deployment_id={did}",
                     )
+                    if composer_state.get("id"):
+                        _endpoint_copy_row(
+                            label="Composer JSON",
+                            path=f"/api/v1/compositions/{composer_state['id']}/declaration",
+                        )
 
-                # Optional Direct Submission to NGINX Declarative API
                 with ui.expansion("Submit Directly to NGINX Declarative API (/v5.7/config)", icon="send").classes(
                     "w-full nd-subcard px-2 text-xs"
                 ):
@@ -295,8 +417,20 @@ def render_deployments_view(
                             on_click=_push_to_dapi,
                         ).props("unelevated dense no-caps color=primary")
 
-    _rebuild_left()
-    _refresh_composer_preview()
+                with ui.row().classes("w-full items-center justify-end gap-2 pt-1"):
+                    if composer_state.get("id"):
+                        ui.button(
+                            "Save as Copy",
+                            icon="content_copy",
+                            on_click=lambda: _save_composition(as_copy=True),
+                        ).props("outline no-caps")
+                    ui.button(
+                        "Update Composer" if composer_state.get("id") else "Save Composer to Redis",
+                        icon="save",
+                        on_click=lambda: _save_composition(as_copy=False),
+                    ).props("unelevated no-caps color=primary").classes("px-4")
+
+    _rebuild_saved_list()
 
 
 def _endpoint_copy_row(label: str, path: str) -> None:

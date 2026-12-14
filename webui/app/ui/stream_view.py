@@ -22,8 +22,8 @@ from app.ui.theme import (
 def default_stream_state() -> dict[str, Any]:
     return {
         "deployment_id": "",
-        "deployment_name": "TCP & UDP Stream Load Balancer",
-        "deployment_description": "Layer 4 NGINX stream servers for TCP database/messaging and UDP DNS/telemetry workloads",
+        "deployment_name": "",
+        "deployment_description": "",
         "layer4_upstreams": [
             {
                 "name": "postgres_tcp_pool",
@@ -146,14 +146,75 @@ def render_stream_view(
         state["deployment_name"] = initial_deployment.get("name", state["deployment_name"])
         state["deployment_description"] = initial_deployment.get("description", "")
 
-    actions_box: dict[str, Any] = {"row": None}
+    if saved_container is None:
+        saved_container = ui.column().classes("w-full gap-2")
 
-    def _reset_new() -> None:
+    has_initial = bool(initial_deployment and initial_deployment.get("use_case") == "stream")
+    view_mode: dict[str, bool] = {"open": has_initial}
+    right_pane = ui.column().classes("w-full gap-4")
+    shell_refs: dict[str, Any] = {
+        "mounted": False,
+        "form_col": None,
+        "preview": None,
+        "actions_row": None,
+    }
+
+    def _rebuild_actions() -> None:
+        row = shell_refs.get("actions_row")
+        if row is None:
+            return
+        row.clear()
+        with row:
+            if state.get("deployment_id"):
+                ui.button(
+                    "Save as Copy",
+                    icon="content_copy",
+                    on_click=lambda: _save_deployment(as_copy=True),
+                ).props("outline no-caps dense")
+            ui.button(
+                "Update Deployment" if state.get("deployment_id") else "Save Deployment to Redis",
+                icon="save",
+                on_click=lambda: _save_deployment(as_copy=False),
+            ).props("unelevated no-caps color=primary dense").classes("px-3")
+
+    def _render_actions() -> None:
+        shell_refs["actions_row"] = ui.row().classes("items-center gap-2")
+        _rebuild_actions()
+
+    def _ensure_right_pane() -> bool:
+        if not view_mode["open"]:
+            right_pane.clear()
+            shell_refs.update({"mounted": False, "form_col": None, "preview": None, "actions_row": None})
+            return False
+        if not shell_refs["mounted"]:
+            right_pane.clear()
+            with right_pane:
+                page_title_bar(
+                    title="Stream Servers Builder (TCP / UDP)",
+                    subtitle="Configure Layer 4 TCP & UDP listeners, upstream origin pools, TLS termination, dynamic DNS resolvers, and stream snippets.",
+                    icon="cable",
+                    actions=_render_actions,
+                )
+                with ui.row().classes("w-full items-start gap-5 no-wrap max-xl:flex-wrap"):
+                    with ui.column().classes("flex-1 min-w-[340px] gap-4"):
+                        shell_refs["form_col"] = ui.column().classes("w-full gap-4")
+                    with ui.column().classes("w-[380px] 2xl:w-[440px] max-xl:w-full shrink-0"):
+                        shell_refs["preview"] = LiveJsonPanel(
+                            title="Live .declaration JSON",
+                            is_dark_getter=is_dark_getter,
+                            register_editor=register_editor,
+                            height_class="h-[560px]",
+                        )
+            shell_refs["mounted"] = True
+        return True
+
+    def _on_add() -> None:
         state.clear()
         state.update(default_stream_state())
-        _rebuild_actions()
+        view_mode["open"] = True
         _rebuild_saved_list()
         _rebuild_form()
+        _rebuild_actions()
         _refresh_preview()
 
     def _load_saved_deployment(rec: dict[str, Any]) -> None:
@@ -166,20 +227,24 @@ def render_stream_view(
         state["deployment_id"] = fresh["id"]
         state["deployment_name"] = fresh.get("name", state["deployment_name"])
         state["deployment_description"] = fresh.get("description", "")
-        _rebuild_actions()
+        view_mode["open"] = True
         _rebuild_saved_list()
         _rebuild_form()
+        _rebuild_actions()
         _refresh_preview()
 
     def _delete_saved_deployment(did: str) -> None:
         store.delete_deployment(did)
         if state.get("deployment_id") == did:
             state["deployment_id"] = ""
+            view_mode["open"] = False
+            _ensure_right_pane()
         ui.notify("Stream deployment deleted from Redis.", type="info")
-        _rebuild_actions()
         _rebuild_saved_list()
-        _rebuild_form()
-        _refresh_preview()
+        if view_mode["open"]:
+            _rebuild_actions()
+            _rebuild_form()
+            _refresh_preview()
         on_data_changed()
 
     def _save_deployment(as_copy: bool = False) -> None:
@@ -203,58 +268,14 @@ def render_stream_view(
             state["deployment_name"] = saved["name"]
             verb = "Updated" if is_update else "Saved"
             ui.notify(f"{verb} Stream deployment '{saved['name']}' (ID: {saved['id'][:8]}...)", type="positive")
-            _rebuild_actions()
             _rebuild_saved_list()
             _rebuild_form()
+            _rebuild_actions()
             _refresh_preview()
             on_data_changed()
             on_saved(saved["id"])
         except Exception as exc:
             ui.notify(format_ui_error(exc), type="negative")
-
-    def _rebuild_actions() -> None:
-        row = actions_box.get("row")
-        if row is None:
-            return
-        row.clear()
-        with row:
-            ui.button("New Stream Deployment", icon="add", on_click=_reset_new).props("outline no-caps dense")
-            if state.get("deployment_id"):
-                ui.button(
-                    "Save as Copy",
-                    icon="content_copy",
-                    on_click=lambda: _save_deployment(as_copy=True),
-                ).props("outline no-caps dense")
-            ui.button(
-                "Update Deployment" if state.get("deployment_id") else "Save Deployment to Redis",
-                icon="save",
-                on_click=lambda: _save_deployment(as_copy=False),
-            ).props("unelevated no-caps color=primary dense").classes("px-3")
-
-    def _render_actions() -> None:
-        actions_box["row"] = ui.row().classes("items-center gap-2")
-        _rebuild_actions()
-
-    page_title_bar(
-        title="Stream Servers Builder (TCP / UDP)",
-        subtitle="Configure Layer 4 TCP & UDP listeners, upstream origin pools, TLS termination, dynamic DNS resolvers, and stream snippets.",
-        icon="cable",
-        actions=_render_actions,
-    )
-
-    if saved_container is None:
-        saved_container = ui.column().classes("w-full gap-2")
-
-    with ui.row().classes("w-full items-start gap-5 no-wrap max-xl:flex-wrap"):
-        with ui.column().classes("flex-1 min-w-[340px] gap-4"):
-            form_col = ui.column().classes("w-full gap-4")
-        with ui.column().classes("w-[380px] 2xl:w-[440px] max-xl:w-full shrink-0"):
-            preview = LiveJsonPanel(
-                title="Live .declaration JSON",
-                is_dark_getter=is_dark_getter,
-                register_editor=register_editor,
-                height_class="h-[560px]",
-            )
 
     def _rebuild_saved_list() -> None:
         try:
@@ -264,6 +285,8 @@ def render_stream_view(
                 container=saved_container,
                 section_subtitle="Stream (TCP / UDP) Deployments",
                 error_message=str(exc),
+                on_add=_on_add,
+                add_tooltip="Add a new Stream Deployment",
             )
             return
 
@@ -275,7 +298,7 @@ def render_stream_view(
                     "subtitle": item.get("description") or "",
                     "type_badge": "Stream",
                     "type_variant": "sky",
-                    "is_selected": item["id"] == state.get("deployment_id"),
+                    "is_selected": view_mode["open"] and item["id"] == state.get("deployment_id"),
                     "on_select": lambda r=item: _load_saved_deployment(r),
                     "copy_endpoint": f"/api/v1/deployments/{item['id']}/declaration",
                     "delete_kind_label": "Stream deployment",
@@ -285,12 +308,17 @@ def render_stream_view(
 
         render_saved_redis_sidebar(
             container=saved_container,
-            section_subtitle="Stream (TCP / UDP) Deployments — click to edit",
+            section_subtitle="Stream (TCP / UDP) Deployments — select or click Add",
             entries=entries,
-            empty_message="No Stream (TCP / UDP) deployments stored in Redis yet.",
+            empty_message="No Stream (TCP / UDP) deployments stored in Redis yet. Click Add above to create one.",
+            on_add=_on_add,
+            add_tooltip="Add a new Stream Deployment",
         )
 
     def _refresh_preview() -> None:
+        if not _ensure_right_pane() or shell_refs["preview"] is None:
+            return
+        preview: LiveJsonPanel = shell_refs["preview"]
         ep = f"/api/v1/deployments/{state['deployment_id']}/declaration" if state["deployment_id"] else ""
         try:
             decl = build_stream_declaration(state, store)
@@ -303,6 +331,9 @@ def render_stream_view(
             )
 
     def _rebuild_form() -> None:
+        if not _ensure_right_pane() or shell_refs["form_col"] is None:
+            return
+        form_col = shell_refs["form_col"]
         form_col.clear()
         upstream_selects: list[tuple[dict[str, Any], ui.select]] = []
 
@@ -919,5 +950,7 @@ def render_stream_view(
                 ).props("unelevated no-caps color=primary").classes("px-4")
 
     _rebuild_saved_list()
-    _rebuild_form()
-    _refresh_preview()
+    if view_mode["open"]:
+        _rebuild_form()
+        _rebuild_actions()
+        _refresh_preview()
