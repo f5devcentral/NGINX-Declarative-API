@@ -29,6 +29,34 @@ Lightweight, modern Single-Page Application (SPA) and REST API written **100% in
 
 ---
 
+## Screenshots
+
+### Interactive Deployment Layout Graph & Stream (TCP / UDP) Builder
+
+Visualize end-to-end deployment topologies (`Listeners` → `proxy_pass` → `Upstreams` → referenced `Profiles`), resize the graph and editor split pane, quick-navigate across attached profiles, and edit configurations live below the graph:
+
+<p align="center">
+  <img src="docs/2.png" alt="Deployment Layout Graph and Stream TCP/UDP Builder" width="100%">
+</p>
+
+### NGINX JavaScript (`njs`) Profile Editor & CLI Debugger
+
+Author or import reusable `njs` ES modules in a vertically resizable syntax-highlighted editor, inspect the compiled v5.7 declaration snippet in real time, and validate/troubleshoot handlers directly with the standalone `njs` CLI:
+
+<p align="center">
+  <img src="docs/3.png" alt="NGINX JavaScript (njs) Profile Editor and njs CLI Debugger" width="100%">
+</p>
+
+### TLS Certificate & Private Key Management with Live X.509 Inspection
+
+Filter **Available Entries** across all TLS assets, certificates only, or keys only, validate PEM structures automatically, and inspect decoded X.509 metadata (`CN`, Subject/Issuer `DN`, Validity window, `SANs`, and signature details):
+
+<p align="center">
+  <img src="docs/4.png" alt="TLS Certificate Profile Editor and X.509 Certificate Inspector" width="100%">
+</p>
+
+---
+
 ## REST API Endpoints
 
 Interactive OpenAPI documentation is served automatically at `/docs` and `/redoc`.

@@ -133,10 +133,16 @@ Configure HTTP and Layer 4 (`stream`) upstreams, active health checks, cookie-ba
 
 - **Architecture Diagrams:** Control-plane flows, **GitOps Autosync Mode**, and **Concurrent Access / Queueing Mode** sequence diagrams are documented in [ARCHITECTURE.md](/ARCHITECTURE.md).
 - **Natural-Language Automation (MCP Server):** [contrib/mcp](/contrib/mcp) provides a Model Context Protocol server enabling LLM clients (such as Claude Desktop or Claude Code) to create, update, inspect, delete, and monitor NGINX declarations in plain language. See the [MCP Server README](/contrib/mcp/README.md).
-- **Web UI:** Included in [`contrib/webui/`](/contrib/webui) for visual declaration editing and management. See the [Web UI README](/contrib/webui/README.md).
+- **Web UI (`NGINX Declarative Studio`):** Included in [`contrib/webui/`](/contrib/webui) for visual authoring of Output Profiles, reusable security/traffic/TLS/`njs` profiles, API Gateway, Reverse Proxy / Load Balancer, and Stream (TCP / UDP) deployments, interactive dependency layout graphs, and full declaration composition. See the [Web UI README](/contrib/webui/README.md).
 
 <p align="center">
   <img src="docs/architecture.png" alt="NGINX Declarative API Architecture" width="100%">
+</p>
+
+### NGINX Declarative Studio (Web UI)
+
+<p align="center">
+  <img src="contrib/webui/docs/1.png" alt="NGINX Declarative Studio Web UI — Interactive API Gateway Deployment Layout Graph and Live Declaration Builder" width="100%">
 </p>
 
 ---
