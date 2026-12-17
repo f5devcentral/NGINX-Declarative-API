@@ -421,7 +421,7 @@ service/nginx-dapi-nginx-declarative-api-webui           ClusterIP   80/TCP
 - [NGINX Declarative API source](https://github.com/f5devcentral/NGINX-Declarative-API/tree/v5.7)
 - [MCP Server source](https://github.com/f5devcentral/NGINX-Declarative-API/tree/v5.7/contrib/mcp)
 - [Developer Portal source](https://github.com/f5devcentral/NGINX-Declarative-API/tree/v5.7/contrib/devportal)
-- [Web UI source](https://github.com/f5devcentral/NGINX-Declarative-API/tree/v5.7/webui)
+- [Web UI source](https://github.com/f5devcentral/NGINX-Declarative-API/tree/v5.7/contrib/webui)
 - [API usage guide v5.7](https://github.com/f5devcentral/NGINX-Declarative-API/blob/v5.7/USAGE-v5.7.md)
 - [Docker Compose deployment](https://github.com/f5devcentral/NGINX-Declarative-API/tree/v5.7/contrib/docker-compose)
 - [Postman collection](https://github.com/f5devcentral/NGINX-Declarative-API/tree/v5.7/contrib/postman)

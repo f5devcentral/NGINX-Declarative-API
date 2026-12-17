@@ -44,7 +44,7 @@ services:
   webui:
     image: ghcr.io/f5devcentral/nginx-declarative-api-webui
     build:
-      context: ../../webui
+      context: ../webui
       dockerfile: Dockerfile
     container_name: "nginx-dapi-webui"
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080"]

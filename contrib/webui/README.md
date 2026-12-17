@@ -53,7 +53,7 @@ Interactive OpenAPI documentation is served automatically at `/docs` and `/redoc
 ### Run Locally
 
 ```bash
-cd webui
+cd contrib/webui
 pip install -r requirements.txt
 REDIS_HOST=localhost REDIS_PORT=6379 uvicorn app.main:app --host 0.0.0.0 --port 8080
 ```
@@ -63,7 +63,7 @@ Open `http://localhost:8080` in Chrome (REST API docs at `http://localhost:8080/
 ### Run Automated Tests
 
 ```bash
-cd webui
+cd contrib/webui
 pip install -r requirements.txt pytest pytest-asyncio pytest-cov fakeredis
 pytest -v
 ```
@@ -71,6 +71,6 @@ pytest -v
 ### Build & Run Container
 
 ```bash
-docker build -t nginx-dapi-webui ./webui
+docker build -t nginx-dapi-webui ./contrib/webui
 docker run -p 8080:8080 -e REDIS_HOST=host.docker.internal -e REDIS_PORT=6379 nginx-dapi-webui
 ```

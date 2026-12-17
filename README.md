@@ -30,7 +30,7 @@ It publishes staged configurations to both [F5 NGINX Instance Manager](https://d
 - **Built-In Contract Enforcement:** Generate full API Gateway enforcement directly from Swagger and OpenAPI definitions—covering methods, headers, query parameters, response codes, `Content-Type`, and request body schemas.
 - **GitOps-Native Reconciliation:** Reference remote Sources of Truth for OpenAPI specs, F5 WAF for NGINX policies, TLS certificates/keys/chains, snippets, and `njs` modules; keep deployments continuously in sync via `synctime`.
 - **Safe Concurrent Delivery:** Queue concurrent `PATCH` updates safely across CI/CD pipelines with asynchronous submission tracking.
-- **Natural-Language Automation:** Includes a dedicated [Model Context Protocol (MCP) server](/contrib/mcp) and web UI ([`webui`](/webui)) alongside the REST API.
+- **Natural-Language Automation:** Includes a dedicated [Model Context Protocol (MCP) server](/contrib/mcp) and web UI ([`contrib/webui`](/contrib/webui)) alongside the REST API.
 
 ---
 
@@ -133,7 +133,7 @@ Configure HTTP and Layer 4 (`stream`) upstreams, active health checks, cookie-ba
 
 - **Architecture Diagrams:** Control-plane flows, **GitOps Autosync Mode**, and **Concurrent Access / Queueing Mode** sequence diagrams are documented in [ARCHITECTURE.md](/ARCHITECTURE.md).
 - **Natural-Language Automation (MCP Server):** [contrib/mcp](/contrib/mcp) provides a Model Context Protocol server enabling LLM clients (such as Claude Desktop or Claude Code) to create, update, inspect, delete, and monitor NGINX declarations in plain language. See the [MCP Server README](/contrib/mcp/README.md).
-- **Web UI:** Included in [`webui/`](/webui) for visual declaration editing and management.
+- **Web UI:** Included in [`contrib/webui/`](/contrib/webui) for visual declaration editing and management. See the [Web UI README](/contrib/webui/README.md).
 
 <p align="center">
   <img src="docs/architecture.png" alt="NGINX Declarative API Architecture" width="100%">
@@ -183,10 +183,10 @@ python3 -m pytest tests/ -v
 
 ### Web UI Test Suite
 
-Runs `pytest` unit and REST API integration tests for the pure-Python [`webui/`](/webui) SPA and profile service:
+Runs `pytest` unit and REST API integration tests for the pure-Python [`contrib/webui/`](/contrib/webui) SPA and profile service:
 
 ```bash
-cd webui
+cd contrib/webui
 pip3 install -r requirements.txt pytest pytest-asyncio pytest-cov fakeredis
 python3 -m pytest tests/ -v
 ```

@@ -71,7 +71,7 @@ flowchart LR
 
 | Component | Role |
 | --- | --- |
-| **Clients (`REST`, `CI/CD`, `Web UI`, `MCP Server`)** | Submit full declarations (`POST`), incremental updates (`PATCH`), or natural-language operations (via [`contrib/mcp`](/contrib/mcp) and [`webui`](/webui)) over REST. |
+| **Clients (`REST`, `CI/CD`, `Web UI`, `MCP Server`)** | Submit full declarations (`POST`), incremental updates (`PATCH`), or natural-language operations (via [`contrib/mcp`](/contrib/mcp) and [`contrib/webui`](/contrib/webui)) over REST. |
 | **FastAPI Service & Validator (`src/main.py`)** | Exposes versioned endpoints (`/v5.5`, `/v5.6`, `/v5.7`), validates declarations against Pydantic schemas, and routes asynchronous `PATCH` requests through the queue manager. |
 | **Config Builder & Template Engine** | Resolves external artifacts, parses OpenAPI/Swagger specs, renders NGINX/WAF configuration files and `njs` modules via Jinja2, and packages staged config bundles. |
 | **Redis Store & Queue (`src/NcgRedis.py`)** | Stores active declarations, submission job statuses, autosync artifact metadata/timestamps, and serialized asynchronous `PATCH` queues. |

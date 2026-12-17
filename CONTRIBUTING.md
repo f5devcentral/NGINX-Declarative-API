@@ -33,12 +33,12 @@ python3 -m pytest tests/ -v --cov=src --cov-report=term-missing
 
 ### WebUI tests
 
-Run from the `webui/` directory:
+Run from the `contrib/webui/` directory:
 
 ```bash
-cd webui
-npm install
-npm test -- --run
+cd contrib/webui
+pip3 install -r requirements.txt pytest pytest-asyncio pytest-cov fakeredis
+python3 -m pytest tests/ -v
 ```
 
 Both suites are run automatically in GitHub Actions. A failing test will block CI builds.

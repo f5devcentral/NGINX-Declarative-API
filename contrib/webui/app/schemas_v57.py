@@ -1,8 +1,8 @@
 """NGINX Declarative API v5.7 Pydantic models and semantic cross-reference validator.
 
 Mirrors ``src/V5_7_NginxConfigDeclaration.py`` and the cross-reference checks in
-``src/V5_7_ConfigBuilder.py`` / ``src/v5_7/NIMNAPUtils.py`` so that ``webui`` can run
-as a self-contained container (build context ``webui/.``) while guaranteeing 100%
+``src/V5_7_ConfigBuilder.py`` / ``src/v5_7/NIMNAPUtils.py`` so that ``contrib/webui`` can run
+as a self-contained container (build context ``contrib/webui/.``) while guaranteeing 100%
 compatibility with the v5.7 Declarative API schema (including ``extra="forbid"``).
 """
 

@@ -23,7 +23,7 @@ from app.ui.rplb_view import default_rplb_state
 from app.ui.stream_view import default_stream_state
 
 # Import upstream v5.7 Pydantic ConfigDeclaration from repo src/ to prove 100% fidelity
-REPO_SRC = Path(__file__).resolve().parents[2] / "src"
+REPO_SRC = Path(__file__).resolve().parents[3] / "src"
 if str(REPO_SRC) not in sys.path:
     sys.path.insert(0, str(REPO_SRC))
 
