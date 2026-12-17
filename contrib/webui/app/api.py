@@ -15,11 +15,13 @@ from app.builder import (
     build_reverse_proxy_declaration,
     build_stream_declaration,
     compose_full_declaration,
+    fetch_sot_text,
     resolve_deployment_declaration,
     validate_reusable_profile,
 )
+from app.njs_checker import check_njs_source
 from app.openapi_validator import validate_openapi_source
-from app.schemas_v57 import Declaration, validate_declaration_semantics
+from app.schemas_v57 import Declaration, is_base64, validate_declaration_semantics
 from app.store import PROFILE_CATEGORIES, RedisStore, resolve_output_submission_timeout
 
 
@@ -73,6 +75,15 @@ class OpenAPIValidateRequest(BaseModel):
     fetch_remote: bool = Field(default=True, description="Fetch remote HTTP(S) URL during validation")
 
 
+class NjsCheckRequest(BaseModel):
+    source_type: Literal["inline", "url"] = "inline"
+    content: str = Field(..., description="Raw JavaScript source code, Base64 string, or HTTP(S) URL")
+    profile_name: str = Field(default="module", description="Module name used in diagnostic output")
+    server_auth_profile: str = Field(default="", description="Optional Upstream/SoT authentication profile name for remote URLs")
+    disassemble: bool = Field(default=False, description="Pass '-d' to njs CLI to dump disassembled bytecode")
+    expression: str = Field(default="", description="Optional JavaScript expression evaluated against default export 'mod'")
+
+
 class DeploymentUpsert(BaseModel):
     id: Optional[str] = Field(default=None, description="Optional custom unique ID (defaults to UUID4)")
     name: str = Field(..., min_length=1, description="Deployment display name")
@@ -123,6 +134,88 @@ def api_validate_openapi(req: OpenAPIValidateRequest) -> dict[str, Any]:
         source_type=req.source_type,
         content=req.content,
         fetch_remote=req.fetch_remote,
+    )
+
+
+def _resolve_njs_source_for_check(
+    source_type: str,
+    content: str,
+    server_auth_profile: str,
+    store: RedisStore,
+) -> str:
+    raw = (content or "").strip()
+    if not raw:
+        raise ValueError("JavaScript source content cannot be empty.")
+    if source_type == "url" or raw.lower().startswith(("http://", "https://")):
+        return fetch_sot_text(
+            url=raw,
+            store=store,
+            server_auth_profile=server_auth_profile,
+        )
+    if is_base64(raw):
+        import base64
+
+        try:
+            return base64.b64decode(raw).decode("utf-8")
+        except Exception:
+            return raw
+    return content
+
+
+@router.post("/njs/check", summary="Validate and debug NGINX JavaScript source using the standalone njs CLI")
+def api_check_njs_source(
+    req: NjsCheckRequest,
+    store: RedisStore = Depends(get_store),
+) -> dict[str, Any]:
+    try:
+        js_code = _resolve_njs_source_for_check(
+            source_type=req.source_type,
+            content=req.content,
+            server_auth_profile=req.server_auth_profile,
+            store=store,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return check_njs_source(
+        code=js_code,
+        profile_name=req.profile_name,
+        disassemble=req.disassemble,
+        expression=req.expression,
+        njs_bin=store.settings.njs_bin,
+    )
+
+
+@router.post(
+    "/profiles/njs/{profile_id}/check",
+    summary="Check a saved NGINX JavaScript (njs) profile in Redis using the standalone njs CLI",
+)
+def api_check_saved_njs_profile(
+    profile_id: str,
+    disassemble: bool = Query(default=False, description="Include njs '-d' bytecode disassembly"),
+    expression: str = Query(default="", description="Optional JS expression evaluated against default export 'mod'"),
+    store: RedisStore = Depends(get_store),
+) -> dict[str, Any]:
+    rec = _guard_redis(store.get_profile, "njs", profile_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail=f"Profile '{profile_id}' not found in 'njs'.")
+    file_d = (rec.get("data") or {}).get("file") or {}
+    raw_content = str(file_d.get("content") or "")
+    sauth = (
+        file_d["authentication"][0].get("profile", "")
+        if file_d.get("authentication")
+        else ""
+    )
+    stype = "url" if raw_content.lower().startswith(("http://", "https://")) else "inline"
+    try:
+        js_code = _resolve_njs_source_for_check(stype, raw_content, sauth, store)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return check_njs_source(
+        code=js_code,
+        profile_name=str(rec.get("name") or "module"),
+        disassemble=disassemble,
+        expression=expression,
+        njs_bin=store.settings.njs_bin,
     )
 
 

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+from collections.abc import Iterable
 from typing import Any, Callable
 
 import redis.exceptions
@@ -142,6 +144,52 @@ body {
   border-bottom: 1px solid var(--nd-border) !important;
 }
 
+.nd-entries-search-group {
+  border: 1px solid var(--nd-border) !important;
+  border-radius: 6px !important;
+  background: var(--nd-surface-alt) !important;
+  height: 32px !important;
+  min-height: 32px !important;
+  padding: 0 6px 0 8px !important;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.nd-entries-search-group:focus-within {
+  border-color: var(--nd-accent) !important;
+  box-shadow: 0 0 0 1px var(--nd-accent) !important;
+}
+
+.nd-entries-search .q-field__control,
+.nd-entries-search .q-field__marginal {
+  height: 30px !important;
+  min-height: 30px !important;
+}
+
+.nd-entries-search .q-field__native {
+  font-size: 0.78rem !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+}
+
+.nd-entries-validity-filter .q-field__control,
+.nd-entries-validity-filter .q-field__marginal,
+.nd-entries-validity-filter .q-field__native {
+  height: 30px !important;
+  min-height: 30px !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+}
+
+.nd-entries-validity-filter .q-field__native {
+  font-size: 0.71rem !important;
+  font-weight: 600 !important;
+  line-height: 30px !important;
+}
+
+.nd-entries-validity-filter .q-field__append {
+  padding-left: 2px !important;
+}
+
 .nd-saved-item {
   background: var(--nd-surface-alt) !important;
   border: 1px solid var(--nd-border) !important;
@@ -213,12 +261,24 @@ body {
   justify-content: flex-start !important;
 }
 
-.nd-nav-badge {
+.nd-nav-badges {
   margin-left: auto !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 4px !important;
+  flex-shrink: 0 !important;
+}
+
+.nd-nav-badge,
+.nd-nav-badge-pill {
   font-size: 0.68rem !important;
   font-weight: 700 !important;
   padding: 2px 7px !important;
   border-radius: 9999px !important;
+}
+
+.nd-nav-btn > .q-btn__content > .nd-nav-badge {
+  margin-left: auto !important;
 }
 
 @layer theme {
@@ -357,6 +417,26 @@ body {
   overflow: hidden;
 }
 
+.nd-code-box-resizable {
+  border: 1px solid var(--nd-border);
+  border-radius: 10px;
+  overflow: hidden;
+  resize: vertical;
+  height: 260px;
+  min-height: 140px;
+  max-height: 78vh;
+  padding-bottom: 6px;
+}
+
+.nd-code-box-resizable > .nicegui-codemirror,
+.nd-code-box-resizable .cm-editor {
+  height: 100% !important;
+}
+
+.nd-code-box-resizable .cm-scroller {
+  overflow: auto !important;
+}
+
 .nd-saved-action-btn {
   width: 24px !important;
   height: 24px !important;
@@ -367,11 +447,378 @@ body {
 .q-field__control {
   border-radius: 8px !important;
 }
+
+/* Interactive Mermaid-like Deployment Layout Graph */
+.nd-graph-splitter {
+  width: 100% !important;
+  height: auto !important;
+}
+
+.nd-graph-splitter > .q-splitter__before {
+  overflow: hidden !important;
+  display: flex !important;
+  flex-direction: column !important;
+  padding-bottom: 4px !important;
+}
+
+.nd-graph-splitter > .q-splitter__separator {
+  height: 10px !important;
+  background: transparent !important;
+  cursor: row-resize !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  transition: background-color 0.14s ease;
+}
+
+.nd-graph-splitter > .q-splitter__separator:hover .nd-graph-split-grip,
+.nd-graph-splitter > .q-splitter__separator:active .nd-graph-split-grip {
+  background-color: var(--nd-accent) !important;
+}
+
+.nd-graph-splitter > .q-splitter__after {
+  overflow: visible !important;
+  padding-top: 6px !important;
+}
+
+.nd-graph-card {
+  height: 100% !important;
+  display: flex !important;
+  flex-direction: column !important;
+}
+
+.nd-graph-viewport {
+  position: relative;
+  width: 100%;
+  flex: 1 1 auto;
+  height: 100%;
+  min-height: 180px;
+  overflow: hidden;
+  border-radius: 10px;
+  border: 1px solid var(--nd-border);
+  background-color: var(--nd-surface-alt);
+  background-image: radial-gradient(rgba(148, 163, 184, 0.34) 1px, transparent 1px);
+  background-size: 18px 18px;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+
+body.body--dark .nd-graph-viewport {
+  background-image: radial-gradient(rgba(148, 163, 184, 0.18) 1px, transparent 1px);
+}
+
+.nd-graph-viewport.nd-graph-panning {
+  cursor: grabbing !important;
+}
+
+.nd-graph-stage {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+.nd-graph-edges-layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.nd-graph-node {
+  position: absolute;
+  border-radius: 10px;
+  background: var(--nd-surface);
+  border: 1.5px solid var(--nd-border);
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.08);
+  padding: 8px 11px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+  user-select: none;
+}
+
+body.body--dark .nd-graph-node {
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+
+.nd-graph-node:hover {
+  border-color: var(--nd-accent);
+  box-shadow: 0 6px 16px rgba(0, 169, 79, 0.16);
+}
+
+.nd-graph-node-root {
+  border-width: 2px;
+  border-color: var(--nd-accent);
+  background: linear-gradient(135deg, var(--nd-surface) 0%, var(--nd-accent-soft) 100%);
+}
+
+.nd-graph-node-scope {
+  border-color: rgba(14, 165, 233, 0.55);
+}
+
+.nd-graph-node-profile {
+  border-color: rgba(16, 185, 129, 0.55);
+}
+
+.nd-graph-node-missing {
+  border-style: dashed !important;
+  border-width: 2px !important;
+  border-color: #f59e0b !important;
+  background: rgba(245, 158, 11, 0.08) !important;
+}
+
+.nd-graph-node-selected {
+  border-color: var(--nd-accent) !important;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.32), 0 8px 20px rgba(0, 169, 79, 0.20) !important;
+}
+"""
+
+APP_GRAPH_INTERACTION_JS = r"""
+(function() {
+  if (window.__ndGraphInitialized) return;
+  window.__ndGraphInitialized = true;
+
+  function parseNum(val, fallback) {
+    var v = parseFloat(val);
+    return isNaN(v) ? fallback : v;
+  }
+
+  function syncDataset(vp, st) {
+    vp.dataset.initScale = String(st.scale);
+    vp.dataset.initTx = String(st.tx);
+    vp.dataset.initTy = String(st.ty);
+  }
+
+  function emitViewportChanged(vp) {
+    var st = ensureState(vp);
+    syncDataset(vp, st);
+    try {
+      vp.dispatchEvent(new CustomEvent('nd_viewport_changed', {
+        detail: {
+          scale: Math.round(st.scale * 10000) / 10000,
+          tx: Math.round(st.tx * 100) / 100,
+          ty: Math.round(st.ty * 100) / 100
+        }
+      }));
+    } catch (_err) {}
+  }
+
+  function ensureState(vp) {
+    if (!vp._ndGraph) {
+      vp._ndGraph = {
+        scale: parseNum(vp.dataset.initScale, 1) || 1,
+        tx: parseNum(vp.dataset.initTx, 24),
+        ty: parseNum(vp.dataset.initTy, 20)
+      };
+    }
+    return vp._ndGraph;
+  }
+
+  function applyTransform(vp) {
+    var st = ensureState(vp);
+    syncDataset(vp, st);
+    var stage = vp.querySelector('.nd-graph-stage');
+    if (stage) {
+      stage.style.transform = 'translate(' + st.tx + 'px, ' + st.ty + 'px) scale(' + st.scale + ')';
+    }
+    var card = vp.closest('.nd-graph-card') || vp.parentElement;
+    if (card) {
+      var lbl = card.querySelector('.nd-graph-zoom-label');
+      var zoomTxt = Math.round(st.scale * 100) + '%';
+      if (lbl && lbl.textContent !== zoomTxt) {
+        lbl.textContent = zoomTxt;
+      }
+    }
+  }
+
+  function recomputeEdges(vp, movedNodeId) {
+    var dir = vp.dataset.layoutDir || 'lr';
+    var paths = vp.querySelectorAll('path.nd-graph-edge-path');
+    paths.forEach(function(p) {
+      if (movedNodeId && p.dataset.from !== movedNodeId && p.dataset.to !== movedNodeId) return;
+      var fromEl = vp.querySelector('[data-node-id="' + p.dataset.from + '"]');
+      var toEl = vp.querySelector('[data-node-id="' + p.dataset.to + '"]');
+      if (!fromEl || !toEl) return;
+      var fx = parseNum(fromEl.dataset.x, 0);
+      var fy = parseNum(fromEl.dataset.y, 0);
+      var fw = parseNum(fromEl.dataset.w, fromEl.offsetWidth || 200);
+      var fh = parseNum(fromEl.dataset.h, fromEl.offsetHeight || 64);
+      var tx = parseNum(toEl.dataset.x, 0);
+      var ty = parseNum(toEl.dataset.y, 0);
+      var tw = parseNum(toEl.dataset.w, toEl.offsetWidth || 200);
+      var th = parseNum(toEl.dataset.h, toEl.offsetHeight || 64);
+      var x1, y1, x2, y2, d;
+      if (dir === 'tb') {
+        x1 = fx + fw / 2; y1 = fy + fh;
+        x2 = tx + tw / 2; y2 = ty;
+        var dy = Math.max(36, Math.abs(y2 - y1) * 0.48);
+        d = 'M ' + x1 + ' ' + y1 + ' C ' + x1 + ' ' + (y1 + dy) + ', ' + x2 + ' ' + (y2 - dy) + ', ' + x2 + ' ' + y2;
+      } else {
+        x1 = fx + fw; y1 = fy + fh / 2;
+        x2 = tx; y2 = ty + th / 2;
+        var dx = Math.max(42, Math.abs(x2 - x1) * 0.48);
+        d = 'M ' + x1 + ' ' + y1 + ' C ' + (x1 + dx) + ' ' + y1 + ', ' + (x2 - dx) + ' ' + y2 + ', ' + x2 + ' ' + y2;
+      }
+      p.setAttribute('d', d);
+      var eid = p.dataset.edgeId;
+      if (eid) {
+        var pill = vp.querySelector('g.nd-graph-edge-pill[data-edge-id="' + eid + '"]');
+        if (pill) {
+          pill.setAttribute('transform', 'translate(' + (x1 + (x2 - x1) * 0.62) + ',' + (y1 + (y2 - y1) * 0.62) + ')');
+        }
+      }
+    });
+  }
+
+  window.__ndGraphControl = function(vpId, action) {
+    var vp = document.getElementById(vpId);
+    if (!vp) return;
+    var st = ensureState(vp);
+    var rect = vp.getBoundingClientRect();
+    var cx = rect.width / 2;
+    var cy = rect.height / 2;
+    if (action === 'zoom_in' || action === 'zoom_out') {
+      var factor = action === 'zoom_in' ? 1.2 : (1 / 1.2);
+      var ns = Math.min(2.8, Math.max(0.25, st.scale * factor));
+      st.tx = cx - (cx - st.tx) * (ns / st.scale);
+      st.ty = cy - (cy - st.ty) * (ns / st.scale);
+      st.scale = ns;
+    } else if (action === 'fit') {
+      var gw = parseNum(vp.dataset.graphW, 800) || 800;
+      var gh = parseNum(vp.dataset.graphH, 360) || 360;
+      var pad = 32;
+      var sx = (rect.width - pad * 2) / gw;
+      var sy = (rect.height - pad * 2) / gh;
+      var fitS = Math.min(1.15, Math.max(0.28, Math.min(sx, sy)));
+      st.scale = fitS;
+      st.tx = Math.max(18, (rect.width - gw * fitS) / 2);
+      st.ty = Math.max(18, (rect.height - gh * fitS) / 2);
+    }
+    applyTransform(vp);
+    emitViewportChanged(vp);
+  };
+
+  document.addEventListener('wheel', function(e) {
+    var vp = e.target && e.target.closest ? e.target.closest('.nd-graph-viewport') : null;
+    if (!vp) return;
+    e.preventDefault();
+    var st = ensureState(vp);
+    var rect = vp.getBoundingClientRect();
+    var mx = e.clientX - rect.left;
+    var my = e.clientY - rect.top;
+    var factor = e.deltaY < 0 ? 1.12 : (1 / 1.12);
+    var ns = Math.min(2.8, Math.max(0.25, st.scale * factor));
+    st.tx = mx - (mx - st.tx) * (ns / st.scale);
+    st.ty = my - (my - st.ty) * (ns / st.scale);
+    st.scale = ns;
+    applyTransform(vp);
+    if (vp._ndWheelTimer) clearTimeout(vp._ndWheelTimer);
+    vp._ndWheelTimer = setTimeout(function() { emitViewportChanged(vp); }, 75);
+  }, { passive: false });
+
+  var activeDrag = null;
+
+  document.addEventListener('pointerdown', function(e) {
+    if (e.button !== 0) return;
+    var vp = e.target && e.target.closest ? e.target.closest('.nd-graph-viewport') : null;
+    if (!vp) return;
+    var st = ensureState(vp);
+    if (vp._ndWheelTimer) {
+      clearTimeout(vp._ndWheelTimer);
+      vp._ndWheelTimer = null;
+      emitViewportChanged(vp);
+    }
+    var node = e.target.closest('.nd-graph-node');
+    if (node && vp.contains(node)) {
+      activeDrag = {
+        kind: 'node',
+        vp: vp,
+        node: node,
+        sx: e.clientX,
+        sy: e.clientY,
+        nx0: parseNum(node.dataset.x, 0),
+        ny0: parseNum(node.dataset.y, 0),
+        moved: false
+      };
+    } else {
+      vp.classList.add('nd-graph-panning');
+      activeDrag = {
+        kind: 'pan',
+        vp: vp,
+        sx: e.clientX,
+        sy: e.clientY,
+        tx0: st.tx,
+        ty0: st.ty,
+        moved: false
+      };
+    }
+  });
+
+  document.addEventListener('pointermove', function(e) {
+    if (!activeDrag) return;
+    var dx = e.clientX - activeDrag.sx;
+    var dy = e.clientY - activeDrag.sy;
+    if (!activeDrag.moved && Math.hypot(dx, dy) > 4) {
+      activeDrag.moved = true;
+    }
+    if (!activeDrag.moved) return;
+    var st = ensureState(activeDrag.vp);
+    if (activeDrag.kind === 'pan') {
+      st.tx = activeDrag.tx0 + dx;
+      st.ty = activeDrag.ty0 + dy;
+      applyTransform(activeDrag.vp);
+    } else if (activeDrag.kind === 'node') {
+      var nx = Math.round(activeDrag.nx0 + dx / st.scale);
+      var ny = Math.round(activeDrag.ny0 + dy / st.scale);
+      activeDrag.node.dataset.x = String(nx);
+      activeDrag.node.dataset.y = String(ny);
+      activeDrag.node.style.left = nx + 'px';
+      activeDrag.node.style.top = ny + 'px';
+      recomputeEdges(activeDrag.vp, activeDrag.node.dataset.nodeId || '');
+    }
+  });
+
+  function finishDrag() {
+    if (!activeDrag) return;
+    if (activeDrag.kind === 'pan') {
+      activeDrag.vp.classList.remove('nd-graph-panning');
+      if (activeDrag.moved) {
+        emitViewportChanged(activeDrag.vp);
+      }
+    } else if (activeDrag.kind === 'node' && activeDrag.moved) {
+      activeDrag.node.dataset.suppressClickUntil = String(Date.now() + 200);
+      try {
+        activeDrag.vp.dispatchEvent(new CustomEvent('nd_node_moved', {
+          detail: {
+            id: activeDrag.node.dataset.nodeId || '',
+            x: parseNum(activeDrag.node.dataset.x, 0),
+            y: parseNum(activeDrag.node.dataset.y, 0)
+          }
+        }));
+      } catch (_err) {}
+    }
+    activeDrag = null;
+  }
+
+  document.addEventListener('pointerup', finishDrag);
+  document.addEventListener('pointercancel', finishDrag);
+
+  document.addEventListener('click', function(e) {
+    var node = e.target && e.target.closest ? e.target.closest('.nd-graph-node') : null;
+    if (node && Date.now() < Number(node.dataset.suppressClickUntil || '0')) {
+      e.stopPropagation();
+      e.preventDefault();
+    }
+  }, true);
+})();
 """
 
 
 def inject_theme() -> None:
-    """Configure Quasar brand colors and inject Dark/Light CSS tokens."""
+    """Configure Quasar brand colors and inject Dark/Light CSS tokens and graph controller."""
     ui.colors(
         primary="#00a94f",
         secondary="#0ea5e9",
@@ -382,6 +829,7 @@ def inject_theme() -> None:
         info="#3b82f6",
     )
     ui.add_head_html(f"<style>{APP_CUSTOM_CSS}</style>")
+    ui.add_head_html(f"<script>{APP_GRAPH_INTERACTION_JS}</script>")
 
 
 def cm_theme(is_dark: bool) -> str:
@@ -522,13 +970,232 @@ def render_tls_listener_fields(
             )
 
 
+def render_njs_hooks_editor(
+    hooks_list: list[dict[str, Any]],
+    scope: str,
+    njs_profile_names: list[str],
+    on_change: Callable[[], None],
+    heading: str | None = None,
+    add_label: str = "Add njs Hook",
+) -> None:
+    """Render an inline, non-flickering NGINX JavaScript (njs) hooks editor for 'http', 'server', or 'location' scope."""
+    is_loc = scope == "location"
+    hook_type_opts: dict[str, str] = (
+        {
+            "js_content": "js_content (Response Handler)",
+            "js_header_filter": "js_header_filter (Header Filter)",
+            "js_body_filter": "js_body_filter (Body Filter)",
+            "js_periodic": "js_periodic (Periodic Task)",
+            "js_set": "js_set (Compute Variable)",
+            "js_preload_object": "js_preload_object (Preload Object)",
+        }
+        if is_loc
+        else {
+            "js_set": "js_set (Compute Variable)",
+            "js_preload_object": "js_preload_object (Preload Object)",
+        }
+    )
+    default_type = "js_content" if is_loc else "js_set"
+    default_fn = "njsSetContent" if is_loc else "njsSetVariable"
+    default_var = "$locVarSetByNjs" if is_loc else f"${scope}VarSetByNjs"
+    resolved_heading = heading or f"NGINX JavaScript (njs) Hooks ({scope.upper()} Scope)"
+
+    outer = ui.column().classes("w-full gap-2")
+
+    def _default_hook_entry() -> dict[str, Any]:
+        return {
+            "type": default_type,
+            "profile": njs_profile_names[0] if njs_profile_names else "",
+            "function": default_fn,
+            "variable": default_var,
+            "preload_file": "",
+            "buffer_type": "",
+            "interval": "5s",
+            "jitter": 0,
+            "worker_affinity": "",
+        }
+
+    def _normalize_hook(h: dict[str, Any]) -> None:
+        nested = h.get("hook") if isinstance(h.get("hook"), dict) else {}
+        if "type" not in h:
+            h["type"] = str(nested.get("type") or default_type)
+        if h["type"] not in hook_type_opts:
+            h["type"] = default_type
+        h.setdefault("profile", "")
+        h.setdefault("function", default_fn)
+        h.setdefault("variable", str((nested.get("js_set") or {}).get("variable") or default_var))
+        h.setdefault("preload_file", str((nested.get("js_preload_object") or {}).get("file") or ""))
+        h.setdefault("buffer_type", str((nested.get("js_body_filter") or {}).get("buffer_type") or ""))
+        h.setdefault("interval", str((nested.get("js_periodic") or {}).get("interval") or "5s"))
+        h.setdefault("jitter", int((nested.get("js_periodic") or {}).get("jitter") or 0))
+        h.setdefault("worker_affinity", str((nested.get("js_periodic") or {}).get("worker_affinity") or ""))
+
+    def _render_inner() -> None:
+        outer.clear()
+        with outer:
+            with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
+                ui.label(resolved_heading).classes("text-xs font-semibold")
+                with ui.row().classes("items-center gap-2"):
+                    if not njs_profile_names:
+                        ui.label("Create an njs module under Profiles → NGINX JavaScript first").classes(
+                            "text-[11px] nd-muted"
+                        )
+                    ui.button(
+                        add_label,
+                        icon="add",
+                        on_click=lambda: (
+                            hooks_list.append(_default_hook_entry()),
+                            _render_inner(),
+                            on_change(),
+                        ),
+                    ).props("outline dense no-caps size=xs").tooltip(
+                        f"Attach an NGINX JavaScript (njs) hook at {scope} scope."
+                    )
+
+            for idx, hook_item in enumerate(hooks_list):
+                _normalize_hook(hook_item)
+                htype = str(hook_item.get("type") or default_type)
+                prof_opts_list, prof_val = select_opts_with_value(njs_profile_names, hook_item.get("profile", ""))
+                prof_opts = {"": "(Select njs Profile *)"} | {p: p for p in prof_opts_list}
+
+                with ui.column().classes("w-full border border-slate-500/20 rounded-lg p-2.5 gap-2"):
+                    with ui.row().classes("w-full items-center gap-2 flex-wrap"):
+                        ui.select(
+                            options=hook_type_opts,
+                            label="njs Hook Type *",
+                            value=htype,
+                            on_change=lambda e, h=hook_item: (
+                                h.pop("hook", None),
+                                h.update({"type": e.value or default_type}),
+                                _render_inner(),
+                                on_change(),
+                            ),
+                        ).props("outlined dense").classes("w-56").tooltip(
+                            "NGINX ngx_http_js_module directive bound at this configuration scope."
+                        )
+                        ui.select(
+                            options=prof_opts,
+                            label="njs Profile (Redis) *",
+                            value=prof_val or "",
+                            on_change=lambda e, h=hook_item: (
+                                h.update({"profile": e.value or ""}),
+                                on_change(),
+                            ),
+                        ).props("outlined dense").classes("flex-1 min-w-[170px]").tooltip(
+                            "Reusable NGINX JavaScript profile stored in Redis under Profiles -> NGINX JavaScript."
+                        )
+                        ui.input(
+                            "Exported JS Function *",
+                            placeholder=default_fn,
+                            value=hook_item.get("function", ""),
+                            on_change=lambda e, h=hook_item: (
+                                h.update({"function": e.value}),
+                                on_change(),
+                            ),
+                        ).props("outlined dense").classes("w-48").tooltip(
+                            "Exported function or object identifier from 'export default { ... }' in the selected njs module."
+                        )
+                        ui.button(
+                            icon="delete_outline",
+                            on_click=lambda _, i=idx: (
+                                hooks_list.pop(i),
+                                _render_inner(),
+                                on_change(),
+                            ),
+                        ).props("flat dense round size=sm color=negative").tooltip("Remove njs hook")
+
+                    if htype == "js_set":
+                        ui.input(
+                            "NGINX Variable Name * (js_set)",
+                            placeholder="$serverVarSetByNjs",
+                            value=hook_item.get("variable", ""),
+                            on_change=lambda e, h=hook_item: (
+                                h.pop("hook", None),
+                                h.update({"variable": e.value}),
+                                on_change(),
+                            ),
+                        ).props("outlined dense").classes("w-full").tooltip(
+                            "NGINX variable computed dynamically by this JavaScript function (e.g. $httpVarSetByNjs, $serverVarSetByNjs)."
+                        )
+                    elif htype == "js_preload_object":
+                        ui.input(
+                            "Preload JSON File Path (js_preload_object)",
+                            placeholder="/etc/nginx/conf.d/preload_data.json",
+                            value=hook_item.get("preload_file", ""),
+                            on_change=lambda e, h=hook_item: (
+                                h.pop("hook", None),
+                                h.update({"preload_file": e.value}),
+                                on_change(),
+                            ),
+                        ).props("outlined dense").classes("w-full").tooltip(
+                            "Path to an immutable JSON file preloaded into njs memory at configuration load time."
+                        )
+                    elif htype == "js_body_filter":
+                        ui.select(
+                            options={"": "(Default)", "string": "string", "buffer": "buffer"},
+                            label="Body Filter Buffer Type",
+                            value=hook_item.get("buffer_type", "") if hook_item.get("buffer_type", "") in ("", "string", "buffer") else "",
+                            on_change=lambda e, h=hook_item: (
+                                h.pop("hook", None),
+                                h.update({"buffer_type": e.value or ""}),
+                                on_change(),
+                            ),
+                        ).props("outlined dense").classes("w-56").tooltip(
+                            "Optional chunk data type passed to the js_body_filter function ('string' or 'buffer')."
+                        )
+                    elif htype == "js_periodic":
+                        with ui.row().classes("w-full items-center gap-2 flex-wrap"):
+                            ui.input(
+                                "Interval (e.g. 5s, 1m)",
+                                placeholder="5s",
+                                value=hook_item.get("interval", ""),
+                                on_change=lambda e, h=hook_item: (
+                                    h.pop("hook", None),
+                                    h.update({"interval": e.value}),
+                                    on_change(),
+                                ),
+                            ).props("outlined dense").classes("w-40").tooltip(
+                                "Execution interval between periodic JavaScript invocations (e.g. 5s, 30s, 1m)."
+                            )
+                            ui.number(
+                                "Jitter",
+                                min=0,
+                                value=int(hook_item.get("jitter") or 0),
+                                on_change=lambda e, h=hook_item: (
+                                    h.pop("hook", None),
+                                    h.update({"jitter": int(e.value or 0)}),
+                                    on_change(),
+                                ),
+                            ).props("outlined dense").classes("w-28").tooltip(
+                                "Maximum random delay added to periodic runs to avoid thundering-herd spikes (0 disables jitter)."
+                            )
+                            ui.input(
+                                "Worker Affinity Mask (optional)",
+                                placeholder="0101",
+                                value=hook_item.get("worker_affinity", ""),
+                                on_change=lambda e, h=hook_item: (
+                                    h.pop("hook", None),
+                                    h.update({"worker_affinity": e.value}),
+                                    on_change(),
+                                ),
+                            ).props("outlined dense").classes("flex-1 min-w-[160px]").tooltip(
+                                "Optional binary worker mask restricting which NGINX worker processes execute js_periodic (e.g. 0101)."
+                            )
+
+    _render_inner()
+
+
 def confirm_delete_dialog(
     kind_label: str,
     item_name: str,
     on_confirm: Callable[[], Any],
+    impact: dict[str, Any] | None = None,
 ) -> None:
     """Open a modal confirmation popup before deleting a persisted object from Redis."""
-    with ui.dialog() as dialog, ui.card().classes("nd-card w-[420px] max-w-[92vw] p-5 gap-3"):
+    dependents: list[dict[str, str]] = list((impact or {}).get("dependents") or [])
+    warning_msg = str((impact or {}).get("warning_message") or "").strip()
+    card_width = "w-[480px]" if dependents else "w-[420px]"
+    with ui.dialog() as dialog, ui.card().classes(f"nd-card {card_width} max-w-[92vw] p-5 gap-3"):
         with ui.row().classes("w-full items-center gap-2.5"):
             with ui.element("div").classes(
                 "w-9 h-9 rounded-lg flex items-center justify-center bg-red-500/15 text-red-500"
@@ -541,6 +1208,25 @@ def confirm_delete_dialog(
         ui.label(f"Are you sure you want to delete {kind_label} '{item_name}'?").classes(
             "text-sm py-1 break-words"
         )
+
+        if dependents:
+            with ui.column().classes(
+                "w-full rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 gap-2 nd-delete-impact-box"
+            ):
+                with ui.row().classes("w-full items-start gap-2 no-wrap"):
+                    ui.icon("warning_amber", size="18px").classes("text-amber-500 shrink-0 mt-0.5")
+                    ui.label(
+                        warning_msg
+                        or "Removing this entry will mark all referencing items below as invalid:"
+                    ).classes("text-xs font-medium text-amber-600 dark:text-amber-400 leading-relaxed")
+                with ui.column().classes("w-full max-h-44 overflow-y-auto gap-1 pl-1"):
+                    for dep_info in dependents:
+                        dep_badge = str(dep_info.get("badge") or "").strip()
+                        dep_name = str(dep_info.get("name") or "").strip()
+                        with ui.row().classes("w-full items-center gap-2 no-wrap py-0.5"):
+                            if dep_badge:
+                                nd_badge(dep_badge, variant="amber", extra_classes="nd-type-pill shrink-0")
+                            ui.label(dep_name).classes("text-xs font-semibold truncate")
 
         def _confirm() -> None:
             dialog.close()
@@ -557,6 +1243,41 @@ def confirm_delete_dialog(
     dialog.open()
 
 
+def next_clone_name(
+    source_name: str,
+    existing_names: Iterable[str] = (),
+    counters: dict[str, int] | None = None,
+    counter_key: str = "",
+) -> str:
+    """Return ``'<source_name> (clone #)'``, incrementing ``#`` across repeated clone clicks
+    and skipping past any already-saved clone names."""
+    base = (source_name or "").strip()
+    key = counter_key or base
+    prev_num = (counters or {}).get(key, 0)
+    pattern = re.compile(rf"^{re.escape(base)}\s+\(clone\s+(\d+)\)$", re.IGNORECASE)
+    existing_lower = {str(n).strip().lower() for n in existing_names if str(n).strip()}
+    max_existing = 0
+    for existing in existing_names:
+        m = pattern.match(str(existing).strip())
+        if m:
+            max_existing = max(max_existing, int(m.group(1)))
+    num = max(prev_num + 1, max_existing + 1)
+    while f"{base} (clone {num})".lower() in existing_lower:
+        num += 1
+    if counters is not None:
+        counters[key] = num
+    return f"{base} (clone {num})"
+
+
+def get_clone_counters(container: Any) -> dict[str, int]:
+    """Return a per-sidebar mutable dictionary tracking repeated clone clicks per entry."""
+    counters = getattr(container, "_nd_clone_counters", None)
+    if not isinstance(counters, dict):
+        counters = {}
+        container._nd_clone_counters = counters
+    return counters
+
+
 def render_saved_redis_sidebar(
     container: Any,
     section_subtitle: str,
@@ -565,16 +1286,74 @@ def render_saved_redis_sidebar(
     error_message: str | None = None,
     on_add: Callable[[], Any] | None = None,
     add_tooltip: str = "Add new entry",
+    show_validity_filter: bool = False,
+    filter_options: dict[str, str] | None = None,
+    filter_tooltip: str = "",
 ) -> None:
     """Populate the compact vertical 'Available Entries' column immediately right of the navigation menu."""
     items = entries or []
+    resolved_filter_options: dict[str, str] | None = filter_options
+    if resolved_filter_options is None and show_validity_filter:
+        resolved_filter_options = {
+            "all": "All entries",
+            "valid": "Only valid",
+            "invalid": "Only invalid",
+        }
+    resolved_filter_tooltip = filter_tooltip or (
+        "Select whether search runs across all entries, only valid entries, or only invalid entries."
+    )
+    allowed_filters = set(resolved_filter_options.keys()) if resolved_filter_options else {"all"}
+
+    has_existing_children = bool(getattr(container, "default_slot", None) and container.default_slot.children)
+    prev_section = getattr(container, "_nd_search_section", None)
+    same_section = has_existing_children and prev_section == section_subtitle
+    initial_query = str(getattr(container, "_nd_search_query", "") or "") if same_section else ""
+    initial_filter = (
+        str(getattr(container, "_nd_search_filter", "all") or "all")
+        if (same_section and resolved_filter_options is not None)
+        else "all"
+    )
+    if initial_filter not in allowed_filters:
+        initial_filter = "all"
+    container._nd_search_section = section_subtitle
+    container._nd_search_query = initial_query
+    container._nd_search_filter = initial_filter
+
     container.clear()
+    count_badge: ui.badge | None = None
+    clear_btn: ui.button | None = None
+
+    def _on_search_change(e: Any) -> None:
+        raw_query = str(e.value if e.value is not None else "")
+        container._nd_search_query = raw_query
+        if clear_btn is not None:
+            clear_btn.set_visibility(bool(raw_query))
+        _render_entries(raw_query, container._nd_search_filter)
+
+    def _on_filter_change(e: Any) -> None:
+        mode = str(e.value or "all")
+        if mode not in allowed_filters:
+            mode = "all"
+        container._nd_search_filter = mode
+        _render_entries(container._nd_search_query, mode)
+
+    def _clear_search() -> None:
+        if search_input.value:
+            search_input.set_value("")
+        else:
+            container._nd_search_query = ""
+            if clear_btn is not None:
+                clear_btn.set_visibility(False)
+            _render_entries("", container._nd_search_filter)
+
     with container:
-        with ui.column().classes("w-full nd-saved-panel-header px-3.5 py-2.5 gap-1"):
+        with ui.column().classes("w-full nd-saved-panel-header px-3.5 py-2.5 gap-1.5"):
             with ui.row().classes("w-full items-center justify-between no-wrap gap-2"):
                 with ui.row().classes("items-center gap-1.5 no-wrap min-w-0"):
                     ui.icon("storage", size="15px").classes("text-emerald-500 shrink-0")
-                    ui.label(f"Available Entries ({len(items)})").classes("text-xs font-bold tracking-tight truncate")
+                    count_label = ui.label(f"Available Entries ({len(items)})").classes(
+                        "text-xs font-bold tracking-tight truncate"
+                    )
                 if callable(on_add):
                     ui.button(
                         "Add",
@@ -584,14 +1363,78 @@ def render_saved_redis_sidebar(
                         add_tooltip
                     )
                 else:
-                    nd_badge(
+                    count_badge = nd_badge(
                         str(len(items)),
                         variant="emerald" if len(items) > 0 else "neutral",
                         extra_classes="text-[10px] font-mono",
                     )
             ui.label(section_subtitle).classes("text-[11px] nd-muted leading-snug")
 
-        with ui.column().classes("w-full p-2.5 gap-1.5 flex-1"):
+            with ui.row().classes("w-full items-center no-wrap gap-1.5 nd-entries-search-group"):
+                search_input = (
+                    ui.input(
+                        placeholder="Search entries...",
+                        value=initial_query,
+                        on_change=_on_search_change,
+                    )
+                    .props("borderless dense")
+                    .classes("flex-1 min-w-0 nd-entries-search")
+                    .tooltip("Filter available entries by name (case-insensitive) in real time.")
+                )
+                with search_input.add_slot("prepend"):
+                    ui.icon("search", size="15px").classes("nd-muted")
+                with search_input.add_slot("append"):
+                    clear_btn = (
+                        ui.button(
+                            icon="close",
+                            on_click=_clear_search,
+                        )
+                        .props("flat dense round size=xs")
+                        .classes("nd-saved-action-btn nd-muted")
+                        .tooltip("Clear search")
+                    )
+                    clear_btn.set_visibility(bool(initial_query))
+
+                if resolved_filter_options is not None:
+                    ui.element("div").classes("h-4 w-px bg-slate-400/30 shrink-0")
+                    ui.select(
+                        options=resolved_filter_options,
+                        value=initial_filter,
+                        on_change=_on_filter_change,
+                    ).props("borderless dense options-dense").classes(
+                        "shrink-0 nd-entries-validity-filter"
+                    ).tooltip(resolved_filter_tooltip)
+
+        entries_list_col = ui.column().classes("w-full p-2.5 gap-1.5 flex-1")
+
+    def _render_entries(raw_query: str, filter_mode: str = "all") -> None:
+        needle = raw_query.lower()
+        matched: list[dict[str, Any]] = []
+        for entry in items:
+            entry_invalid = bool(entry.get("is_invalid"))
+            if filter_mode == "valid" and entry_invalid:
+                continue
+            if filter_mode == "invalid" and not entry_invalid:
+                continue
+            if filter_mode not in ("all", "valid", "invalid") and str(entry.get("filter_tag") or "") != filter_mode:
+                continue
+            if needle and needle not in str(entry.get("title") or "").lower():
+                continue
+            matched.append(entry)
+
+        if needle or filter_mode != "all":
+            count_label.set_text(f"Available Entries ({len(matched)}/{len(items)})")
+            if count_badge is not None:
+                count_badge.set_text(f"{len(matched)}/{len(items)}")
+                set_nd_badge_variant(count_badge, "emerald" if len(matched) > 0 else "neutral")
+        else:
+            count_label.set_text(f"Available Entries ({len(items)})")
+            if count_badge is not None:
+                count_badge.set_text(str(len(items)))
+                set_nd_badge_variant(count_badge, "emerald" if len(items) > 0 else "neutral")
+
+        entries_list_col.clear()
+        with entries_list_col:
             if error_message:
                 ui.label(f"Redis unavailable: {error_message}").classes(
                     "w-full text-xs text-red-400 bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2"
@@ -604,7 +1447,23 @@ def render_saved_redis_sidebar(
                     ui.label(empty_message).classes("text-xs nd-muted leading-relaxed")
                 return
 
-            for entry in items:
+            if not matched:
+                if filter_mode != "all" and needle:
+                    no_match_msg = f"No {filter_mode} entries matching '{raw_query}'."
+                elif filter_mode == "invalid":
+                    no_match_msg = "No invalid entries found."
+                elif filter_mode == "valid":
+                    no_match_msg = "No valid entries found."
+                elif filter_mode != "all":
+                    no_match_msg = f"No {filter_mode} entries found."
+                else:
+                    no_match_msg = f"No entries matching '{raw_query}'."
+                with ui.column().classes("w-full nd-subcard p-4 items-center text-center gap-1.5 my-1"):
+                    ui.icon("search_off", size="20px").classes("nd-muted opacity-70")
+                    ui.label(no_match_msg).classes("text-xs nd-muted leading-relaxed break-all")
+                return
+
+            for entry in matched:
                 is_sel = bool(entry.get("is_selected"))
                 card_cls = "nd-saved-item nd-saved-item-active" if is_sel else "nd-saved-item"
                 title = str(entry.get("title") or "")
@@ -615,10 +1474,17 @@ def render_saved_redis_sidebar(
                 on_select = entry.get("on_select")
                 on_edit = entry.get("on_edit") or on_select
                 edit_tooltip = str(entry.get("edit_tooltip") or "Load into editor")
+                on_graph = entry.get("on_graph")
+                graph_tooltip = str(entry.get("graph_tooltip") or "View deployment layout graph")
                 on_clone = entry.get("on_clone")
+                clone_tooltip = str(entry.get("clone_tooltip") or "Clone entry")
                 copy_ep = str(entry.get("copy_endpoint") or "")
                 on_delete = entry.get("on_delete")
                 del_kind = str(entry.get("delete_kind_label") or "item")
+                is_invalid = bool(entry.get("is_invalid"))
+                invalid_reasons = [str(r) for r in (entry.get("invalid_reasons") or []) if str(r)]
+                status_icon = entry.get("status_icon") if isinstance(entry.get("status_icon"), dict) else None
+                impact_cb = entry.get("get_delete_impact")
 
                 with ui.row().classes(
                     f"w-full items-center justify-between no-wrap px-2.5 py-1.5 gap-1.5 {card_cls}"
@@ -629,6 +1495,21 @@ def render_saved_redis_sidebar(
                     with click_row:
                         if type_badge:
                             nd_badge(type_badge, variant=type_variant, extra_classes="nd-type-pill shrink-0")
+                        if is_invalid:
+                            warn_tip = (
+                                "Invalid: " + "; ".join(invalid_reasons)
+                                if invalid_reasons
+                                else "Invalid entry: a referenced object was removed."
+                            )
+                            ui.icon("warning_amber", size="15px").classes(
+                                "text-amber-500 shrink-0 nd-entry-invalid-icon"
+                            ).tooltip(warn_tip)
+                        elif status_icon and status_icon.get("icon"):
+                            s_ic = ui.icon(str(status_icon["icon"]), size="15px").classes(
+                                str(status_icon.get("classes") or "shrink-0")
+                            )
+                            if status_icon.get("tooltip"):
+                                s_ic.tooltip(str(status_icon["tooltip"]))
                         name_lbl = ui.label(title).classes("text-xs font-semibold truncate flex-1 min-w-0")
                         tip_text = f"{title} — {subtitle}" if subtitle else title
                         if tip_text:
@@ -642,6 +1523,13 @@ def render_saved_redis_sidebar(
                             ).props("flat dense round size=xs").classes("nd-saved-action-btn").tooltip(
                                 f"Copy REST endpoint: {copy_ep}"
                             )
+                        if callable(on_graph):
+                            ui.button(
+                                icon="account_tree",
+                                on_click=lambda _, cb=on_graph: cb(),
+                            ).props("flat dense round size=xs color=secondary").classes("nd-saved-action-btn").tooltip(
+                                graph_tooltip
+                            )
                         if callable(on_edit):
                             ui.button(
                                 icon="edit",
@@ -654,19 +1542,53 @@ def render_saved_redis_sidebar(
                                 icon="control_point_duplicate",
                                 on_click=lambda _, cb=on_clone: cb(),
                             ).props("flat dense round size=xs").classes("nd-saved-action-btn").tooltip(
-                                "Clone deployment"
+                                clone_tooltip
                             )
                         if callable(on_delete):
                             ui.button(
                                 icon="delete_outline",
-                                on_click=lambda _, dk=del_kind, nm=title, cb=on_delete: confirm_delete_dialog(
+                                on_click=lambda _, dk=del_kind, nm=title, cb=on_delete, icb=impact_cb: confirm_delete_dialog(
                                     dk,
                                     nm,
                                     cb,
+                                    impact=icb() if callable(icb) else None,
                                 ),
                             ).props("flat dense round size=xs color=negative").classes("nd-saved-action-btn").tooltip(
                                 "Delete from Redis"
                             )
+
+    _render_entries(initial_query, initial_filter)
+
+
+def render_invalid_diagnostics_banner(
+    kind_label: str,
+    reasons: list[str] | None = None,
+) -> ui.expansion:
+    """Render a clickable amber warning banner that expands to list all missing references / invalidation reasons."""
+    clean_reasons = [str(r).strip() for r in (reasons or []) if str(r).strip()]
+    if not clean_reasons:
+        clean_reasons = [f"One or more objects referenced by this {kind_label} were deleted from Redis."]
+    count = len(clean_reasons)
+    noun = "issue" if count == 1 else "issues"
+    header_text = f"Invalid {kind_label} ({count} {noun}) — click to view missing dependencies"
+    exp = (
+        ui.expansion(header_text, icon="warning_amber", value=False)
+        .classes(
+            "w-full rounded-xl border border-amber-500/50 bg-amber-500/10 text-amber-700 "
+            "dark:text-amber-300 text-xs font-semibold nd-invalid-diagnostics-banner"
+        )
+        .tooltip("Click to expand or collapse the list of missing references making this entry invalid.")
+    )
+    with exp:
+        with ui.column().classes("w-full px-3 pb-3 pt-1 gap-1.5 font-normal"):
+            ui.label(
+                f"This {kind_label} is flagged as invalid because the following referenced items are missing or broken:"
+            ).classes("text-xs nd-muted")
+            for item_reason in clean_reasons:
+                with ui.row().classes("w-full items-start gap-2 no-wrap"):
+                    ui.icon("error_outline", size="15px").classes("text-amber-500 shrink-0 mt-0.5")
+                    ui.label(item_reason).classes("text-xs text-amber-800 dark:text-amber-200 leading-relaxed break-words")
+    return exp
 
 
 def page_title_bar(

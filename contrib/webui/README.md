@@ -12,17 +12,20 @@ Lightweight, modern Single-Page Application (SPA) and REST API written **100% in
   - **Rate Limiting:** Shared memory zones and request rates
   - **DNS Resolvers:** Dynamic IPv4/IPv6 resolver profiles
   - **F5 WAF Policies & Log Profiles:** Versioned `app_protect` policies and v5.7 security log profiles (inline JSON paste or Source-of-Truth URL with Upstream/SoT authentication)
-  - **TLS:** Reusable TLS certificates and private keys (inline PEM paste or Source-of-Truth URL with Upstream/SoT authentication)
+  - **TLS:** Reusable TLS certificates and private keys (inline PEM paste or Source-of-Truth URL with Upstream/SoT authentication), strict ASN.1 DER X.509 & PKCS#8/PKCS#1/SEC1 PEM validation that flags unparseable pasted or fetched certificates/keys as errored and blocks saving, live X.509 certificate metadata inspection (`CN`, Subject/Issuer `DN`, `SANs`, Validity, Serial/Signature), `All entries` / `Certificates only` / `Keys only` search filtering in **Available Entries**, and automatic red expired (`cancel`) / yellow expiring-within-15-days (`error`) indicators in both **Available Entries** and the left navigation menu
   - **Cache Profiles:** Shared-memory & disk proxy response caching zones (`.declaration.http.cache[]`)
+  - **Log Profiles:** Reusable HTTP and Stream (`layer4`) access/error logging profiles with optional custom `log_format`
+  - **NGINX JavaScript (`njs`):** Reusable `njs` ES modules (`.declaration.http.njs_profiles[]`) from inline JavaScript (vertically resizable syntax-highlighted editor / `.js` upload, auto Base64-encoded) or Source-of-Truth URLs with Upstream/SoT authentication, plus built-in **Check with `njs` CLI** validation that tests the full JavaScript code while stripping ES `export` directives (preserving exact line numbers), evaluates test expressions, and inspects `-d` bytecode disassembly ([njs CLI docs](https://nginx.org/en/docs/njs/cli.html))
 - **API Gateway Visual Builder (`v5.7`):**
   - Import & validate **OAS 2.0 (Swagger 2.0)**, **OAS 3.0.x**, **OAS 3.1.x**, and **OAS 3.2.x** (YAML, JSON, file upload, or remote GitOps URL)
   - Toggle all v5.7 contract enforcement switches (`enforce_methods`, `enforce_bodies` `njs` JSON Schema validation, `enforce_parameters`, `enforce_response_codes`, `strip_uri`)
-  - Attach reusable Redis profiles with per-URI path scoping, Developer Portals (`Redocly`, `Backstage`, `ReadMe`), and `Moesif` visibility
+  - Attach reusable Redis profiles with per-URI path scoping, custom `njs` hooks (`http`, `servers[]`, and `locations[]`), Developer Portals (`Redocly`, `Backstage`, `ReadMe`), and `Moesif` visibility
 - **Reverse Proxy / Load Balancer Visual Builder (`v5.7`):**
-  - **Layer 7 HTTP/HTTPS:** Upstream origin pools, weights, cookie stickiness, active health checks, location match modifiers, request/response header manipulation, and Redis profile attachment
+  - **Layer 7 HTTP/HTTPS:** Upstream origin pools, weights, cookie stickiness, active health checks, location match modifiers, request/response header manipulation, NGINX JavaScript (`njs`) hooks (`js_content`, `js_header_filter`, `js_body_filter`, `js_periodic`, `js_set`, `js_preload_object`), and Redis profile attachment
 - **Stream Servers Visual Builder (`v5.7` — TCP & UDP):**
   - Dedicated **Layer 4 Stream** deployment builder (`.declaration.layer4`) for TCP and UDP applications (databases, Redis, DNS, Syslog, messaging), supporting origin pools, weights, `max_conns`, passive health parameters, TLS over TCP + mTLS, dynamic DNS resolvers, stream snippets, and custom stream log formats
-- **Dark & Light Themes + Contextual Tooltips + Safe Deletion:** High-contrast dual-theme badges, above-element contextual help tooltips across all inputs, confirmation popups before deleting Redis entities, and live top status bar counters.
+- **Interactive Deployment Layout Graph (`v5.7`):** Open a Sugiyama-layered, crossing-minimized Mermaid-style interactive dependency graph (`account_tree` icon in **Available Entries** or **Layout Graph** button) for any API Gateway, Reverse Proxy / LB, or Stream deployment—zoom in/out with the mouse wheel, pan the canvas and drag nodes with full pan/zoom and node position persistence across clicks and saves, route multi-layer edges cleanly around intermediate boxes without overlaps, resize vertically via the horizontal splitter divider, switch between **Horizontal** (`↔`) and **Vertical** (`↕`) layouts, view non-empty profile descriptions inside boxes, and click any node to edit it below while keeping the graph open.
+- **Dark & Light Themes + Quick Search, Cloning, Cascading Renames & Referential-Integrity Safeguards:** Real-time case-insensitive search box in **Available Entries** with one-click clear (plus `All entries` / `Only valid` / `Only invalid` filter on Deployments & Full Composers and `All entries` / `Certificates only` / `Keys only` filter on TLS), one-click entry cloning (`(clone #)`), automatic cascading updates when renaming Profiles or Deployments, dependency-aware deletion confirmation popups, left-side warning icons, left-menu yellow invalid-count badges, and collapsible missing-dependency diagnostic banners.
 
 ---
 
@@ -34,11 +37,13 @@ Interactive OpenAPI documentation is served automatically at `/docs` and `/redoc
 | --- | --- | --- |
 | `GET` | `/api/v1/status` | Redis health, latency, and counts of outputs, profiles, and deployments |
 | `POST` | `/api/v1/openapi/validate` | Parse and validate OAS `2.0`, `3.0.x`, `3.1.x`, `3.2.x` specs |
+| `POST` | `/api/v1/njs/check` | Validate, inspect exported handlers, evaluate test expressions, or disassemble JavaScript source via the standalone `njs` CLI |
+| `POST` | `/api/v1/profiles/njs/{profile_id}/check` | Run the standalone `njs` CLI checker against a saved `njs` profile in Redis |
 | `GET` / `POST` | `/api/v1/outputs` | List or create Output Profiles in Redis |
 | `GET` / `PUT` / `DELETE` | `/api/v1/outputs/{output_id}` | Inspect, update, or delete an Output Profile by unique ID |
 | `GET` | `/api/v1/outputs/{output_id}/declaration` | Retrieve the declarative `.output` JSON object (also `/output`) |
 | `GET` | `/api/v1/profiles` | List all reusable profiles grouped by category |
-| `GET` / `POST` | `/api/v1/profiles/{category}` | List or create profiles in `authentication`, `authorization`, `rate_limit`, `resolvers`, `waf`, `certificates`, `cache` |
+| `GET` / `POST` | `/api/v1/profiles/{category}` | List or create profiles in `authentication`, `authorization`, `rate_limit`, `resolvers`, `waf`, `certificates`, `cache`, `logging`, `njs` |
 | `GET` / `PUT` / `DELETE` | `/api/v1/profiles/{category}/{profile_id}` | Inspect, update, or delete a reusable profile |
 | `GET` / `POST` | `/api/v1/deployments` | List or save `api_gateway`, `reverse_proxy`, or `stream` deployments in Redis |
 | `GET` / `PUT` / `DELETE` | `/api/v1/deployments/{deployment_id}` | Inspect, update, or delete a Deployment by unique ID |

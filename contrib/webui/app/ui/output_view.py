@@ -12,7 +12,9 @@ from app.ui.theme import (
     LiveJsonPanel,
     copy_to_clipboard,
     format_ui_error,
+    get_clone_counters,
     nd_badge,
+    next_clone_name,
     page_title_bar,
     render_saved_redis_sidebar,
 )
@@ -200,6 +202,21 @@ def render_output_profiles_view(
         _rebuild_form_area()
         _refresh_preview()
 
+    def _clone_record(rec: dict[str, Any]) -> None:
+        fresh = store.get_output(rec["id"]) or rec
+        _load_record(fresh)
+        existing_names = [it.get("name", "") for it in store.list_outputs()]
+        form["id"] = ""
+        form["name"] = next_clone_name(
+            fresh.get("name", ""),
+            existing_names=existing_names,
+            counters=get_clone_counters(saved_container),
+            counter_key=f"output:{fresh['id']}",
+        )
+        _rebuild_saved_list()
+        _rebuild_form_area()
+        _refresh_preview()
+
     def _save_to_redis() -> None:
         if not str(form["name"]).strip():
             ui.notify("Profile name is required.", type="negative")
@@ -255,6 +272,18 @@ def render_output_profiles_view(
             )
             return
 
+        def _output_delete_impact(rec: dict[str, Any]) -> dict[str, Any] | None:
+            comps = store.find_compositions_using_output(rec["id"])
+            if not comps:
+                return None
+            return {
+                "warning_message": (
+                    f"Output Profile '{rec['name']}' is referenced by {len(comps)} Full Composer entry/entries. "
+                    "If this Output Profile is removed, all referencing Full Composer entries below will become invalid:"
+                ),
+                "dependents": [{"name": c["name"], "badge": "Full"} for c in comps],
+            }
+
         entries: list[dict[str, Any]] = []
         for item in items:
             out_type = (item.get("output") or {}).get("type", "nms")
@@ -271,9 +300,12 @@ def render_output_profiles_view(
                     "type_variant": "sky",
                     "is_selected": view_mode["open"] and item["id"] == form["id"],
                     "on_select": lambda r=item: _load_record(r),
+                    "on_clone": lambda r=item: _clone_record(r),
+                    "clone_tooltip": "Clone Output Profile",
                     "copy_endpoint": f"/api/v1/outputs/{item['id']}/declaration",
                     "delete_kind_label": "Output Profile",
                     "on_delete": lambda oid=item["id"]: _delete_record(oid),
+                    "get_delete_impact": lambda r=item: _output_delete_impact(r),
                 }
             )
 

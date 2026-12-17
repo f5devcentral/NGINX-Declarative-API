@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from fastapi.testclient import TestClient
 
+from app.config import Settings
+from app.main import create_app
+from app.store import RedisStore
 from app.ui.apigw_view import default_apigw_state
-from app.ui.profiles_view import SAMPLE_WAF_POLICY_JSON
+from app.ui.profiles_view import SAMPLE_NJS_CODE, SAMPLE_WAF_POLICY_JSON
 from app.ui.rplb_view import default_rplb_state
 from app.ui.stream_view import default_stream_state
+from tests.test_njs_checker import _write_mock_njs_bin
 
 
 def test_healthz_and_initial_status(api_client: TestClient) -> None:
@@ -240,3 +246,191 @@ def test_reusable_profiles_and_deployments_full_generation(api_client: TestClien
     assert status["counts"]["deployments_api_gateway"] == 1
     assert status["counts"]["deployments_reverse_proxy"] == 1
     assert status["counts"]["deployments_stream"] == 1
+
+    # 10. Create an NGINX JavaScript (njs) profile via REST API and attach to Reverse Proxy
+    njs_resp = api_client.post(
+        "/api/v1/profiles/njs",
+        json={"data": {"name": "njs_hello", "file": {"content": SAMPLE_NJS_CODE}}},
+    )
+    assert njs_resp.status_code == 201
+    rp_njs_state = default_rplb_state()
+    rp_njs_state["http_servers"][0]["locations"][0]["njs"] = [
+        {"type": "js_content", "profile": "njs_hello", "function": "njsSetContent"}
+    ]
+    rp_njs_dep = api_client.post(
+        "/api/v1/deployments",
+        json={"name": "NJS Web LB", "use_case": "reverse_proxy", "ui_state": rp_njs_state},
+    )
+    assert rp_njs_dep.status_code == 201
+    rp_njs_full = api_client.get(
+        f"/api/v1/declarations/full?output_id={out_id}&deployment_id={rp_njs_dep.json()['id']}"
+    ).json()
+    assert "ngx_http_js_module" in rp_njs_full["output"]["nginxone"]["modules"]
+    assert rp_njs_full["declaration"]["http"]["njs_profiles"][0]["name"] == "njs_hello"
+    assert rp_njs_full["declaration"]["http"]["servers"][0]["locations"][0]["njs"][0] == {
+        "hook": {"type": "js_content"},
+        "profile": "njs_hello",
+        "function": "njsSetContent",
+    }
+
+
+def test_njs_cli_check_rest_endpoints(fake_store: RedisStore, tmp_path: Path) -> None:
+    mock_bin = _write_mock_njs_bin(tmp_path)
+    cfg = Settings(
+        redis_host="fake-redis",
+        redis_port=6379,
+        redis_key_prefix="test:ndapi:njs:check",
+        dapi_base_url="http://localhost:5000",
+        njs_bin=mock_bin,
+    )
+    store_with_njs = RedisStore(settings=cfg, client=fake_store.client)
+    client = TestClient(create_app(settings=cfg, store=store_with_njs, mount_ui=False))
+
+    # 1. Direct /api/v1/njs/check on inline JS
+    direct = client.post(
+        "/api/v1/njs/check",
+        json={
+            "source_type": "inline",
+            "content": SAMPLE_NJS_CODE,
+            "profile_name": "edge_js",
+            "expression": "mod.njsSetVariable({ uri: '/orders' })",
+        },
+    )
+    assert direct.status_code == 200
+    d_body = direct.json()
+    assert d_body["valid"] is True
+    assert d_body["exports"] == ["njsSetVariable", "njsSetContent"]
+    assert d_body["expression_output"] == "Variable_set_by_javascript - URI /orders"
+
+    # 2. Save an njs profile and run /api/v1/profiles/njs/{profile_id}/check
+    created = client.post(
+        "/api/v1/profiles/njs",
+        json={"data": {"name": "saved_njs_mod", "file": {"content": SAMPLE_NJS_CODE}}},
+    )
+    assert created.status_code == 201
+    pid = created.json()["id"]
+
+    checked = client.post(f"/api/v1/profiles/njs/{pid}/check?disassemble=true")
+    assert checked.status_code == 200
+    c_body = checked.json()
+    assert c_body["valid"] is True
+    assert "00000 FUNCTION" in c_body["stdout"]
+
+
+def test_delete_referenced_profile_and_deployment_marks_dependents_invalid(api_client: TestClient) -> None:
+    out_id = api_client.post(
+        "/api/v1/outputs",
+        json={
+            "name": "NIM Ref Check",
+            "output": {"type": "nms", "nms": {"url": "https://nim.example.com", "instancegroup": "ig-ref"}},
+        },
+    ).json()["id"]
+
+    rl_resp = api_client.post(
+        "/api/v1/profiles/rate_limit",
+        json={"data": {"name": "rl_shared", "key": "$binary_remote_addr", "size": "10m", "rate": "50r/s"}},
+    )
+    assert rl_resp.status_code == 201
+    rl_id = rl_resp.json()["id"]
+
+    agw_state = default_apigw_state()
+    agw_state["rate_limit_rules"] = [
+        {"profile": "rl_shared", "httpcode": 429, "burst": 5, "delay": 0, "enforce_on_paths": False, "paths": []}
+    ]
+    dep_resp = api_client.post(
+        "/api/v1/deployments",
+        json={"name": "GW Dependent", "use_case": "api_gateway", "ui_state": agw_state},
+    )
+    assert dep_resp.status_code == 201
+    dep_id = dep_resp.json()["id"]
+    assert dep_resp.json()["invalid"] is False
+
+    comp_resp = api_client.post(
+        "/api/v1/compositions",
+        json={"name": "Prod Full Composer", "output_id": out_id, "deployment_id": dep_id},
+    )
+    assert comp_resp.status_code == 201
+    comp_id = comp_resp.json()["id"]
+    assert comp_resp.json()["invalid"] is False
+
+    # Deleting rl_shared marks GW Dependent invalid and blocks /declaration until fixed
+    assert api_client.delete(f"/api/v1/profiles/rate_limit/{rl_id}").status_code == 200
+    dep_after = api_client.get(f"/api/v1/deployments/{dep_id}").json()
+    assert dep_after["invalid"] is True
+    assert any("rl_shared" in r for r in dep_after["invalid_reasons"])
+    assert api_client.get(f"/api/v1/deployments/{dep_id}/declaration").status_code == 422
+    st_counts = api_client.get("/api/v1/status").json()["counts"]
+    assert st_counts["deployments_api_gateway_invalid"] == 1
+    assert st_counts["deployments_invalid_total"] == 1
+    assert st_counts["compositions_invalid"] == 0
+
+    # Updating GW Dependent without the deleted profile clears invalid flag
+    agw_state["rate_limit_rules"] = []
+    repaired = api_client.put(
+        f"/api/v1/deployments/{dep_id}",
+        json={"name": "GW Dependent", "use_case": "api_gateway", "ui_state": agw_state},
+    )
+    assert repaired.status_code == 200
+    assert repaired.json()["invalid"] is False
+    assert repaired.json()["invalid_reasons"] == []
+    assert api_client.get(f"/api/v1/deployments/{dep_id}/declaration").status_code == 200
+    assert api_client.get("/api/v1/status").json()["counts"]["deployments_invalid_total"] == 0
+
+    # Deleting GW Dependent marks Prod Full Composer invalid
+    assert api_client.delete(f"/api/v1/deployments/{dep_id}").status_code == 200
+    comp_after = api_client.get(f"/api/v1/compositions/{comp_id}").json()
+    assert comp_after["invalid"] is True
+    assert any("GW Dependent" in r for r in comp_after["invalid_reasons"])
+    assert api_client.get("/api/v1/status").json()["counts"]["compositions_invalid"] == 1
+
+
+def test_renaming_profile_and_deployment_cascades_across_references(api_client: TestClient) -> None:
+    out_id = api_client.post(
+        "/api/v1/outputs",
+        json={
+            "name": "NIM Cascade Out",
+            "output": {"type": "nms", "nms": {"url": "https://nim.example.com", "instancegroup": "ig-casc"}},
+        },
+    ).json()["id"]
+
+    rl_id = api_client.post(
+        "/api/v1/profiles/rate_limit",
+        json={"data": {"name": "rl_old_name", "key": "$binary_remote_addr", "size": "10m", "rate": "30r/s"}},
+    ).json()["id"]
+
+    agw_s = default_apigw_state()
+    agw_s["rate_limit_rules"] = [
+        {"profile": "rl_old_name", "httpcode": 429, "burst": 5, "delay": 0, "enforce_on_paths": False, "paths": []}
+    ]
+    dep_id = api_client.post(
+        "/api/v1/deployments",
+        json={"name": "GW Old Name", "use_case": "api_gateway", "ui_state": agw_s},
+    ).json()["id"]
+
+    comp_id = api_client.post(
+        "/api/v1/compositions",
+        json={"name": "Composer Cascade", "output_id": out_id, "deployment_id": dep_id},
+    ).json()["id"]
+    assert api_client.get(f"/api/v1/compositions/{comp_id}").json()["deployment_name"] == "GW Old Name"
+
+    # 1. Rename profile rl_old_name -> rl_new_name and verify deployment ui_state + declaration cascade
+    ren_prof = api_client.put(
+        f"/api/v1/profiles/rate_limit/{rl_id}",
+        json={"data": {"name": "rl_new_name", "key": "$binary_remote_addr", "size": "10m", "rate": "60r/s"}},
+    )
+    assert ren_prof.status_code == 200
+    dep_updated = api_client.get(f"/api/v1/deployments/{dep_id}").json()
+    assert dep_updated["ui_state"]["rate_limit_rules"][0]["profile"] == "rl_new_name"
+    assert dep_updated["declaration"]["http"]["rate_limit"][0]["name"] == "rl_new_name"
+    assert (
+        dep_updated["declaration"]["http"]["servers"][0]["locations"][0]["apigateway"]["rate_limit"][0]["profile"]
+        == "rl_new_name"
+    )
+
+    # 2. Rename deployment GW Old Name -> GW New Name and verify Full Composer deployment_name cascades
+    ren_dep = api_client.put(
+        f"/api/v1/deployments/{dep_id}",
+        json={"name": "GW New Name", "use_case": "api_gateway", "ui_state": dep_updated["ui_state"]},
+    )
+    assert ren_dep.status_code == 200
+    assert api_client.get(f"/api/v1/compositions/{comp_id}").json()["deployment_name"] == "GW New Name"

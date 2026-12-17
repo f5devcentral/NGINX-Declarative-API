@@ -6,15 +6,26 @@ import base64
 import json
 from typing import Any, Callable
 
-from nicegui import ui
+from nicegui import events, ui
 
 from app.builder import fetch_sot_text, validate_reusable_profile
+from app.cert_inspector import (
+    build_synthetic_pem_certificate,
+    build_synthetic_pem_private_key,
+    get_tls_profile_expiry_status,
+    inspect_pem_certificate,
+    inspect_pem_private_key,
+)
+from app.njs_checker import check_njs_source
 from app.schemas_v57 import is_base64
 from app.store import RedisStore
 from app.ui.theme import (
     LiveJsonPanel,
+    cm_theme,
     format_ui_error,
+    get_clone_counters,
     nd_badge,
+    next_clone_name,
     page_title_bar,
     render_saved_redis_sidebar,
     select_opts_with_value,
@@ -47,16 +58,23 @@ SAMPLE_WAF_LOG_PROFILE_JSON = json.dumps(
     indent=2,
 )
 
-SAMPLE_PEM_CERT = (
-    "-----BEGIN CERTIFICATE-----\n"
-    "MIIDXTCCAkWgAwIBAgIJALa8X9kexampleMA0GCSqGSIb3DQEBCwUAMEUxCzAJ\n"
-    "-----END CERTIFICATE-----"
+SAMPLE_PEM_CERT = build_synthetic_pem_certificate(
+    common_name="edge.example.com",
+    organization="NGINX Declarative Studio",
+    country="US",
+    dns_sans=["edge.example.com", "api.example.com"],
 )
 
-SAMPLE_PEM_KEY = (
-    "-----BEGIN PRIVATE KEY-----\n"
-    "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCexampleKey\n"
-    "-----END PRIVATE KEY-----"
+SAMPLE_PEM_KEY = build_synthetic_pem_private_key("edge.example.com")
+
+SAMPLE_NJS_CODE = (
+    "function njsSetVariable(r) {\n"
+    '    return "Variable_set_by_javascript - URI " + r.uri;\n'
+    "}\n\n"
+    "function njsSetContent(r) {\n"
+    '    r.return(200, "Hello from NGINX JavaScript (njs)!\\n");\n'
+    "}\n\n"
+    "export default { njsSetVariable, njsSetContent };\n"
 )
 
 CATEGORY_META: dict[str, dict[str, str]] = {
@@ -100,6 +118,11 @@ CATEGORY_META: dict[str, dict[str, str]] = {
         "subtitle": "Reusable Access & Error logging profiles (with optional custom log format) for HTTP, API Gateway, and Stream (TCP / UDP) servers.",
         "icon": "subject",
     },
+    "njs": {
+        "title": "NGINX JavaScript (njs) Profiles",
+        "subtitle": "Reusable njs JavaScript modules (.declaration.http.njs_profiles[]) from inline code or GitOps Source-of-Truth URLs.",
+        "icon": "code",
+    },
 }
 
 
@@ -119,18 +142,30 @@ def render_profiles_view(
     is_dark_getter: Callable[[], bool],
     register_editor: Callable[[Any], None],
     saved_container: Any | None = None,
+    *,
+    embedded: bool = False,
+    initial_record: dict[str, Any] | None = None,
+    initial_missing_name: str = "",
+    initial_subtype: str = "",
+    on_profile_saved: Callable[[dict[str, Any]], None] | None = None,
 ) -> None:
-    """Render the selected reusable profile category editor and Redis list."""
+    """Render the selected reusable profile category editor and (when not embedded) its Redis sidebar."""
     meta = CATEGORY_META.get(category, CATEGORY_META["authentication"])
 
-    if saved_container is None:
+    if not embedded and saved_container is None:
         saved_container = ui.column().classes("w-full gap-2")
 
     # Local mutable form state tailored per category
     state: dict[str, Any] = _default_state_for(category)
-    view_mode: dict[str, bool] = {"open": False}
+    view_mode: dict[str, bool] = {"open": embedded}
     right_pane = ui.column().classes("w-full gap-4")
-    shell_refs: dict[str, Any] = {"mounted": False, "editor_container": None, "preview": None}
+    shell_refs: dict[str, Any] = {
+        "mounted": False,
+        "editor_container": None,
+        "preview": None,
+        "save_btn": None,
+        "tls_header_status": None,
+    }
 
     def _active_profile_name() -> str:
         eff_cat = state.get("effective_category", category)
@@ -142,6 +177,17 @@ def render_profiles_view(
             return str(state.get("cache_name") or "").strip()
         return str(state.get("name") or "").strip()
 
+    def _set_active_profile_name(new_name: str) -> None:
+        eff_cat = state.get("effective_category", category)
+        if eff_cat == "waf" and state.get("subtype") == "log_profile":
+            state["lp_name"] = new_name
+        elif eff_cat == "certificates":
+            state["cert_name"] = new_name
+        elif eff_cat == "cache":
+            state["cache_name"] = new_name
+        else:
+            state["name"] = new_name
+
     def _ensure_right_pane() -> bool:
         if not view_mode["open"]:
             right_pane.clear()
@@ -150,11 +196,12 @@ def render_profiles_view(
         if not shell_refs["mounted"]:
             right_pane.clear()
             with right_pane:
-                page_title_bar(
-                    title=meta["title"],
-                    subtitle=meta["subtitle"],
-                    icon=meta["icon"],
-                )
+                if not embedded:
+                    page_title_bar(
+                        title=meta["title"],
+                        subtitle=meta["subtitle"],
+                        icon=meta["icon"],
+                    )
                 with ui.row().classes("w-full items-start gap-5 no-wrap max-xl:flex-wrap"):
                     with ui.column().classes("flex-1 min-w-[320px] gap-4"):
                         shell_refs["editor_container"] = ui.column().classes("w-full gap-3")
@@ -183,12 +230,39 @@ def render_profiles_view(
         prof_name, resolved_sub, clean_data = validate_reusable_profile(eff_cat, subtype, raw_data)
         return eff_cat, prof_name, resolved_sub, clean_data
 
+    def _sync_tls_editor_validity() -> None:
+        if state.get("effective_category", category) != "certificates":
+            return
+        err_msg = _evaluate_tls_profile_error(state)
+        hdr_box = shell_refs.get("tls_header_status")
+        if hdr_box is not None:
+            hdr_box.clear()
+            if err_msg:
+                with hdr_box:
+                    nd_badge(
+                        "Invalid / Errored",
+                        variant="red",
+                        extra_classes="text-xs font-semibold nd-tls-invalid-badge",
+                    )
+        save_btn = shell_refs.get("save_btn")
+        if save_btn is not None:
+            if err_msg:
+                save_btn.disable()
+            else:
+                save_btn.enable()
+
     def _refresh_preview() -> None:
         if not _ensure_right_pane() or shell_refs["preview"] is None:
             return
+        _sync_tls_editor_validity()
         preview: LiveJsonPanel = shell_refs["preview"]
         eff_cat = state.get("effective_category", category)
         ep = f"/api/v1/profiles/{eff_cat}/{state['id']}" if state.get("id") else ""
+        if eff_cat == "certificates":
+            tls_err = _evaluate_tls_profile_error(state)
+            if tls_err:
+                preview.update_preview(payload=None, error=tls_err, endpoint_url=ep)
+                return
         if not _active_profile_name():
             preview.update_preview(
                 payload={},
@@ -229,6 +303,57 @@ def render_profiles_view(
                     }
                 else:
                     ui_meta = {"source_mode": "inline", "raw_json": state.get("lp_json", "")}
+            elif eff_cat == "certificates":
+                asset_kind = str(state.get("asset_kind") or "certificate").strip().lower()
+                if state.get("cert_source_mode") == "url":
+                    sot_cert_url = str(state.get("cert_url") or "").strip()
+                    if not sot_cert_url.lower().startswith(("http://", "https://")):
+                        raise ValueError("TLS Source-of-Truth URL must start with http:// or https://")
+                    cached_info = state.get("cert_fetched_info")
+                    valid_field = "valid_key" if asset_kind == "key" else "valid_x509"
+                    if not isinstance(cached_info, dict):
+                        try:
+                            fetched_pem = fetch_sot_text(
+                                url=sot_cert_url,
+                                store=store,
+                                server_auth_profile=str(state.get("cert_server_auth") or ""),
+                            )
+                            cached_info = (
+                                inspect_pem_private_key(fetched_pem)
+                                if asset_kind == "key"
+                                else inspect_pem_certificate(fetched_pem)
+                            )
+                        except Exception as fetch_exc:
+                            cached_info = {
+                                valid_field: False,
+                                "error": f"Failed to fetch PEM from Source of Truth URL: {fetch_exc}",
+                            }
+                        state["cert_fetched_info"] = cached_info
+                    if not cached_info.get(valid_field):
+                        _rebuild_editor()
+                        _refresh_preview()
+                        ui.notify(
+                            str(cached_info.get("error") or f"Fetched TLS {asset_kind} PEM is invalid."),
+                            type="negative",
+                        )
+                        return
+                    if asset_kind == "certificate":
+                        ui_meta = {"cert_info": cached_info}
+                    else:
+                        ui_meta = {"key_info": cached_info}
+                else:
+                    tls_err = _evaluate_tls_profile_error(state)
+                    if tls_err:
+                        _sync_tls_editor_validity()
+                        _refresh_preview()
+                        ui.notify(tls_err, type="negative")
+                        return
+                    if asset_kind == "certificate":
+                        parsed_ci = inspect_pem_certificate(str(state.get("cert_pem") or ""))
+                        ui_meta = {"cert_info": parsed_ci}
+                    else:
+                        parsed_ki = inspect_pem_private_key(str(state.get("cert_pem") or ""))
+                        ui_meta = {"key_info": parsed_ki}
 
             eff_cat, prof_name, resolved_sub, clean_data = _compile_profile()
             saved = store.save_profile(
@@ -246,6 +371,8 @@ def render_profiles_view(
             _rebuild_editor()
             _refresh_preview()
             on_data_changed()
+            if callable(on_profile_saved):
+                on_profile_saved(saved)
         except Exception as exc:
             ui.notify(format_ui_error(exc), type="negative")
 
@@ -269,7 +396,27 @@ def render_profiles_view(
         _rebuild_editor()
         _refresh_preview()
 
+    def _clone_item(rec: dict[str, Any]) -> None:
+        fresh = store.get_profile(rec["category"], rec["id"]) or rec
+        _populate_state_from_record(category, state, fresh)
+        existing_names = [it.get("name", "") for it in store.list_profiles(category)]
+        state["id"] = ""
+        _set_active_profile_name(
+            next_clone_name(
+                fresh.get("name", ""),
+                existing_names=existing_names,
+                counters=get_clone_counters(saved_container),
+                counter_key=f"prof:{category}:{fresh['id']}",
+            )
+        )
+        view_mode["open"] = True
+        _rebuild_list()
+        _rebuild_editor()
+        _refresh_preview()
+
     def _rebuild_list() -> None:
+        if embedded or saved_container is None:
+            return
         try:
             items = store.list_profiles(category)
         except Exception as exc:
@@ -304,10 +451,59 @@ def render_profiles_view(
                 return "cache"
             if cat_k == "logging":
                 return "stream log" if sub_k == "stream" else "http log"
+            if cat_k == "njs":
+                raw_c = str(((rec.get("data") or {}).get("file") or {}).get("content") or "")
+                return "njs · url" if raw_c.lower().startswith(("http://", "https://")) else "njs"
             return sub_k or cat_k
+
+        def _profile_delete_impact(rec: dict[str, Any]) -> dict[str, Any] | None:
+            deps = store.find_deployments_using_profile(rec["category"], rec)
+            if not deps:
+                return None
+
+            def _dep_badge(uc: str) -> str:
+                if uc == "api_gateway":
+                    return "API GW"
+                if uc == "stream":
+                    return "Stream"
+                return "LB / RP"
+
+            return {
+                "warning_message": (
+                    f"Profile '{rec['name']}' is referenced by {len(deps)} deployment(s). "
+                    "If this profile is removed, all referencing deployments below will become invalid:"
+                ),
+                "dependents": [
+                    {"name": d["name"], "badge": _dep_badge(str(d.get("use_case") or ""))}
+                    for d in deps
+                ],
+            }
+
+        def _tls_entry_status_icon(rec: dict[str, Any]) -> dict[str, str] | None:
+            if rec.get("category") != "certificates":
+                return None
+            c_info = get_tls_profile_expiry_status(rec)
+            if not c_info:
+                return None
+            exp_state = c_info.get("expiry_status")
+            if exp_state == "expired":
+                return {
+                    "icon": "cancel",
+                    "classes": "text-red-500 shrink-0 nd-cert-expired-icon",
+                    "tooltip": f"Certificate expired ({c_info.get('not_after', '')})",
+                }
+            if exp_state == "expiring_soon":
+                days_rem = c_info.get("days_remaining", 0)
+                return {
+                    "icon": "error",
+                    "classes": "text-amber-500 shrink-0 nd-cert-expiring-icon",
+                    "tooltip": f"Certificate expires in {days_rem} day(s) ({c_info.get('not_after', '')})",
+                }
+            return None
 
         entries: list[dict[str, Any]] = []
         for item in items:
+            item_dtype = str((item.get("data") or {}).get("type") or item.get("subtype") or "")
             entries.append(
                 {
                     "title": item["name"],
@@ -315,13 +511,29 @@ def render_profiles_view(
                     "type_badge": _compact_profile_type(item),
                     "type_variant": "sky",
                     "is_selected": view_mode["open"] and item["id"] == state.get("id"),
+                    "status_icon": _tls_entry_status_icon(item),
+                    "filter_tag": ("key" if item_dtype == "key" else "certificate")
+                    if item.get("category") == "certificates"
+                    else "",
                     "on_select": lambda r=item: _load_item(r),
+                    "on_clone": lambda r=item: _clone_item(r),
+                    "clone_tooltip": "Clone Profile",
                     "copy_endpoint": f"/api/v1/profiles/{item['category']}/{item['id']}",
                     "delete_kind_label": "Profile",
                     "on_delete": lambda ck=item["category"], pid=item["id"]: _delete_item(ck, pid),
+                    "get_delete_impact": lambda r=item: _profile_delete_impact(r),
                 }
             )
 
+        tls_filter_opts = (
+            {
+                "all": "All entries",
+                "certificate": "Certificates only",
+                "key": "Keys only",
+            }
+            if category == "certificates"
+            else None
+        )
         render_saved_redis_sidebar(
             container=saved_container,
             section_subtitle=f"{meta['title']} — select or click Add",
@@ -329,6 +541,12 @@ def render_profiles_view(
             empty_message=f"No {meta['title'].lower()} stored in Redis yet. Click Add above to create one.",
             on_add=_on_add,
             add_tooltip=f"Add a new {meta['title'].rstrip('s')}",
+            filter_options=tls_filter_opts,
+            filter_tooltip=(
+                "Select whether search runs across all TLS entries, certificates only, or keys only."
+                if category == "certificates"
+                else ""
+            ),
         )
 
     def _rebuild_editor() -> None:
@@ -338,8 +556,11 @@ def render_profiles_view(
         editor_container.clear()
         with editor_container:
             with ui.card().classes("nd-card w-full p-5 gap-4"):
-                with ui.row().classes("w-full items-center justify-between"):
-                    ui.label("Edit Profile" if state.get("id") else "Create Profile").classes("text-base font-semibold")
+                with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
+                    with ui.row().classes("items-center gap-2"):
+                        ui.label("Edit Profile" if state.get("id") else "Create Profile").classes("text-base font-semibold")
+                        if category == "certificates":
+                            shell_refs["tls_header_status"] = ui.row().classes("items-center")
                     if state.get("id"):
                         nd_badge(f"ID: {state['id']}", variant="emerald", extra_classes="font-mono text-xs")
 
@@ -364,11 +585,26 @@ def render_profiles_view(
                         for p in store.list_profiles("authentication")
                         if p.get("subtype") == "server"
                     ]
-                    _render_tls_fields(state, server_auth_names, _rebuild_editor, _refresh_preview)
+                    _render_tls_fields(state, store, server_auth_names, _rebuild_editor, _refresh_preview)
                 elif category == "cache":
                     _render_cache_fields(state, _refresh_preview)
                 elif category == "logging":
                     _render_logging_fields(state, _rebuild_editor, _refresh_preview)
+                elif category == "njs":
+                    server_auth_names = [
+                        p["name"]
+                        for p in store.list_profiles("authentication")
+                        if p.get("subtype") == "server"
+                    ]
+                    _render_njs_fields(
+                        state,
+                        store,
+                        server_auth_names,
+                        is_dark_getter,
+                        register_editor,
+                        _rebuild_editor,
+                        _refresh_preview,
+                    )
 
                 ui.input(
                     "Description / Notes (stored in Redis metadata)",
@@ -379,13 +615,31 @@ def render_profiles_view(
                 )
 
                 with ui.row().classes("w-full items-center justify-end gap-2"):
-                    ui.button(
+                    save_btn = ui.button(
                         "Update Profile in Redis" if state.get("id") else "Save Profile to Redis",
                         icon="save",
                         on_click=_save_to_redis,
                     ).props("unelevated no-caps color=primary")
+                    shell_refs["save_btn"] = save_btn
+                _sync_tls_editor_validity()
 
-    _rebuild_list()
+    if embedded:
+        if initial_record is not None:
+            _populate_state_from_record(category, state, initial_record)
+        else:
+            if initial_subtype:
+                if category == "certificates":
+                    state["asset_kind"] = "key" if initial_subtype == "key" else "certificate"
+                elif category == "logging":
+                    state["log_scope"] = "stream" if initial_subtype == "stream" else "http"
+                else:
+                    state["subtype"] = initial_subtype
+            if initial_missing_name:
+                _set_active_profile_name(initial_missing_name)
+        _rebuild_editor()
+        _refresh_preview()
+    else:
+        _rebuild_list()
 
 
 # ---------------------------------------------------------------------------
@@ -520,6 +774,20 @@ def _default_state_for(category: str) -> dict[str, Any]:
             "error_destination": "/var/log/nginx/error.log",
             "error_level": "info",
         }
+    if category == "njs":
+        return {
+            "id": "",
+            "description": "",
+            "effective_category": "njs",
+            "name": "",
+            "njs_source_mode": "inline",
+            "njs_code": SAMPLE_NJS_CODE,
+            "njs_url": "https://gitops.example.com/njs/edge_handlers.js",
+            "njs_server_auth": "",
+            "njs_disassemble": False,
+            "njs_test_expr": "",
+            "njs_check_result": None,
+        }
     # TLS certificates & keys
     return {
         "id": "",
@@ -531,6 +799,7 @@ def _default_state_for(category: str) -> dict[str, Any]:
         "cert_pem": SAMPLE_PEM_CERT,
         "cert_url": "https://gitops.example.com/certs/edge.crt",
         "cert_server_auth": "",
+        "cert_fetched_info": None,
     }
 
 
@@ -718,6 +987,27 @@ def _extract_data_and_subtype(eff_cat: str, s: dict[str, Any]) -> tuple[dict[str
             }
         return out_log, scope
 
+    if eff_cat == "njs":
+        mode = s.get("njs_source_mode", "inline")
+        if mode == "url":
+            njs_url = str(s.get("njs_url") or "").strip()
+            if not njs_url.lower().startswith(("http://", "https://")):
+                raise ValueError("njs Source-of-Truth URL must start with http:// or https://")
+            file_sot: dict[str, Any] = {"content": njs_url}
+            if str(s.get("njs_server_auth") or "").strip():
+                file_sot["authentication"] = [{"profile": str(s["njs_server_auth"]).strip()}]
+        else:
+            raw_code = str(s.get("njs_code") or "").strip()
+            if not raw_code:
+                raise ValueError("JavaScript code cannot be empty.")
+            file_sot = {"content": raw_code}
+            if raw_code.lower().startswith(("http://", "https://")) and str(s.get("njs_server_auth") or "").strip():
+                file_sot["authentication"] = [{"profile": str(s["njs_server_auth"]).strip()}]
+        return {
+            "name": str(s.get("name") or "").strip(),
+            "file": file_sot,
+        }, "njs"
+
     # TLS certificates & private keys
     mode = s.get("cert_source_mode", "inline")
     if mode == "url":
@@ -899,6 +1189,12 @@ def _populate_state_from_record(view_cat: str, s: dict[str, Any], rec: dict[str,
         )
         s["cert_url"] = raw_cert_c if is_remote_cert else "https://gitops.example.com/certs/edge.crt"
         s["cert_server_auth"] = cert_auth
+        meta_rec = rec.get("ui_meta") or {}
+        s["cert_fetched_info"] = (
+            (meta_rec.get("key_info") if s["asset_kind"] == "key" else meta_rec.get("cert_info"))
+            if is_remote_cert
+            else None
+        )
 
     elif rec["category"] == "cache":
         s.update(
@@ -942,6 +1238,21 @@ def _populate_state_from_record(view_cat: str, s: dict[str, Any], rec: dict[str,
                 "error_level": err_d.get("level", "info"),
             }
         )
+
+    elif rec["category"] == "njs":
+        s["name"] = d.get("name", "")
+        file_d = d.get("file") or {}
+        raw_njs_c = str(file_d.get("content") or "")
+        njs_auth = (
+            file_d["authentication"][0].get("profile", "")
+            if file_d.get("authentication")
+            else ""
+        )
+        is_remote_njs = raw_njs_c.lower().startswith(("http://", "https://"))
+        s["njs_source_mode"] = "url" if is_remote_njs else "inline"
+        s["njs_code"] = SAMPLE_NJS_CODE if is_remote_njs else _decode_if_b64(raw_njs_c)
+        s["njs_url"] = raw_njs_c if is_remote_njs else "https://gitops.example.com/njs/edge_handlers.js"
+        s["njs_server_auth"] = njs_auth
 
 
 # ---------------------------------------------------------------------------
@@ -1592,8 +1903,140 @@ def _render_waf_fields(
                 )
 
 
+def _evaluate_tls_profile_error(s: dict[str, Any]) -> str | None:
+    """Return a validation error message if the current TLS certificate or private key cannot be parsed."""
+    asset_kind = str(s.get("asset_kind") or "certificate").strip().lower()
+    mode = str(s.get("cert_source_mode") or "inline").strip().lower()
+    if mode == "url":
+        c_url = str(s.get("cert_url") or "").strip()
+        if not c_url.lower().startswith(("http://", "https://")):
+            return "TLS Source-of-Truth URL must start with http:// or https://"
+        fetched = s.get("cert_fetched_info")
+        if isinstance(fetched, dict):
+            valid_flag = fetched.get("valid_key") if asset_kind == "key" else fetched.get("valid_x509")
+            if not valid_flag:
+                return str(fetched.get("error") or f"Fetched TLS {asset_kind} PEM cannot be parsed.")
+        return None
+
+    raw_pem = str(s.get("cert_pem") or "")
+    if asset_kind == "key":
+        k_res = inspect_pem_private_key(raw_pem)
+        if not k_res.get("valid_key"):
+            return str(k_res.get("error") or "Invalid TLS private key PEM.")
+        return None
+    c_res = inspect_pem_certificate(raw_pem)
+    if not c_res.get("valid_x509"):
+        return str(c_res.get("error") or "Invalid X.509 certificate PEM.")
+    return None
+
+
+def _render_tls_invalid_error_banner(container: Any, asset_kind: str, error_text: str) -> None:
+    kind_title = "TLS Private Key" if asset_kind == "key" else "TLS Certificate"
+    with container:
+        with ui.column().classes(
+            "w-full rounded-lg border border-red-500/45 bg-red-500/10 px-3.5 py-2.5 gap-1 nd-tls-invalid-banner"
+        ):
+            with ui.row().classes("items-center gap-1.5"):
+                ui.icon("cancel", size="16px").classes("text-red-500 shrink-0")
+                ui.label(f"Invalid {kind_title} — Profile Errored (Cannot Save)").classes(
+                    "text-xs font-bold text-red-600 dark:text-red-300"
+                )
+            ui.label(error_text).classes("text-xs text-red-600 dark:text-red-300 font-mono break-all")
+
+
+def _render_x509_info_panel(container: Any, cert_info: dict[str, Any] | None) -> None:
+    """Populate *container* with decoded X.509 certificate metadata (CN, Subject DN, Issuer DN, Validity, SANs)."""
+    container.clear()
+    if not isinstance(cert_info, dict):
+        return
+    if not cert_info.get("valid_x509"):
+        _render_tls_invalid_error_banner(
+            container,
+            "certificate",
+            str(cert_info.get("error") or "Unable to decode X.509 certificate."),
+        )
+        return
+    with container:
+        exp_state = str(cert_info.get("expiry_status") or "valid")
+        days_rem = int(cert_info.get("days_remaining") or 0)
+        if exp_state == "expired":
+            badge_txt = "Expired"
+            badge_var = "red"
+            hdr_icon = "cancel"
+            hdr_col = "text-red-500"
+        elif exp_state == "expiring_soon":
+            badge_txt = f"Expires in {days_rem}d"
+            badge_var = "amber"
+            hdr_icon = "error"
+            hdr_col = "text-amber-500"
+        else:
+            badge_txt = f"Valid ({days_rem}d left)"
+            badge_var = "emerald"
+            hdr_icon = "verified"
+            hdr_col = "text-emerald-500"
+
+        with ui.column().classes("w-full rounded-lg border border-slate-400/25 bg-slate-500/5 p-3.5 gap-2 nd-tls-cert-info"):
+            with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
+                with ui.row().classes("items-center gap-1.5"):
+                    ui.icon(hdr_icon, size="16px").classes(f"{hdr_col} shrink-0")
+                    ui.label("X.509 Certificate Information").classes("text-xs font-bold uppercase tracking-wider")
+                with ui.row().classes("items-center gap-1.5"):
+                    nd_badge(badge_txt, variant=badge_var, extra_classes="text-[11px] font-mono")
+                    if cert_info.get("public_key_algorithm"):
+                        nd_badge(str(cert_info["public_key_algorithm"]), variant="sky", extra_classes="text-[11px] font-mono")
+
+            def _kv_row(label_txt: str, value_txt: str) -> None:
+                if not value_txt:
+                    return
+                with ui.row().classes("w-full items-baseline gap-2 no-wrap text-xs"):
+                    ui.label(f"{label_txt}:").classes("w-28 shrink-0 font-semibold nd-muted")
+                    ui.label(value_txt).classes("font-mono text-[11px] break-all flex-1")
+
+            _kv_row("Common Name", str(cert_info.get("common_name") or "(none)"))
+            _kv_row("Subject DN", str(cert_info.get("subject_dn") or ""))
+            _kv_row("Issuer DN", str(cert_info.get("issuer_dn") or ""))
+            _kv_row(
+                "Validity",
+                f"{cert_info.get('not_before', '')}  →  {cert_info.get('not_after', '')}",
+            )
+            sans = cert_info.get("sans") or []
+            if sans:
+                _kv_row("SANs", ", ".join(str(x) for x in sans))
+            _kv_row(
+                "Details",
+                f"{cert_info.get('version', 'v3')} · Sig: {cert_info.get('signature_algorithm', '')} · Serial: {cert_info.get('serial_number', '')}",
+            )
+
+
+def _render_private_key_info_panel(container: Any, key_info: dict[str, Any] | None) -> None:
+    """Populate *container* with decoded PEM Private Key metadata or red invalid-key banner."""
+    container.clear()
+    if not isinstance(key_info, dict):
+        return
+    if not key_info.get("valid_key"):
+        _render_tls_invalid_error_banner(
+            container,
+            "key",
+            str(key_info.get("error") or "Unable to parse PEM private key."),
+        )
+        return
+    with container:
+        with ui.column().classes("w-full rounded-lg border border-slate-400/25 bg-slate-500/5 p-3.5 gap-2 nd-tls-key-info"):
+            with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
+                with ui.row().classes("items-center gap-1.5"):
+                    ui.icon("vpn_key", size="16px").classes("text-emerald-500 shrink-0")
+                    ui.label("TLS Private Key Information").classes("text-xs font-bold uppercase tracking-wider")
+                with ui.row().classes("items-center gap-1.5"):
+                    nd_badge("Valid Key", variant="emerald", extra_classes="text-[11px] font-mono")
+                    if key_info.get("format"):
+                        nd_badge(str(key_info["format"]), variant="sky", extra_classes="text-[11px] font-mono")
+                    if key_info.get("key_algorithm"):
+                        nd_badge(str(key_info["key_algorithm"]), variant="sky", extra_classes="text-[11px] font-mono")
+
+
 def _render_tls_fields(
     s: dict[str, Any],
+    store: RedisStore,
     server_auth_names: list[str],
     rebuild: Callable[[], None],
     refresh: Callable[[], None],
@@ -1604,6 +2047,7 @@ def _render_tls_fields(
         new_kind = e.value
         s["asset_kind"] = new_kind
         s["effective_category"] = "certificates"
+        s["cert_fetched_info"] = None
         if new_kind == "key" and s.get("cert_pem") == SAMPLE_PEM_CERT:
             s["cert_pem"] = SAMPLE_PEM_KEY
             if s.get("cert_url", "").endswith(".crt"):
@@ -1633,7 +2077,7 @@ def _render_tls_fields(
                 "url": "Source of Truth URL",
             },
             value=s.get("cert_source_mode", "inline"),
-            on_change=lambda e: (s.update({"cert_source_mode": e.value}), rebuild(), refresh()),
+            on_change=lambda e: (s.update({"cert_source_mode": e.value, "cert_fetched_info": None}), rebuild(), refresh()),
         ).props("dense no-caps unelevated toggle-color=primary").tooltip(
             "Paste PEM-encoded certificate/key text directly or fetch from a remote HTTP(S) Source-of-Truth URL."
         )
@@ -1647,13 +2091,61 @@ def _render_tls_fields(
     )
 
     with ui.column().classes("w-full nd-subcard p-4 gap-3"):
+        is_key_asset = s.get("asset_kind") == "key"
         if s.get("cert_source_mode", "inline") == "url":
+            sot_info_box: Any = None
+
+            def _fetch_and_inspect_sot() -> None:
+                valid_field = "valid_key" if s.get("asset_kind") == "key" else "valid_x509"
+                try:
+                    fetched_pem = fetch_sot_text(
+                        url=str(s.get("cert_url") or ""),
+                        store=store,
+                        server_auth_profile=str(s.get("cert_server_auth") or ""),
+                    )
+                    parsed = (
+                        inspect_pem_private_key(fetched_pem)
+                        if s.get("asset_kind") == "key"
+                        else inspect_pem_certificate(fetched_pem)
+                    )
+                except Exception as exc:
+                    parsed = {
+                        valid_field: False,
+                        "error": f"Failed to fetch PEM from Source of Truth URL: {exc}",
+                    }
+                s["cert_fetched_info"] = parsed
+                if sot_info_box is not None:
+                    if s.get("asset_kind") == "key":
+                        _render_private_key_info_panel(sot_info_box, parsed)
+                    else:
+                        _render_x509_info_panel(sot_info_box, parsed)
+                refresh()
+                if parsed.get(valid_field):
+                    if s.get("asset_kind") == "key":
+                        ui.notify(
+                            f"Fetched valid {parsed.get('format', 'PEM')} private key ({parsed.get('key_algorithm', '')})",
+                            type="positive",
+                        )
+                    else:
+                        ui.notify(
+                            f"Fetched X.509 certificate (CN={parsed.get('common_name') or 'n/a'})",
+                            type="positive",
+                        )
+                else:
+                    ui.notify(str(parsed.get("error") or "Invalid PEM"), type="negative")
+
             with ui.row().classes("w-full items-center gap-3 flex-wrap"):
                 ui.input(
                     "Source of Truth URL (http:// or https://) *",
-                    placeholder="https://gitops.example.com/certs/edge.crt",
+                    placeholder="https://gitops.example.com/certs/edge.key"
+                    if is_key_asset
+                    else "https://gitops.example.com/certs/edge.crt",
                     value=s.get("cert_url", ""),
-                    on_change=lambda e: (s.update({"cert_url": e.value}), refresh()),
+                    on_change=lambda e: (
+                        s.update({"cert_url": e.value, "cert_fetched_info": None}),
+                        sot_info_box.clear() if sot_info_box is not None else None,
+                        refresh(),
+                    ),
                 ).props("outlined dense").classes("flex-1 min-w-[240px]").tooltip(
                     "HTTP(S) URL returning the PEM-encoded certificate or private key (e.g. https://vault.example.com/pki/edge.crt)."
                 )
@@ -1661,12 +2153,41 @@ def _render_tls_fields(
                     options=auth_opts,
                     label="Upstream / SoT Authentication Profile",
                     value=s.get("cert_server_auth", "") if s.get("cert_server_auth", "") in auth_opts else "",
-                    on_change=lambda e: (s.update({"cert_server_auth": e.value or ""}), refresh()),
+                    on_change=lambda e: (
+                        s.update({"cert_server_auth": e.value or "", "cert_fetched_info": None}),
+                        sot_info_box.clear() if sot_info_box is not None else None,
+                        refresh(),
+                    ),
                 ).props("outlined dense").classes("w-72").tooltip(
                     "Optional Upstream/SoT authentication profile from Redis used to authenticate requests to the certificate/key URL."
                 )
+                ui.button(
+                    "Fetch & Inspect Key" if is_key_asset else "Fetch & Inspect Cert",
+                    icon="cloud_download",
+                    on_click=_fetch_and_inspect_sot,
+                ).props("outline dense no-caps color=primary").classes("px-3").tooltip(
+                    "Fetch the remote PEM from the Source-of-Truth URL and validate/inspect its structure."
+                )
+
+            sot_info_box = ui.column().classes("w-full")
+            if isinstance(s.get("cert_fetched_info"), dict):
+                if is_key_asset:
+                    _render_private_key_info_panel(sot_info_box, s["cert_fetched_info"])
+                else:
+                    _render_x509_info_panel(sot_info_box, s["cert_fetched_info"])
         else:
-            sample_pem = SAMPLE_PEM_CERT if s["asset_kind"] == "certificate" else SAMPLE_PEM_KEY
+            sample_pem = SAMPLE_PEM_KEY if is_key_asset else SAMPLE_PEM_CERT
+            inline_info_box: Any = None
+
+            def _on_pem_change(new_pem: str) -> None:
+                s["cert_pem"] = new_pem
+                if inline_info_box is not None:
+                    if s.get("asset_kind") == "key":
+                        _render_private_key_info_panel(inline_info_box, inspect_pem_private_key(new_pem))
+                    else:
+                        _render_x509_info_panel(inline_info_box, inspect_pem_certificate(new_pem))
+                refresh()
+
             with ui.row().classes("w-full items-center justify-between"):
                 ui.label("Paste PEM-encoded certificate or private key (automatically Base64-encoded)").classes(
                     "text-xs nd-muted"
@@ -1679,10 +2200,16 @@ def _render_tls_fields(
             ui.textarea(
                 "PEM Certificate / Private Key *",
                 value=s.get("cert_pem", sample_pem),
-                on_change=lambda e: (s.update({"cert_pem": e.value}), refresh()),
+                on_change=lambda e: _on_pem_change(str(e.value or "")),
             ).props("outlined dense rows=6").classes("w-full font-mono text-xs").tooltip(
                 "PEM block starting with '-----BEGIN CERTIFICATE-----' or '-----BEGIN PRIVATE KEY-----' (auto Base64-encoded in declaration)."
             )
+            inline_info_box = ui.column().classes("w-full")
+            cur_pem = str(s.get("cert_pem") or "")
+            if is_key_asset:
+                _render_private_key_info_panel(inline_info_box, inspect_pem_private_key(cur_pem))
+            else:
+                _render_x509_info_panel(inline_info_box, inspect_pem_certificate(cur_pem))
 
 
 def _render_cache_fields(s: dict[str, Any], refresh: Callable[[], None]) -> None:
@@ -1904,3 +2431,241 @@ def _render_logging_fields(s: dict[str, Any], rebuild: Callable[[], None], refre
                 ).props("outlined dense").classes("w-44").tooltip(
                     "Minimum severity level written to error_log (from most verbose 'debug' / 'info' / 'warn' to 'error' / 'crit' / 'emerg')."
                 )
+
+
+def _render_njs_fields(
+    s: dict[str, Any],
+    store: RedisStore,
+    server_auth_names: list[str],
+    is_dark_getter: Callable[[], bool],
+    register_editor: Callable[[Any], None],
+    rebuild: Callable[[], None],
+    refresh: Callable[[], None],
+) -> None:
+    auth_opts = {"": "(None - Public URL)"} | {a: a for a in server_auth_names}
+
+    async def _handle_njs_upload(e: events.UploadEventArguments) -> None:
+        text = await e.file.text()
+        s["njs_source_mode"] = "inline"
+        s["njs_code"] = text
+        s["njs_check_result"] = None
+        rebuild()
+        refresh()
+
+    with ui.row().classes("w-full items-center justify-between gap-3 flex-wrap"):
+        ui.input(
+            "njs Profile Name * (alphanumeric, '-', '_')",
+            placeholder="njs_edge_handlers",
+            value=s["name"],
+            on_change=lambda e: (s.update({"name": e.value}), refresh()),
+        ).props("outlined dense").classes("flex-1 min-w-[220px]").tooltip(
+            "Unique NGINX JavaScript module identifier imported via 'js_import' and referenced by HTTP, Server, and Location njs hooks (e.g. njs_set_variable)."
+        )
+        ui.toggle(
+            {
+                "inline": "Inline JavaScript",
+                "url": "Source of Truth URL",
+            },
+            value=s.get("njs_source_mode", "inline"),
+            on_change=lambda e: (s.update({"njs_source_mode": e.value}), rebuild(), refresh()),
+        ).props("dense no-caps unelevated toggle-color=primary").tooltip(
+            "Author or upload an ES module (.js) directly (auto Base64-encoded) or fetch it from an HTTP(S) Source-of-Truth URL."
+        )
+
+    with ui.column().classes("w-full nd-subcard p-4 gap-3"):
+        if s.get("njs_source_mode", "inline") == "url":
+            with ui.row().classes("w-full items-center gap-3 flex-wrap"):
+                ui.input(
+                    "Source of Truth JavaScript URL (http:// or https://) *",
+                    placeholder="https://gitops.example.com/njs/edge_handlers.js",
+                    value=s.get("njs_url", ""),
+                    on_change=lambda e: (s.update({"njs_url": e.value}), refresh()),
+                ).props("outlined dense").classes("flex-1 min-w-[240px]").tooltip(
+                    "HTTP(S) URL returning the NGINX JavaScript (.js) module file (e.g. https://gitops.example.com/njs/edge_handlers.js)."
+                )
+                ui.select(
+                    options=auth_opts,
+                    label="Upstream / SoT Authentication Profile",
+                    value=s.get("njs_server_auth", "") if s.get("njs_server_auth", "") in auth_opts else "",
+                    on_change=lambda e: (s.update({"njs_server_auth": e.value or ""}), refresh()),
+                ).props("outlined dense").classes("w-72").tooltip(
+                    "Optional Upstream/SoT authentication profile from Redis used by NGINX Declarative API to fetch the remote JavaScript URL."
+                )
+        else:
+            with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
+                ui.label(
+                    "Write or upload an NGINX JavaScript ES module (`export default { fnName };` — drag bottom-right corner to resize vertically)"
+                ).classes("text-xs nd-muted")
+                ui.button(
+                    "Load Sample njs",
+                    icon="auto_fix_high",
+                    on_click=lambda: (
+                        s.update({"njs_code": SAMPLE_NJS_CODE, "njs_check_result": None}),
+                        rebuild(),
+                        refresh(),
+                    ),
+                ).props("flat dense no-caps size=xs color=primary").tooltip(
+                    "Reset editor to a sample njs ES module exporting njsSetVariable and njsSetContent."
+                )
+
+            ui.upload(
+                label="Drop or select .js / .mjs file to import",
+                auto_upload=True,
+                max_files=1,
+                on_upload=_handle_njs_upload,
+            ).props("flat bordered accept=.js,.mjs").classes("w-full").tooltip(
+                "Upload a local NGINX JavaScript (.js or .mjs) module file into the inline editor."
+            )
+
+            with ui.element("div").classes("w-full nd-code-box-resizable").tooltip(
+                "NGINX JavaScript (njs) ES module source code (vertically resizable — drag bottom-right corner); auto Base64-encoded in declaration."
+            ):
+                njs_cm = ui.codemirror(
+                    value=s.get("njs_code", SAMPLE_NJS_CODE),
+                    language="JavaScript",
+                    theme=cm_theme(is_dark_getter()),
+                    on_change=lambda e: (s.update({"njs_code": e.value}), refresh()),
+                ).classes("w-full text-xs")
+                register_editor(njs_cm)
+
+    # ---------------- njs CLI Source Check & Troubleshooting Panel ----------------
+    with ui.column().classes("w-full nd-subcard p-4 gap-3"):
+        with ui.row().classes("w-full items-center justify-between gap-3 flex-wrap"):
+            with ui.column().classes("gap-0.5"):
+                ui.label("Debug & Troubleshoot with njs CLI").classes(
+                    "text-xs font-bold uppercase tracking-wider text-emerald-500"
+                )
+                ui.label(
+                    "Compile, syntax-check, inspect exported handlers, and evaluate test calls using the standalone NGINX JavaScript CLI (nginx.org/en/docs/njs/cli.html)."
+                ).classes("text-[11px] nd-muted leading-snug")
+
+            ui.button(
+                "Check with njs CLI",
+                icon="terminal",
+                on_click=lambda: _run_njs_cli_check(),
+            ).props("outline dense no-caps color=primary").classes("px-3").tooltip(
+                "Validate JavaScript syntax, ES module exports, and optional test expression via the standalone njs CLI."
+            )
+
+        with ui.row().classes("w-full items-center gap-3 flex-wrap"):
+            ui.input(
+                "Test Expression (optional, 'mod' = default export)",
+                placeholder="mod.njsSetVariable({ uri: '/v1/pets' })",
+                value=s.get("njs_test_expr", ""),
+                on_change=lambda e: s.update({"njs_test_expr": e.value}),
+            ).props("outlined dense").classes("flex-1 min-w-[240px] font-mono text-xs").tooltip(
+                "Optional JavaScript expression evaluated against your module's default export 'mod' using a mocked NGINX request object (e.g. mod.njsSetVariable({ uri: '/test' }))."
+            )
+            ui.checkbox(
+                "Disassemble Bytecode (-d)",
+                value=bool(s.get("njs_disassemble", False)),
+                on_change=lambda e: s.update({"njs_disassemble": bool(e.value)}),
+            ).tooltip("Pass '-d' to the njs CLI to output disassembled VM bytecode for deep troubleshooting.")
+
+        diag_container = ui.column().classes("w-full gap-2")
+
+        def _render_diag_result() -> None:
+            diag_container.clear()
+            res = s.get("njs_check_result")
+            if not isinstance(res, dict):
+                return
+            with diag_container:
+                cli_ok = bool(res.get("cli_available"))
+                is_valid = bool(res.get("valid"))
+                status_text = (
+                    "njs Check Passed"
+                    if is_valid
+                    else ("njs Check Failed" if cli_ok else "njs CLI Unavailable")
+                )
+                status_variant = "emerald" if is_valid else ("red" if cli_ok else "amber")
+
+                with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
+                    with ui.row().classes("items-center gap-2 flex-wrap"):
+                        nd_badge(status_text, variant=status_variant, extra_classes="text-xs")
+                        if res.get("njs_version"):
+                            nd_badge(
+                                f"njs {res['njs_version']}",
+                                variant="sky",
+                                extra_classes="text-[11px] font-mono",
+                            )
+                        if res.get("exit_code") is not None:
+                            nd_badge(
+                                f"exit {res['exit_code']} · {res.get('duration_ms', 0)}ms",
+                                variant="neutral",
+                                extra_classes="text-[11px] font-mono",
+                            )
+                    if res.get("command"):
+                        ui.label(f"$ {res['command']}").classes("text-[11px] font-mono nd-muted")
+
+                if is_valid:
+                    exports = res.get("exports") or []
+                    with ui.row().classes("w-full items-center gap-1.5 flex-wrap"):
+                        ui.label("Exported handlers:").classes("text-xs font-semibold nd-muted")
+                        if exports:
+                            for fn_name in exports:
+                                nd_badge(fn_name, variant="sky", extra_classes="text-[11px] font-mono")
+                        else:
+                            ui.label("None detected (export handlers via `export default { fnName };`)").classes(
+                                "text-xs text-amber-500"
+                            )
+
+                if res.get("expression_output"):
+                    with ui.column().classes("w-full gap-1"):
+                        ui.label("Expression Output:").classes("text-xs font-semibold text-emerald-500")
+                        ui.code(str(res["expression_output"]), language="text").classes("w-full text-xs")
+
+                combined_io = "\n".join(
+                    part for part in (str(res.get("stderr") or "").strip(), str(res.get("stdout") or "").strip()) if part
+                )
+                if combined_io:
+                    with ui.column().classes("w-full gap-1"):
+                        lbl_txt = "Diagnostic / Console Output:" if is_valid else "njs CLI Error Details:"
+                        lbl_cls = "text-xs font-semibold nd-muted" if is_valid else "text-xs font-semibold text-red-400"
+                        ui.label(lbl_txt).classes(lbl_cls)
+                        ui.code(combined_io, language="text").classes("w-full text-xs max-h-60 overflow-auto")
+
+        def _run_njs_cli_check() -> None:
+            try:
+                if s.get("njs_source_mode") == "url":
+                    js_source = fetch_sot_text(
+                        url=str(s.get("njs_url") or ""),
+                        store=store,
+                        server_auth_profile=str(s.get("njs_server_auth") or ""),
+                    )
+                else:
+                    js_source = str(s.get("njs_code") or "")
+
+                res = check_njs_source(
+                    code=js_source,
+                    profile_name=str(s.get("name") or "module"),
+                    disassemble=bool(s.get("njs_disassemble", False)),
+                    expression=str(s.get("njs_test_expr") or ""),
+                    njs_bin=store.settings.njs_bin,
+                )
+                s["njs_check_result"] = res
+                _render_diag_result()
+
+                if res.get("valid"):
+                    exp_list = ", ".join(res.get("exports") or []) or "no default exports"
+                    ui.notify(f"njs CLI check passed ({exp_list})", type="positive")
+                elif not res.get("cli_available"):
+                    ui.notify("njs CLI binary not found on host PATH.", type="warning")
+                else:
+                    ui.notify("njs CLI reported syntax or runtime errors.", type="negative")
+            except Exception as exc:
+                s["njs_check_result"] = {
+                    "valid": False,
+                    "cli_available": True,
+                    "njs_version": None,
+                    "command": "njs",
+                    "exit_code": 1,
+                    "stdout": "",
+                    "stderr": str(exc),
+                    "exports": [],
+                    "expression_output": "",
+                    "duration_ms": 0.0,
+                }
+                _render_diag_result()
+                ui.notify(format_ui_error(exc), type="negative")
+
+        _render_diag_result()

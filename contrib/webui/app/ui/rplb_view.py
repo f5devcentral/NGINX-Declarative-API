@@ -9,11 +9,19 @@ from nicegui import ui
 
 from app.builder import build_reverse_proxy_declaration
 from app.store import RedisStore
+from app.ui.deployment_graph import (
+    collect_deployment_invalid_details,
+    render_deployment_graph_workspace,
+)
 from app.ui.theme import (
     LiveJsonPanel,
     format_ui_error,
+    get_clone_counters,
     nd_badge,
+    next_clone_name,
     page_title_bar,
+    render_invalid_diagnostics_banner,
+    render_njs_hooks_editor,
     render_saved_redis_sidebar,
     render_tls_listener_fields,
     select_opts_with_value,
@@ -25,6 +33,7 @@ def default_rplb_state() -> dict[str, Any]:
         "deployment_id": "",
         "deployment_name": "",
         "deployment_description": "",
+        "http_njs": [],
         "http_upstreams": [
             {
                 "name": "app_backend_pool",
@@ -86,6 +95,7 @@ def default_rplb_state() -> dict[str, Any]:
                     "error_destination": "",
                     "error_level": "info",
                 },
+                "njs": [],
                 "locations": [
                     {
                         "uri": "/",
@@ -111,6 +121,7 @@ def default_rplb_state() -> dict[str, Any]:
                             "enabled": False,
                             "policy": "",
                         },
+                        "njs": [],
                         "headers": {
                             "to_server_set": [{"name": "X-Forwarded-Proto", "value": "$scheme"}],
                             "to_server_delete": [],
@@ -150,10 +161,12 @@ def render_rplb_view(
         saved_container = ui.column().classes("w-full gap-2")
 
     has_initial = bool(initial_deployment and initial_deployment.get("use_case") == "reverse_proxy")
-    view_mode: dict[str, bool] = {"open": has_initial}
+    view_mode: dict[str, Any] = {"open": has_initial, "graph": False}
+    graph_state: dict[str, Any] = {"selected_node": None, "direction": "lr"}
     right_pane = ui.column().classes("w-full gap-4")
     shell_refs: dict[str, Any] = {
         "mounted": False,
+        "mode": "builder",
         "form_col": None,
         "preview": None,
         "actions_row": None,
@@ -165,6 +178,14 @@ def render_rplb_view(
             return
         row.clear()
         with row:
+            if state.get("deployment_id") and not view_mode.get("graph"):
+                ui.button(
+                    "Layout Graph",
+                    icon="account_tree",
+                    on_click=lambda: _switch_to_graph_mode(),
+                ).props("outline no-caps dense color=secondary").tooltip(
+                    "Open interactive Mermaid-style Deployment Layout Graph"
+                )
             if state.get("deployment_id"):
                 ui.button(
                     "Save as Copy",
@@ -181,12 +202,67 @@ def render_rplb_view(
         shell_refs["actions_row"] = ui.row().classes("items-center gap-2")
         _rebuild_actions()
 
+    def _render_embedded_deployment_editor(host_col: Any) -> None:
+        with host_col:
+            with ui.card().classes("nd-card w-full px-5 py-3"):
+                with ui.row().classes("w-full items-center justify-between gap-3 flex-wrap"):
+                    with ui.row().classes("items-center gap-2"):
+                        ui.icon("alt_route", size="18px").classes("text-emerald-500")
+                        ui.label(
+                            f"Edit Reverse Proxy / LB Deployment: {state.get('deployment_name') or 'Untitled'}"
+                        ).classes("text-sm font-bold")
+                    _render_actions()
+            with ui.row().classes("w-full items-start gap-5 no-wrap max-xl:flex-wrap"):
+                with ui.column().classes("flex-1 min-w-[340px] gap-4"):
+                    shell_refs["form_col"] = ui.column().classes("w-full gap-4")
+                with ui.column().classes("w-[380px] 2xl:w-[440px] max-xl:w-full shrink-0"):
+                    shell_refs["preview"] = LiveJsonPanel(
+                        title="Live Declaration JSON",
+                        is_dark_getter=is_dark_getter,
+                        register_editor=register_editor,
+                        height_class="h-[560px]",
+                    )
+        _rebuild_form()
+        _refresh_preview()
+
+    def _mount_graph_pane() -> None:
+        shell_refs.update({"mounted": True, "mode": "graph", "form_col": None, "preview": None, "actions_row": None})
+        cur_rec = store.get_deployment(state["deployment_id"]) if state.get("deployment_id") else None
+        render_deployment_graph_workspace(
+            container=right_pane,
+            use_case="reverse_proxy",
+            deployment_name=str(state.get("deployment_name") or ""),
+            deployment_record=cur_rec,
+            ui_state=state,
+            store=store,
+            graph_state=graph_state,
+            on_switch_to_builder=lambda: (
+                view_mode.update({"open": True, "graph": False}),
+                _rebuild_form(),
+                _rebuild_actions(),
+                _refresh_preview(),
+            ),
+            render_deployment_editor_into=_render_embedded_deployment_editor,
+            on_data_changed=on_data_changed,
+            on_graph_profile_saved=lambda: _rebuild_saved_list(),
+            is_dark_getter=is_dark_getter,
+            register_editor=register_editor,
+        )
+
+    def _switch_to_graph_mode() -> None:
+        view_mode.update({"open": True, "graph": True})
+        graph_state["selected_node"] = None
+        _rebuild_saved_list()
+        _mount_graph_pane()
+
     def _ensure_right_pane() -> bool:
         if not view_mode["open"]:
             right_pane.clear()
-            shell_refs.update({"mounted": False, "form_col": None, "preview": None, "actions_row": None})
+            shell_refs.update({"mounted": False, "mode": "builder", "form_col": None, "preview": None, "actions_row": None})
             return False
-        if not shell_refs["mounted"]:
+        if view_mode.get("graph"):
+            return shell_refs.get("form_col") is not None or shell_refs.get("preview") is not None
+        if not shell_refs["mounted"] or shell_refs.get("mode") != "builder":
             right_pane.clear()
             with right_pane:
                 page_title_bar(
@@ -206,19 +282,19 @@ def render_rplb_view(
                             height_class="h-[560px]",
                         )
             shell_refs["mounted"] = True
+            shell_refs["mode"] = "builder"
         return True
 
     def _on_add() -> None:
         state.clear()
         state.update(default_rplb_state())
-        view_mode["open"] = True
+        view_mode.update({"open": True, "graph": False})
         _rebuild_saved_list()
         _rebuild_form()
         _rebuild_actions()
         _refresh_preview()
 
-    def _load_saved_deployment(rec: dict[str, Any]) -> None:
-        fresh = store.get_deployment(rec["id"]) or rec
+    def _populate_state_from_deployment(fresh: dict[str, Any]) -> None:
         state.clear()
         state.update(default_rplb_state())
         saved_ui = copy.deepcopy(fresh.get("ui_state") or {})
@@ -228,7 +304,42 @@ def render_rplb_view(
         state["deployment_id"] = fresh["id"]
         state["deployment_name"] = fresh.get("name", state["deployment_name"])
         state["deployment_description"] = fresh.get("description", "")
-        view_mode["open"] = True
+
+    def _load_saved_deployment(rec: dict[str, Any]) -> None:
+        fresh = store.get_deployment(rec["id"]) or rec
+        _populate_state_from_deployment(fresh)
+        view_mode.update({"open": True, "graph": False})
+        _rebuild_saved_list()
+        _rebuild_form()
+        _rebuild_actions()
+        _refresh_preview()
+
+    def _open_saved_deployment_graph(rec: dict[str, Any]) -> None:
+        fresh = store.get_deployment(rec["id"]) or rec
+        _populate_state_from_deployment(fresh)
+        view_mode.update({"open": True, "graph": True})
+        graph_state["selected_node"] = None
+        _rebuild_saved_list()
+        _mount_graph_pane()
+
+    def _clone_saved_deployment(rec: dict[str, Any]) -> None:
+        fresh = store.get_deployment(rec["id"]) or rec
+        state.clear()
+        state.update(default_rplb_state())
+        saved_ui = copy.deepcopy(fresh.get("ui_state") or {})
+        for k, v in saved_ui.items():
+            if k not in ("layer4_upstreams", "layer4_servers"):
+                state[k] = v
+        existing_names = [it.get("name", "") for it in store.list_deployments("reverse_proxy")]
+        state["deployment_id"] = ""
+        state["deployment_name"] = next_clone_name(
+            fresh.get("name", state["deployment_name"]),
+            existing_names=existing_names,
+            counters=get_clone_counters(saved_container),
+            counter_key=f"rplb:{fresh['id']}",
+        )
+        state["deployment_description"] = fresh.get("description", "")
+        view_mode.update({"open": True, "graph": False})
         _rebuild_saved_list()
         _rebuild_form()
         _rebuild_actions()
@@ -238,11 +349,11 @@ def render_rplb_view(
         store.delete_deployment(did)
         if state.get("deployment_id") == did:
             state["deployment_id"] = ""
-            view_mode["open"] = False
+            view_mode.update({"open": False, "graph": False})
             _ensure_right_pane()
         ui.notify("Reverse Proxy / LB deployment deleted from Redis.", type="info")
         _rebuild_saved_list()
-        if view_mode["open"]:
+        if view_mode["open"] and not view_mode.get("graph"):
             _rebuild_actions()
             _rebuild_form()
             _refresh_preview()
@@ -270,9 +381,12 @@ def render_rplb_view(
             verb = "Updated" if is_update else "Saved"
             ui.notify(f"{verb} Reverse Proxy / LB '{saved['name']}' (ID: {saved['id'][:8]}...)", type="positive")
             _rebuild_saved_list()
-            _rebuild_form()
-            _rebuild_actions()
-            _refresh_preview()
+            if view_mode.get("graph"):
+                _mount_graph_pane()
+            else:
+                _rebuild_form()
+                _rebuild_actions()
+                _refresh_preview()
             on_data_changed()
             on_saved(saved["id"])
         except Exception as exc:
@@ -288,8 +402,21 @@ def render_rplb_view(
                 error_message=str(exc),
                 on_add=_on_add,
                 add_tooltip="Add a new Reverse Proxy / LB Deployment",
+                show_validity_filter=True,
             )
             return
+
+        def _deployment_delete_impact(rec: dict[str, Any]) -> dict[str, Any] | None:
+            comps = store.find_compositions_using_deployment(rec["id"])
+            if not comps:
+                return None
+            return {
+                "warning_message": (
+                    f"Deployment '{rec['name']}' is referenced by {len(comps)} Full Composer entry/entries. "
+                    "If this deployment is removed, all referencing Full Composer entries below will become invalid:"
+                ),
+                "dependents": [{"name": c["name"], "badge": "Full"} for c in comps],
+            }
 
         entries: list[dict[str, Any]] = []
         for item in items:
@@ -300,10 +427,17 @@ def render_rplb_view(
                     "type_badge": "LB / RP",
                     "type_variant": "sky",
                     "is_selected": view_mode["open"] and item["id"] == state.get("deployment_id"),
+                    "is_invalid": bool(item.get("invalid")),
+                    "invalid_reasons": list(item.get("invalid_reasons") or []),
                     "on_select": lambda r=item: _load_saved_deployment(r),
+                    "on_graph": lambda r=item: _open_saved_deployment_graph(r),
+                    "graph_tooltip": "Open deployment layout graph",
+                    "on_clone": lambda r=item: _clone_saved_deployment(r),
+                    "clone_tooltip": "Clone Deployment",
                     "copy_endpoint": f"/api/v1/deployments/{item['id']}/declaration",
                     "delete_kind_label": "Reverse Proxy / LB deployment",
                     "on_delete": lambda did=item["id"]: _delete_saved_deployment(did),
+                    "get_delete_impact": lambda r=item: _deployment_delete_impact(r),
                 }
             )
 
@@ -314,6 +448,7 @@ def render_rplb_view(
             empty_message="No Reverse Proxy / LB deployments stored in Redis yet. Click Add above to create one.",
             on_add=_on_add,
             add_tooltip="Add a new Reverse Proxy / LB Deployment",
+            show_validity_filter=True,
         )
 
     def _refresh_preview() -> None:
@@ -387,9 +522,10 @@ def render_rplb_view(
             key_names = [p["name"] for p in all_certs if p.get("subtype") == "key"]
             cache_names = [p["name"] for p in store.list_profiles("cache")]
             http_log_names = [p["name"] for p in store.list_profiles("logging") if p.get("subtype") != "stream"]
+            njs_names = [p["name"] for p in store.list_profiles("njs")]
         except Exception:
             client_auth_names = mtls_auth_names = server_auth_names = authz_names = rl_names = []
-            resolver_names = waf_policy_names = cert_names = key_names = cache_names = http_log_names = []
+            resolver_names = waf_policy_names = cert_names = key_names = cache_names = http_log_names = njs_names = []
 
         res_opts = {"": "(None)"} | {r: r for r in resolver_names}
         log_opts = {"": "(None)"} | {lp: lp for lp in http_log_names}
@@ -398,7 +534,14 @@ def render_rplb_view(
             [f"http://{n}" for n in http_pool_names] + [f"https://{n}" for n in http_pool_names]
         )
 
+        cur_dep_rec = store.get_deployment(state["deployment_id"]) if state.get("deployment_id") else None
+
         with form_col:
+            if cur_dep_rec and cur_dep_rec.get("invalid"):
+                render_invalid_diagnostics_banner(
+                    "Reverse Proxy / LB Deployment",
+                    collect_deployment_invalid_details(cur_dep_rec, state, "reverse_proxy", store),
+                )
             # Metadata Bar
             with ui.card().classes("nd-card w-full p-5 gap-3"):
                 with ui.row().classes("w-full items-center justify-between"):
@@ -712,6 +855,21 @@ def render_rplb_view(
 
                             _render_srv_tls()
 
+                            with ui.expansion(
+                                "Server NGINX JavaScript (njs) Hooks (js_set, js_preload_object)",
+                                icon="code",
+                                value=bool(srv.get("njs")),
+                            ).classes("w-full text-xs"):
+                                with ui.column().classes("w-full pt-2"):
+                                    render_njs_hooks_editor(
+                                        hooks_list=srv.setdefault("njs", []),
+                                        scope="server",
+                                        njs_profile_names=njs_names,
+                                        on_change=_refresh_preview,
+                                        heading="Server-Level njs Hooks (servers[].njs)",
+                                        add_label="Add Server Hook",
+                                    )
+
                             # Locations inside Server
                             ui.separator()
                             with ui.row().classes("w-full items-center justify-between"):
@@ -736,6 +894,7 @@ def render_rplb_view(
                                                 "cache_profile": "",
                                                 "log_profile": "",
                                                 "waf": {"enabled": False, "policy": ""},
+                                                "njs": [],
                                                 "headers": {
                                                     "to_server_set": [],
                                                     "to_server_delete": [],
@@ -1000,6 +1159,30 @@ def render_rplb_view(
                                                             _refresh_preview(),
                                                         ),
                                                     ).props("flat dense round size=xs color=negative")
+
+                                            ui.separator()
+                                            render_njs_hooks_editor(
+                                                hooks_list=loc.setdefault("njs", []),
+                                                scope="location",
+                                                njs_profile_names=njs_names,
+                                                on_change=_refresh_preview,
+                                                heading="Location NGINX JavaScript (njs) Hooks (locations[].njs)",
+                                                add_label="Add Location Hook",
+                                            )
+
+                # ---------------- GLOBAL HTTP NGINX JAVASCRIPT (njs) ----------------
+                with ui.card().classes("nd-card w-full p-5 gap-3"):
+                    ui.label("3. Global HTTP NGINX JavaScript (njs) Hooks").classes(
+                        "text-sm font-bold uppercase tracking-wider text-emerald-500"
+                    )
+                    render_njs_hooks_editor(
+                        hooks_list=state.setdefault("http_njs", []),
+                        scope="http",
+                        njs_profile_names=njs_names,
+                        on_change=_refresh_preview,
+                        heading="HTTP Context Hooks (http.njs — js_set, js_preload_object)",
+                        add_label="Add HTTP Hook",
+                    )
 
             with ui.row().classes("w-full items-center justify-end gap-2 pt-1"):
                 if state.get("deployment_id"):

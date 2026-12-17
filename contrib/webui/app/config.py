@@ -36,6 +36,7 @@ class Settings:
 
     storage_secret: str = os.getenv("WEBUI_STORAGE_SECRET", "ndapi-ui-v2-session-secret")
     default_dark_mode: bool = _env_bool("WEBUI_DEFAULT_DARK", True)
+    njs_bin: str = os.getenv("NJS_BIN", "")
 
 
 def get_settings() -> Settings:
@@ -55,4 +56,5 @@ def get_settings() -> Settings:
         ),
         storage_secret=os.getenv("WEBUI_STORAGE_SECRET", "ndapi-ui-v2-session-secret"),
         default_dark_mode=_env_bool("WEBUI_DEFAULT_DARK", True),
+        njs_bin=os.getenv("NJS_BIN", ""),
     )

@@ -46,10 +46,10 @@ NAV_GROUPS: list[tuple[str, str, list[dict[str, str]]]] = [
                 "tooltip": "Manage reusable JWT claim validation and RBAC authorization profiles (e.g. roles, scopes, HTTP 401/403).",
             },
             {
-                "key": "prof_rate_limit",
-                "label": "Rate Limiting",
-                "icon": "speed",
-                "tooltip": "Manage reusable NGINX request rate-limiting shared memory zones (e.g. 100r/s per client IP or API key).",
+                "key": "prof_cache",
+                "label": "Cache Profiles",
+                "icon": "cached",
+                "tooltip": "Manage reusable NGINX HTTP response cache zones attachable to API Gateways, virtual servers, and locations.",
             },
             {
                 "key": "prof_resolvers",
@@ -58,10 +58,22 @@ NAV_GROUPS: list[tuple[str, str, list[dict[str, str]]]] = [
                 "tooltip": "Manage reusable dynamic DNS resolver profiles for HTTP servers, API Gateways, upstreams, and stream listeners.",
             },
             {
-                "key": "prof_waf",
-                "label": "WAF Policies",
-                "icon": "shield",
-                "tooltip": "Manage reusable F5 App Protect WAF security policies and WAF event log profiles from inline JSON or Source-of-Truth URLs.",
+                "key": "prof_logging",
+                "label": "Log Profiles",
+                "icon": "subject",
+                "tooltip": "Manage reusable access and error logging profiles (with optional custom log_format) for HTTP and Stream TCP/UDP servers.",
+            },
+            {
+                "key": "prof_njs",
+                "label": "NGINX JavaScript",
+                "icon": "code",
+                "tooltip": "Manage reusable NGINX JavaScript (njs) ES modules from inline code or Source-of-Truth URLs for HTTP, Server, and Location hooks.",
+            },
+            {
+                "key": "prof_rate_limit",
+                "label": "Rate Limiting",
+                "icon": "speed",
+                "tooltip": "Manage reusable NGINX request rate-limiting shared memory zones (e.g. 100r/s per client IP or API key).",
             },
             {
                 "key": "prof_certificates",
@@ -70,16 +82,10 @@ NAV_GROUPS: list[tuple[str, str, list[dict[str, str]]]] = [
                 "tooltip": "Manage reusable X.509 certificates, CA bundles, and private keys from pasted PEM or Source-of-Truth URLs.",
             },
             {
-                "key": "prof_cache",
-                "label": "Cache Profiles",
-                "icon": "cached",
-                "tooltip": "Manage reusable NGINX HTTP response cache zones attachable to API Gateways, virtual servers, and locations.",
-            },
-            {
-                "key": "prof_logging",
-                "label": "Log Profiles",
-                "icon": "subject",
-                "tooltip": "Manage reusable access and error logging profiles (with optional custom log_format) for HTTP and Stream TCP/UDP servers.",
+                "key": "prof_waf",
+                "label": "WAF Policies",
+                "icon": "shield",
+                "tooltip": "Manage reusable F5 App Protect WAF security policies and WAF event log profiles from inline JSON or Source-of-Truth URLs.",
             },
         ],
     ),
@@ -144,6 +150,8 @@ def mount_spa_page(store: RedisStore) -> None:
         active_editors: list[Any] = []
         nav_buttons: dict[str, ui.button] = {}
         nav_badges: dict[str, ui.badge] = {}
+        nav_invalid_badges: dict[str, ui.badge] = {}
+        tls_nav_icons: dict[str, Any] = {"expired": None, "expiring": None}
 
         def _register_editor(ed: Any) -> None:
             active_editors.append(ed)
@@ -250,6 +258,7 @@ def mount_spa_page(store: RedisStore) -> None:
                 "prof_certificates": by_cat.get("certificates", 0),
                 "prof_cache": by_cat.get("cache", 0),
                 "prof_logging": by_cat.get("logging", 0),
+                "prof_njs": by_cat.get("njs", 0),
                 "apigw": counts.get("deployments_api_gateway", 0),
                 "rplb": counts.get("deployments_reverse_proxy", 0),
                 "stream": counts.get("deployments_stream", 0),
@@ -260,6 +269,25 @@ def mount_spa_page(store: RedisStore) -> None:
                 bdg.set_text(str(val))
                 set_nd_badge_variant(bdg, "emerald" if val > 0 else "neutral")
 
+            invalid_badge_counts = {
+                "apigw": counts.get("deployments_api_gateway_invalid", 0),
+                "rplb": counts.get("deployments_reverse_proxy_invalid", 0),
+                "stream": counts.get("deployments_stream_invalid", 0),
+                "deployments": counts.get("compositions_invalid", 0),
+            }
+            for nav_key, inv_bdg in nav_invalid_badges.items():
+                inv_val = int(invalid_badge_counts.get(nav_key, 0))
+                inv_bdg.set_text(str(inv_val))
+                set_nd_badge_variant(inv_bdg, "amber")
+                inv_bdg.set_visibility(inv_val > 0)
+
+            exp_cnt = int(counts.get("certificates_expired", 0))
+            soon_cnt = int(counts.get("certificates_expiring_soon", 0))
+            if tls_nav_icons.get("expired") is not None:
+                tls_nav_icons["expired"].set_visibility(exp_cnt > 0)
+            if tls_nav_icons.get("expiring") is not None:
+                tls_nav_icons["expiring"].set_visibility(soon_cnt > 0)
+
             _update_nav_highlights()
 
         # ---------------- LEFT NAVIGATION SIDEBAR ----------------
@@ -269,14 +297,44 @@ def mount_spa_page(store: RedisStore) -> None:
             with ui.column().classes("w-full gap-1"):
                 for group_title, group_tooltip, items in NAV_GROUPS:
                     ui.label(group_title).classes("nd-section-label").tooltip(group_tooltip)
-                    for item in items:
+                    ordered_items = (
+                        sorted(items, key=lambda it: it["label"].lower())
+                        if group_title == "Profiles"
+                        else items
+                    )
+                    for item in ordered_items:
                         k = item["key"]
                         with ui.button(
                             item["label"],
                             icon=item["icon"],
                             on_click=lambda _, key=k: _navigate(key),
                         ).props("flat no-caps align=left").classes("nd-nav-btn") as btn:
-                            nav_badges[k] = nd_badge("0", variant="neutral", extra_classes="nd-nav-badge font-mono")
+                            with ui.element("div").classes("nd-nav-badges"):
+                                if k == "prof_certificates":
+                                    exp_ic = (
+                                        ui.icon("cancel", size="15px")
+                                        .classes("text-red-500 shrink-0 nd-nav-tls-expired-icon")
+                                        .tooltip("At least one TLS certificate has expired")
+                                    )
+                                    exp_ic.set_visibility(False)
+                                    soon_ic = (
+                                        ui.icon("error", size="15px")
+                                        .classes("text-amber-500 shrink-0 nd-nav-tls-expiring-icon")
+                                        .tooltip("At least one TLS certificate expires within 15 days")
+                                    )
+                                    soon_ic.set_visibility(False)
+                                    tls_nav_icons["expired"] = exp_ic
+                                    tls_nav_icons["expiring"] = soon_ic
+                                if k in ("apigw", "rplb", "stream", "deployments"):
+                                    inv_bdg = nd_badge(
+                                        "0",
+                                        variant="amber",
+                                        extra_classes="nd-nav-badge-pill nd-nav-invalid-badge font-mono",
+                                    )
+                                    inv_bdg.tooltip("Invalid entries requiring attention")
+                                    inv_bdg.set_visibility(False)
+                                    nav_invalid_badges[k] = inv_bdg
+                                nav_badges[k] = nd_badge("0", variant="neutral", extra_classes="nd-nav-badge font-mono")
                         if item.get("tooltip"):
                             btn.tooltip(item["tooltip"])
                         nav_buttons[k] = btn

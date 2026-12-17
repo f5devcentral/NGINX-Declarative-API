@@ -25,6 +25,7 @@ from app.schemas_v57 import (
     Log,
     LogProfile,
     NGINXPolicy,
+    NjsFile,
     Output,
     RateLimitItem,
     Resolver,
@@ -316,16 +317,33 @@ def validate_reusable_profile(category: str, subtype: str, data: dict[str, Any])
         return model_pol.name, "policy", _clean_empty(model_pol.model_dump(exclude_none=True))
 
     if category == "certificates":
+        from app.cert_inspector import inspect_pem_certificate, inspect_pem_private_key
+
         ccopy = dict(cleaned_in)
+        asset_kind = str(ccopy.get("type") or subtype or "certificate").strip().lower()
+        raw_cert_source = ""
         if isinstance(ccopy.get("contents"), str):
+            raw_cert_source = ccopy["contents"].strip()
             ccopy["contents"] = _to_sot_object(ccopy["contents"])
         elif isinstance(ccopy.get("contents"), dict) and "content" in ccopy["contents"]:
+            raw_cert_source = str(ccopy["contents"].get("content") or "").strip()
             sauth = (
                 ccopy["contents"]["authentication"][0].get("profile", "")
                 if ccopy["contents"].get("authentication")
                 else ""
             )
-            ccopy["contents"] = _to_sot_object(str(ccopy["contents"].get("content") or ""), sauth)
+            ccopy["contents"] = _to_sot_object(raw_cert_source, sauth)
+        if not raw_cert_source:
+            raise ValueError("TLS PEM content or Source-of-Truth URL cannot be empty.")
+        if not raw_cert_source.lower().startswith(("http://", "https://")):
+            if asset_kind == "key":
+                key_check = inspect_pem_private_key(raw_cert_source)
+                if not key_check.get("valid_key"):
+                    raise ValueError(f"Invalid TLS private key PEM: {key_check.get('error')}")
+            else:
+                cert_check = inspect_pem_certificate(raw_cert_source)
+                if not cert_check.get("valid_x509"):
+                    raise ValueError(f"Invalid TLS certificate PEM: {cert_check.get('error')}")
         model_cert = TLSCertificate.model_validate(ccopy)
         return model_cert.name, model_cert.type, _clean_empty(model_cert.model_dump(exclude_none=True))
 
@@ -357,6 +375,31 @@ def validate_reusable_profile(category: str, subtype: str, data: dict[str, Any])
             result_log_prof["logformat"] = _clean_empty(validated_lf.model_dump(exclude_none=True))
         return prof_name, scope, result_log_prof
 
+    if category == "njs":
+        ncopy = dict(cleaned_in)
+        raw_file = ncopy.get("file")
+        if raw_file is None and "content" in ncopy:
+            raw_file = ncopy.pop("content")
+        if isinstance(raw_file, str):
+            raw_txt = raw_file.strip()
+            if not raw_txt:
+                raise ValueError("NGINX JavaScript (njs) code or Source-of-Truth URL cannot be empty.")
+            ncopy["file"] = _to_sot_object(raw_txt, str(ncopy.pop("server_auth", "") or ""))
+        elif isinstance(raw_file, dict):
+            raw_txt = str(raw_file.get("content") or "").strip()
+            if not raw_txt:
+                raise ValueError("NGINX JavaScript (njs) code or Source-of-Truth URL cannot be empty.")
+            sauth = (
+                raw_file["authentication"][0].get("profile", "")
+                if raw_file.get("authentication")
+                else ""
+            )
+            ncopy["file"] = _to_sot_object(raw_txt, sauth)
+        else:
+            raise ValueError("NGINX JavaScript (njs) profile requires a 'file' object or 'content' string.")
+        model_njs = NjsFile.model_validate(ncopy)
+        return model_njs.name, "njs", _clean_empty(model_njs.model_dump(exclude_none=True))
+
     raise ValueError(f"Unknown profile category '{category}'.")
 
 
@@ -379,6 +422,7 @@ class _ProfileAccumulator:
         self.waf_log_profiles: dict[str, dict[str, Any]] = {}
         self.certificates: dict[str, dict[str, Any]] = {}
         self.caches: dict[str, dict[str, Any]] = {}
+        self.njs_profiles: dict[str, dict[str, Any]] = {}
         self.http_logformats: dict[str, dict[str, Any]] = {}
         self.l4_logformats: dict[str, dict[str, Any]] = {}
 
@@ -465,6 +509,28 @@ class _ProfileAccumulator:
             raise ValueError(f"Cache profile '{name}' was not found in Redis.")
         self.caches[name] = rec["data"]
 
+    def include_njs_profile(self, name: str) -> str:
+        clean_name = (name or "").strip()
+        if not clean_name:
+            return ""
+        rec = self.store.find_profile_by_name("njs", clean_name)
+        if not rec:
+            for cand in self.store.list_profiles("njs"):
+                if str(cand.get("name") or "").replace(" ", "_") == clean_name.replace(" ", "_"):
+                    rec = cand
+                    break
+        if not rec:
+            raise ValueError(f"NGINX JavaScript (njs) profile '{clean_name}' was not found in Redis.")
+        njs_data = rec["data"]
+        prof_name = str(njs_data.get("name") or clean_name)
+        if prof_name not in self.njs_profiles:
+            self.njs_profiles[prof_name] = njs_data
+            file_obj = njs_data.get("file") or {}
+            for auth_ref in file_obj.get("authentication") or []:
+                if auth_ref.get("profile"):
+                    self.include_server_auth(auth_ref["profile"])
+        return prof_name.replace(" ", "_")
+
     def resolve_log_profile(self, name: str, target_scope: str = "http") -> dict[str, Any] | None:
         clean_name = (name or "").strip()
         if not clean_name:
@@ -509,6 +575,8 @@ class _ProfileAccumulator:
                 decl["http"]["log_profiles"] = list(self.waf_log_profiles.values())
             if self.caches:
                 decl["http"]["cache"] = list(self.caches.values())
+            if self.njs_profiles:
+                decl["http"]["njs_profiles"] = list(self.njs_profiles.values())
             if self.http_logformats:
                 existing_http_lfs = {lf["name"]: lf for lf in (decl["http"].get("logformats") or []) if lf.get("name")}
                 merged_http_lfs = {**self.http_logformats, **existing_http_lfs}
@@ -598,6 +666,98 @@ def _build_waf_block(waf_cfg: dict[str, Any] | None, acc: _ProfileAccumulator) -
             "destination": str(waf_cfg.get("log_destination") or "syslog:server=127.0.0.1:514").strip(),
         }
     return ap
+
+
+def _build_njs_hooks(
+    hooks_in: list[dict[str, Any]] | None,
+    scope: str,
+    acc: _ProfileAccumulator,
+) -> list[dict[str, Any]]:
+    """Compile UI or declarative njs hook entries for *scope* ('http', 'server', or 'location')."""
+    if not hooks_in:
+        return []
+    allowed_types = (
+        {"js_body_filter", "js_content", "js_header_filter", "js_periodic", "js_preload_object", "js_set"}
+        if scope == "location"
+        else {"js_preload_object", "js_set"}
+    )
+    default_type = "js_content" if scope == "location" else "js_set"
+    out: list[dict[str, Any]] = []
+    for raw_hook in hooks_in:
+        if not isinstance(raw_hook, dict):
+            continue
+        prof_raw = str(raw_hook.get("profile") or "").strip()
+        if not prof_raw:
+            continue
+        mod_name = acc.include_njs_profile(prof_raw)
+        fn_name = str(raw_hook.get("function") or "").strip()
+        if not fn_name:
+            raise ValueError(
+                f"NGINX JavaScript ({scope}) hook for profile '{prof_raw}' requires an exported function name."
+            )
+        nested = raw_hook.get("hook") if isinstance(raw_hook.get("hook"), dict) else {}
+        htype = str(raw_hook.get("type") or nested.get("type") or default_type).strip()
+        if htype not in allowed_types:
+            raise ValueError(
+                f"NGINX JavaScript hook '{htype}' is not valid at {scope} scope (allowed: {sorted(allowed_types)})."
+            )
+        hook_detail: dict[str, Any] = {"type": htype}
+        if htype == "js_set":
+            var_raw = str(
+                raw_hook.get("variable")
+                if raw_hook.get("variable") is not None
+                else ((nested.get("js_set") or {}).get("variable") or "")
+            ).strip()
+            if not var_raw:
+                raise ValueError(
+                    f"NGINX JavaScript js_set hook ({scope}) requires a variable name (e.g. $my_njs_var)."
+                )
+            if not var_raw.startswith("$"):
+                var_raw = f"${var_raw}"
+            hook_detail["js_set"] = {"variable": var_raw}
+        elif htype == "js_preload_object":
+            file_raw = str(
+                raw_hook.get("preload_file")
+                if raw_hook.get("preload_file") is not None
+                else ((nested.get("js_preload_object") or {}).get("file") or "")
+            ).strip()
+            hook_detail["js_preload_object"] = {"file": file_raw}
+        elif htype == "js_body_filter":
+            buf_raw = str(
+                raw_hook.get("buffer_type")
+                if raw_hook.get("buffer_type") is not None
+                else ((nested.get("js_body_filter") or {}).get("buffer_type") or "")
+            ).strip()
+            hook_detail["js_body_filter"] = {"buffer_type": buf_raw}
+        elif htype == "js_periodic":
+            intv_raw = str(
+                raw_hook.get("interval")
+                if raw_hook.get("interval") is not None
+                else ((nested.get("js_periodic") or {}).get("interval") or "")
+            ).strip()
+            jit_val = (
+                raw_hook.get("jitter")
+                if raw_hook.get("jitter") is not None
+                else ((nested.get("js_periodic") or {}).get("jitter") or 0)
+            )
+            aff_raw = str(
+                raw_hook.get("worker_affinity")
+                if raw_hook.get("worker_affinity") is not None
+                else ((nested.get("js_periodic") or {}).get("worker_affinity") or "")
+            ).strip()
+            hook_detail["js_periodic"] = {
+                "interval": intv_raw,
+                "jitter": int(jit_val or 0),
+                "worker_affinity": aff_raw,
+            }
+        out.append(
+            {
+                "hook": hook_detail,
+                "profile": mod_name,
+                "function": fn_name,
+            }
+        )
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -786,6 +946,9 @@ def build_api_gateway_declaration(ui_state: dict[str, Any], store: RedisStore) -
     loc_waf = _build_waf_block(ui_state.get("location_waf"), acc)
     if loc_waf:
         loc_obj["app_protect"] = loc_waf
+    loc_njs = _build_njs_hooks(ui_state.get("location_njs"), "location", acc)
+    if loc_njs:
+        loc_obj["njs"] = loc_njs
 
     srv_obj: dict[str, Any] = {
         "name": server_name,
@@ -811,10 +974,16 @@ def build_api_gateway_declaration(ui_state: dict[str, Any], store: RedisStore) -
     srv_waf = _build_waf_block(ui_state.get("server_waf"), acc)
     if srv_waf:
         srv_obj["app_protect"] = srv_waf
+    srv_njs = _build_njs_hooks(ui_state.get("server_njs"), "server", acc)
+    if srv_njs:
+        srv_obj["njs"] = srv_njs
 
     http_block: dict[str, Any] = {"servers": [srv_obj]}
     if resolver_name and ui_state.get("set_http_resolver", True):
         http_block["resolver"] = resolver_name
+    http_njs = _build_njs_hooks(ui_state.get("http_njs"), "http", acc)
+    if http_njs:
+        http_block["njs"] = http_njs
 
     decl: dict[str, Any] = {"http": http_block}
     decl = acc.apply_to_declaration(decl)
@@ -1021,6 +1190,10 @@ def build_reverse_proxy_declaration(ui_state: dict[str, Any], store: RedisStore)
                 if loc_log:
                     loc_obj["log"] = loc_log
 
+                loc_njs = _build_njs_hooks(loc.get("njs"), "location", acc)
+                if loc_njs:
+                    loc_obj["njs"] = loc_njs
+
                 locs_out.append(loc_obj)
 
             srv_obj: dict[str, Any] = {
@@ -1059,6 +1232,10 @@ def build_reverse_proxy_declaration(ui_state: dict[str, Any], store: RedisStore)
             if srv_log:
                 srv_obj["log"] = srv_log
 
+            srv_njs = _build_njs_hooks(s.get("njs"), "server", acc)
+            if srv_njs:
+                srv_obj["njs"] = srv_njs
+
             servers_out.append(srv_obj)
 
         http_block: dict[str, Any] = {}
@@ -1066,6 +1243,9 @@ def build_reverse_proxy_declaration(ui_state: dict[str, Any], store: RedisStore)
             http_block["upstreams"] = upstreams_out
         if servers_out:
             http_block["servers"] = servers_out
+        http_njs = _build_njs_hooks(ui_state.get("http_njs"), "http", acc)
+        if http_njs:
+            http_block["njs"] = http_njs
         if http_block:
             decl["http"] = http_block
 
@@ -1333,6 +1513,11 @@ def build_stream_declaration(ui_state: dict[str, Any], store: RedisStore) -> dic
 def resolve_deployment_declaration(deployment: dict[str, Any], store: RedisStore) -> dict[str, Any]:
     """Re-compile a saved deployment against current Redis profiles when ui_state is present,
     falling back to its persisted ``declaration`` snapshot if needed."""
+    if deployment.get("invalid"):
+        reasons = [str(r) for r in (deployment.get("invalid_reasons") or []) if str(r)]
+        detail = "; ".join(reasons) if reasons else "Referenced profile was deleted."
+        raise ValueError(f"Deployment '{deployment.get('name', deployment.get('id', ''))}' is invalid: {detail}")
+
     ui_state = deployment.get("ui_state")
     use_case = deployment.get("use_case")
     if ui_state and use_case in ("api_gateway", "reverse_proxy", "stream"):
@@ -1353,8 +1538,19 @@ def resolve_deployment_declaration(deployment: dict[str, Any], store: RedisStore
 
 def compose_full_declaration(output_dict: dict[str, Any], declaration_dict: dict[str, Any]) -> dict[str, Any]:
     """Combine ``.output`` and ``.declaration`` into a validated v5.7 ``ConfigDeclaration`` JSON."""
+    effective_output = copy.deepcopy(output_dict)
+    has_njs_profiles = bool(((declaration_dict or {}).get("http") or {}).get("njs_profiles"))
+    if has_njs_profiles:
+        out_type = str(effective_output.get("type") or "").strip().lower()
+        target_key = "nginxone" if out_type == "nginxone" else ("nms" if out_type == "nms" else "")
+        if target_key and isinstance(effective_output.get(target_key), dict):
+            mods = list(effective_output[target_key].get("modules") or [])
+            if "ngx_http_js_module" not in mods:
+                mods.append("ngx_http_js_module")
+                effective_output[target_key]["modules"] = mods
+
     full_payload = {
-        "output": output_dict,
+        "output": effective_output,
         "declaration": declaration_dict,
     }
     sem_errors = validate_declaration_semantics(declaration_dict)

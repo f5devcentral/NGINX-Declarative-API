@@ -13,12 +13,16 @@ from app.builder import (
     resolve_deployment_declaration,
 )
 from app.store import RedisStore, resolve_output_submission_timeout
+from app.ui.deployment_graph import collect_composition_invalid_details
 from app.ui.theme import (
     LiveJsonPanel,
     copy_to_clipboard,
     format_ui_error,
+    get_clone_counters,
     nd_badge,
+    next_clone_name,
     page_title_bar,
+    render_invalid_diagnostics_banner,
     render_saved_redis_sidebar,
 )
 
@@ -209,6 +213,32 @@ def render_deployments_view(
         _rebuild_actions()
         _refresh_composer_preview()
 
+    def _clone_composition(rec: dict[str, Any]) -> None:
+        fresh = store.get_composition(rec["id"]) or rec
+        existing_names = [it.get("name", "") for it in store.list_compositions()]
+        composer_state.clear()
+        composer_state.update(
+            {
+                "id": "",
+                "name": next_clone_name(
+                    fresh.get("name", ""),
+                    existing_names=existing_names,
+                    counters=get_clone_counters(saved_container),
+                    counter_key=f"comp:{fresh['id']}",
+                ),
+                "description": fresh.get("description", ""),
+                "output_id": fresh.get("output_id", ""),
+                "deployment_id": fresh.get("deployment_id", ""),
+                "dapi_url": fresh.get("dapi_url") or store.settings.dapi_base_url,
+                "config_uid": fresh.get("config_uid", ""),
+            }
+        )
+        view_mode["open"] = True
+        _rebuild_saved_list()
+        _rebuild_left()
+        _rebuild_actions()
+        _refresh_composer_preview()
+
     def _save_composition(as_copy: bool = False) -> None:
         if not str(composer_state["name"]).strip():
             ui.notify("Profile / Composer name is required.", type="negative")
@@ -265,21 +295,33 @@ def render_deployments_view(
                 error_message=str(exc),
                 on_add=_on_add,
                 add_tooltip="Add a new Composer",
+                show_validity_filter=True,
             )
             return
 
+        out_by_id = {o["id"]: o["name"] for o in store.list_outputs()}
+        dep_by_id = {d["id"]: d["name"] for d in store.list_deployments()}
         entries: list[dict[str, Any]] = []
         for comp in items:
             oid = comp.get("output_id", "")
             did = comp.get("deployment_id", "")
+            resolved_out_name = out_by_id.get(oid) or comp.get("output_name") or ""
+            resolved_dep_name = dep_by_id.get(did) or comp.get("deployment_name") or ""
+            pairing_summary = " → ".join(p for p in (resolved_out_name, resolved_dep_name) if p)
+            raw_desc = str(comp.get("description") or "").strip()
+            sub_txt = f"{pairing_summary} · {raw_desc}" if (pairing_summary and raw_desc) else (pairing_summary or raw_desc)
             entries.append(
                 {
                     "title": comp["name"],
-                    "subtitle": comp.get("description") or "",
+                    "subtitle": sub_txt,
                     "type_badge": "Full",
                     "type_variant": "sky",
                     "is_selected": view_mode["open"] and comp["id"] == composer_state.get("id"),
+                    "is_invalid": bool(comp.get("invalid")),
+                    "invalid_reasons": list(comp.get("invalid_reasons") or []),
                     "on_select": lambda r=comp: _load_composition(r),
+                    "on_clone": lambda r=comp: _clone_composition(r),
+                    "clone_tooltip": "Clone Composer",
                     "copy_endpoint": f"/api/v1/declarations/full?output_id={oid}&deployment_id={did}",
                     "delete_kind_label": "Composer",
                     "on_delete": lambda cid_val=comp["id"]: _delete_composition(cid_val),
@@ -293,6 +335,7 @@ def render_deployments_view(
             empty_message="No composers stored in Redis yet. Click Add above to combine an Output Profile and a Deployment.",
             on_add=_on_add,
             add_tooltip="Add a new Composer",
+            show_validity_filter=True,
         )
 
     def _rebuild_left() -> None:
@@ -319,8 +362,19 @@ def render_deployments_view(
             for d in curr_deps
         }
         selected_dep_rec = next((d for d in curr_deps if d["id"] == composer_state["deployment_id"]), None)
+        cur_comp_rec = store.get_composition(composer_state["id"]) if composer_state.get("id") else None
 
         with left_col:
+            if cur_comp_rec and cur_comp_rec.get("invalid"):
+                render_invalid_diagnostics_banner(
+                    "Full Composer",
+                    collect_composition_invalid_details(
+                        cur_comp_rec,
+                        str(composer_state.get("output_id") or ""),
+                        str(composer_state.get("deployment_id") or ""),
+                        store,
+                    ),
+                )
             with ui.card().classes("nd-card w-full p-5 gap-3"):
                 ui.label("Full Declarative JSON Composer").classes(
                     "text-sm font-bold uppercase tracking-wider text-emerald-500"
