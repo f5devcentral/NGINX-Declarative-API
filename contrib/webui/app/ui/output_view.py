@@ -51,14 +51,6 @@ def _default_output_form() -> dict[str, Any]:
         "n1_synctime": 0,
         "n1_timeout": 120,
         "n1_modules": ["ngx_http_js_module"],
-        "license_enabled": False,
-        "license_endpoint": "product.connect.nginx.com",
-        "license_token": "",
-        "license_ssl_verify": True,
-        "license_grace_period": False,
-        "license_proxy": "",
-        "license_proxy_username": "",
-        "license_proxy_password": "",
     }
 
 
@@ -95,18 +87,6 @@ def render_output_profiles_view(
                 "synctime": int(form["n1_synctime"] or 0),
                 "modules": list(form["n1_modules"] or []),
             }
-
-        if form["license_enabled"]:
-            payload["license"] = {
-                "_enabled": True,
-                "endpoint": form["license_endpoint"],
-                "token": form["license_token"],
-                "ssl_verify": bool(form["license_ssl_verify"]),
-                "grace_period": bool(form["license_grace_period"]),
-                "proxy": form["license_proxy"],
-                "proxy_username": form["license_proxy_username"],
-                "proxy_password": form["license_proxy_password"],
-            }
         return build_and_validate_output(payload)
 
     if saved_container is None:
@@ -126,7 +106,7 @@ def render_output_profiles_view(
             with right_pane:
                 page_title_bar(
                     title="Output Profiles",
-                    subtitle="Configure NGINX Instance Manager (2.22+) and NGINX One Console targets, licensing, and GitOps sync intervals.",
+                    subtitle="Configure NGINX Instance Manager (2.22+) and NGINX One Console targets, dynamic modules, and GitOps sync intervals.",
                     icon="cloud_upload",
                 )
                 with ui.row().classes("w-full items-start gap-5 no-wrap max-xl:flex-wrap"):
@@ -166,7 +146,6 @@ def render_output_profiles_view(
         ui_meta = rec.get("ui_meta") or {}
         nms = out.get("nms") or {}
         n1 = out.get("nginxone") or {}
-        lic = out.get("license")
         fallback_timeout = int(ui_meta.get("submission_timeout") or 120)
         form.update(
             {
@@ -189,14 +168,6 @@ def render_output_profiles_view(
                 "n1_synctime": int(n1.get("synctime") or 0),
                 "n1_timeout": int(ui_meta.get("nginxone_timeout") or fallback_timeout),
                 "n1_modules": list(n1.get("modules") or []),
-                "license_enabled": bool(lic),
-                "license_endpoint": (lic or {}).get("endpoint", "product.connect.nginx.com"),
-                "license_token": (lic or {}).get("token", ""),
-                "license_ssl_verify": bool((lic or {}).get("ssl_verify", True)),
-                "license_grace_period": bool((lic or {}).get("grace_period", False)),
-                "license_proxy": (lic or {}).get("proxy", ""),
-                "license_proxy_username": (lic or {}).get("proxy_username", ""),
-                "license_proxy_password": (lic or {}).get("proxy_password", ""),
             }
         )
         view_mode["open"] = True
@@ -369,7 +340,7 @@ def render_output_profiles_view(
                             ui.button(
                                 icon="content_copy",
                                 on_click=lambda: copy_to_clipboard(form["id"], "Output ID copied"),
-                            ).props("flat dense round size=xs")
+                            ).props(f'flat dense round size=xs data-nd-copy="{form["id"]}"')
 
                 with ui.row().classes("w-full gap-3"):
                     ui.input(
@@ -561,91 +532,13 @@ def render_output_profiles_view(
                             "Dynamic modules loaded in nginx.conf via load_module (e.g. ngx_http_js_module, ngx_http_oidc_module)."
                         )
 
-                # NGINX Plus Subscription Licensing
-                with ui.column().classes("w-full nd-subcard p-4 gap-3"):
-                    def _toggle_license(e: Any) -> None:
-                        form["license_enabled"] = bool(e.value)
-                        _rebuild_form_area()
-                        _refresh_preview()
-
-                    ui.switch(
-                        "Configure NGINX Plus Subscription Reporting",
-                        value=form["license_enabled"],
-                        on_change=_toggle_license,
-                    ).tooltip(
-                        "Enable NGINX Plus R33+ mgmt block licensing and usage reporting settings."
-                    )
-                    if form["license_enabled"]:
-                        with ui.row().classes("w-full gap-3"):
-                            ui.input(
-                                "Reporting Endpoint",
-                                value=form["license_endpoint"],
-                                on_change=lambda e: (form.update({"license_endpoint": e.value}), _refresh_preview()),
-                            ).props("outlined dense").classes("flex-1").tooltip(
-                                "FQDN(:port) of F5 licensing endpoint or NIM usage receiver (e.g. product.connect.nginx.com or nim.internal:443)."
-                            )
-                            ui.input(
-                                "JWT License Token",
-                                password=True,
-                                password_toggle_button=True,
-                                value=form["license_token"],
-                                on_change=lambda e: (form.update({"license_token": e.value}), _refresh_preview()),
-                            ).props("outlined dense").classes("flex-1").tooltip(
-                                "NGINX Plus subscription JWT string or Base64-encoded license token (e.g. eyJhbGciOiJFUzI1NiIs...)."
-                            )
-
-                        with ui.row().classes("w-full gap-3 items-center"):
-                            ui.checkbox(
-                                "Verify TLS",
-                                value=form["license_ssl_verify"],
-                                on_change=lambda e: (
-                                    form.update({"license_ssl_verify": bool(e.value)}),
-                                    _refresh_preview(),
-                                ),
-                            ).tooltip(
-                                "Validate the TLS server certificate of the usage reporting endpoint (recommended: enabled)."
-                            )
-                            ui.checkbox(
-                                "180-Day Grace Period",
-                                value=form["license_grace_period"],
-                                on_change=lambda e: (
-                                    form.update({"license_grace_period": bool(e.value)}),
-                                    _refresh_preview(),
-                                ),
-                            ).tooltip(
-                                "Enable offline reporting grace period if NGINX Plus temporarily loses connectivity to the license endpoint."
-                            )
-
-                        with ui.row().classes("w-full gap-3"):
-                            ui.input(
-                                "Forward Proxy (IP:port or FQDN:port)",
-                                value=form["license_proxy"],
-                                on_change=lambda e: (form.update({"license_proxy": e.value}), _refresh_preview()),
-                            ).props("outlined dense").classes("flex-1").tooltip(
-                                "Optional HTTP proxy for outbound license reporting traffic (e.g. proxy.corp.internal:3128 or 10.0.0.50:8080)."
-                            )
-                            ui.input(
-                                "Proxy Username",
-                                value=form["license_proxy_username"],
-                                on_change=lambda e: (
-                                    form.update({"license_proxy_username": e.value}),
-                                    _refresh_preview(),
-                                ),
-                            ).props("outlined dense").classes("w-44").tooltip(
-                                "Optional username if the forward proxy requires authentication (e.g. svc-nginx)."
-                            )
-                            ui.input(
-                                "Proxy Password",
-                                password=True,
-                                password_toggle_button=True,
-                                value=form["license_proxy_password"],
-                                on_change=lambda e: (
-                                    form.update({"license_proxy_password": e.value}),
-                                    _refresh_preview(),
-                                ),
-                            ).props("outlined dense").classes("w-44").tooltip(
-                                "Optional password for forward proxy authentication."
-                            )
+                with ui.row().classes(
+                    "w-full items-center gap-2 rounded-lg border border-slate-400/25 bg-slate-500/5 px-3.5 py-2 text-xs nd-muted"
+                ):
+                    ui.icon("workspace_premium", size="16px").classes("text-emerald-500 shrink-0")
+                    ui.label(
+                        "NGINX Plus subscription licensing is managed in NGINX Licenses (Redis-only, never pushed to GitHub) and attached by name in Saved & Full Composer."
+                    ).classes("leading-relaxed")
 
                 with ui.row().classes("w-full items-center justify-end gap-2 pt-1"):
                     if form["id"]:

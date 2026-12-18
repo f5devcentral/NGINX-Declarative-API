@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from app.license_inspector import inspect_nginx_license_jwt, normalize_jwt_token
 from app.openapi_validator import validate_openapi_source
 from app.schemas_v57 import (
     ALPHANUM_REGEXP,
@@ -22,6 +23,7 @@ from app.schemas_v57 import (
     Declaration,
     HttpLogFormat,
     L4LogFormat,
+    License,
     Log,
     LogProfile,
     NGINXPolicy,
@@ -182,6 +184,33 @@ def parse_waf_log_profile_json(raw_json_str: str, fallback_name: str = "") -> di
 # ---------------------------------------------------------------------------
 
 
+def build_and_validate_license(
+    payload: dict[str, Any],
+    *,
+    strict_jwt: bool = False,
+) -> dict[str, Any]:
+    """Normalize and validate an ``.output.license`` object for NGINX Declarative API v5.7."""
+    lic_clean = {k: v for k, v in (payload or {}).items() if not str(k).startswith("_")}
+    clean_token = normalize_jwt_token(str(lic_clean.get("token") or ""))
+    if strict_jwt and clean_token:
+        jwt_info = inspect_nginx_license_jwt(clean_token)
+        if not jwt_info.get("valid_jwt"):
+            raise ValueError(str(jwt_info.get("error") or "Invalid NGINX JWT license token."))
+
+    candidate = {
+        "endpoint": str(lic_clean.get("endpoint") or "product.connect.nginx.com").strip()
+        or "product.connect.nginx.com",
+        "token": clean_token,
+        "ssl_verify": bool(lic_clean.get("ssl_verify", True)),
+        "grace_period": bool(lic_clean.get("grace_period", False)),
+        "proxy": str(lic_clean.get("proxy") or "").strip(),
+        "proxy_username": str(lic_clean.get("proxy_username") or "").strip(),
+        "proxy_password": str(lic_clean.get("proxy_password") or ""),
+    }
+    validated = License.model_validate(candidate)
+    return _clean_empty(validated.model_dump(exclude_none=True))
+
+
 def build_and_validate_output(payload: dict[str, Any]) -> dict[str, Any]:
     """Normalize and validate an ``.output`` object for v5.7 (NMS or NGINX One Console)."""
     out_type = str(payload.get("type") or "").strip().lower()
@@ -218,20 +247,10 @@ def build_and_validate_output(payload: dict[str, Any]) -> dict[str, Any]:
         result["nginxone"] = n1_obj
 
     lic_in = payload.get("license")
-    if isinstance(lic_in, dict) and (lic_in.get("_enabled", True) and any(
-        lic_in.get(k) for k in ("token", "proxy", "proxy_username", "grace_period")
-    ) or (isinstance(lic_in, dict) and "endpoint" in lic_in and lic_in.get("_enabled") is not False)):
-        lic_clean = {k: v for k, v in lic_in.items() if not k.startswith("_")}
+    if isinstance(lic_in, dict) and lic_in.get("_enabled") is not False:
+        lic_clean = {k: v for k, v in lic_in.items() if not str(k).startswith("_")}
         if lic_clean:
-            result["license"] = {
-                "endpoint": str(lic_clean.get("endpoint") or "product.connect.nginx.com").strip(),
-                "token": str(lic_clean.get("token") or "").strip(),
-                "ssl_verify": bool(lic_clean.get("ssl_verify", True)),
-                "grace_period": bool(lic_clean.get("grace_period", False)),
-                "proxy": str(lic_clean.get("proxy") or "").strip(),
-                "proxy_username": str(lic_clean.get("proxy_username") or "").strip(),
-                "proxy_password": str(lic_clean.get("proxy_password") or ""),
-            }
+            result["license"] = build_and_validate_license(lic_clean, strict_jwt=False)
 
     validated = Output.model_validate(result)
     return _clean_empty(validated.model_dump(exclude_none=True))
@@ -1536,9 +1555,16 @@ def resolve_deployment_declaration(deployment: dict[str, Any], store: RedisStore
     return _clean_empty(validated.model_dump(exclude_none=True))
 
 
-def compose_full_declaration(output_dict: dict[str, Any], declaration_dict: dict[str, Any]) -> dict[str, Any]:
-    """Combine ``.output`` and ``.declaration`` into a validated v5.7 ``ConfigDeclaration`` JSON."""
+def compose_full_declaration(
+    output_dict: dict[str, Any],
+    declaration_dict: dict[str, Any],
+    license_dict: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Combine ``.output`` (with optional ``.output.license``) and ``.declaration`` into a validated v5.7 ``ConfigDeclaration`` JSON."""
     effective_output = copy.deepcopy(output_dict)
+    if license_dict is not None:
+        effective_output["license"] = build_and_validate_license(license_dict, strict_jwt=False)
+
     has_njs_profiles = bool(((declaration_dict or {}).get("http") or {}).get("njs_profiles"))
     if has_njs_profiles:
         out_type = str(effective_output.get("type") or "").strip().lower()

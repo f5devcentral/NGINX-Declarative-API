@@ -532,8 +532,9 @@ def collect_composition_invalid_details(
     output_id: str,
     deployment_id: str,
     store: RedisStore,
+    license_name: str = "",
 ) -> list[str]:
-    """Collect persisted invalidation reasons plus live missing Output/Deployment diagnostics for a Composer."""
+    """Collect persisted invalidation reasons plus live missing Output/Deployment/License diagnostics for a Composer."""
     reasons: list[str] = []
     for r in (comp_rec or {}).get("invalid_reasons") or []:
         if str(r).strip() and str(r).strip() not in reasons:
@@ -541,6 +542,7 @@ def collect_composition_invalid_details(
 
     oid = (output_id or "").strip()
     did = (deployment_id or "").strip()
+    lic_name = (license_name or str((comp_rec or {}).get("license_name") or "")).strip()
     out_rec = store.get_output(oid) if oid else None
     dep_rec = store.get_deployment(did) if did else None
     if not oid or out_rec is None:
@@ -556,6 +558,9 @@ def collect_composition_invalid_details(
         msg = f"Referenced Deployment '{dep_rec.get('name', did)}' is itself invalid ({dep_reasons})."
         if msg not in reasons:
             reasons.append(msg)
+    if lic_name and store.find_license_by_name(lic_name) is None:
+        if not any(f"NGINX License '{lic_name}'" in r for r in reasons):
+            reasons.append(f"Referenced NGINX License '{lic_name}' no longer exists in Redis.")
     return reasons
 
 

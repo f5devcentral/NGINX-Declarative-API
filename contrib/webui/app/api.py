@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, ValidationError
 
 from app.builder import (
+    build_and_validate_license,
     build_and_validate_output,
     build_api_gateway_declaration,
     build_reverse_proxy_declaration,
@@ -27,6 +28,7 @@ from app.github_sync import (
     resync_entity_from_github,
     verify_github_profile_connection,
 )
+from app.license_inspector import inspect_nginx_license_jwt
 from app.njs_checker import check_njs_source
 from app.openapi_validator import validate_openapi_source
 from app.schemas_v57 import Declaration, is_base64, validate_declaration_semantics
@@ -110,8 +112,26 @@ class DeploymentUpsert(BaseModel):
 class PublishToDapiRequest(BaseModel):
     output_id: str = Field(..., description="Unique ID of the saved Output Profile")
     deployment_id: str = Field(..., description="Unique ID of the saved Deployment")
+    license_name: Optional[str] = Field(
+        default=None,
+        description="Optional NGINX License profile name from Redis to inject into .output.license",
+    )
     dapi_url: Optional[str] = Field(default=None, description="Optional override URL for NGINX Declarative API")
     config_uid: Optional[str] = Field(default=None, description="Optional existing configUid to PATCH instead of POST")
+
+
+class LicenseUpsert(BaseModel):
+    id: Optional[str] = Field(default=None, description="Optional custom unique ID (defaults to UUID4)")
+    name: str = Field(..., min_length=1, description="Descriptive name of the NGINX License profile")
+    description: str = Field(default="", description="Optional notes")
+    data: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Declarative .output.license fields (endpoint, token, ssl_verify, grace_period, proxy, proxy_username, proxy_password)",
+    )
+
+
+class LicenseJwtInspectRequest(BaseModel):
+    token: str = Field(default="", description="NGINX Plus JWT license token to decode and inspect")
 
 
 class CompositionUpsert(BaseModel):
@@ -120,6 +140,10 @@ class CompositionUpsert(BaseModel):
     description: str = Field(default="", description="Optional notes")
     output_id: str = Field(..., min_length=1, description="Unique ID of the saved Output Profile")
     deployment_id: str = Field(..., min_length=1, description="Unique ID of the saved Deployment")
+    license_name: str = Field(
+        default="",
+        description="Optional NGINX License profile name (referenced by name so raw JWT tokens never leave Redis)",
+    )
     dapi_url: str = Field(default="", description="Optional Declarative API target URL")
     config_uid: str = Field(default="", description="Optional existing configUid for PATCH updates")
 
@@ -344,6 +368,90 @@ def get_output_profile_declarative_json(
     return {"output": output_json} if wrap else output_json
 
 
+# ---------------- NGINX Licenses (.output.license — Redis-Only) ----------------
+
+
+@router.post("/licenses/inspect", summary="Decode an NGINX Plus JWT license token and inspect its expiration date")
+def api_inspect_license_jwt(req: LicenseJwtInspectRequest) -> dict[str, Any]:
+    return inspect_nginx_license_jwt(req.token)
+
+
+@router.get("/licenses", summary="List all saved NGINX License profiles in Redis")
+def list_licenses(store: RedisStore = Depends(get_store)) -> list[dict[str, Any]]:
+    return _guard_redis(store.list_licenses)
+
+
+@router.post("/licenses", status_code=201, summary="Create or save an NGINX License profile in local Redis")
+def create_license_profile(
+    body: LicenseUpsert,
+    store: RedisStore = Depends(get_store),
+) -> dict[str, Any]:
+    try:
+        clean_data = build_and_validate_license(body.data, strict_jwt=True)
+        return _guard_redis(
+            store.save_license,
+            name=body.name,
+            data=clean_data,
+            description=body.description,
+            license_id=body.id,
+        )
+    except (ValidationError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/licenses/{license_id}", summary="Get NGINX License profile by unique ID")
+def get_license_profile(license_id: str, store: RedisStore = Depends(get_store)) -> dict[str, Any]:
+    rec = _guard_redis(store.get_license, license_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail=f"NGINX License '{license_id}' not found.")
+    return rec
+
+
+@router.get(
+    "/licenses/{license_id}/declaration",
+    summary="Retrieve the declarative .output.license JSON for a saved NGINX License profile",
+)
+def get_license_declarative_json(
+    license_id: str,
+    wrap: bool = Query(default=False, description="When true, wraps payload inside {'license': ...}"),
+    store: RedisStore = Depends(get_store),
+) -> dict[str, Any]:
+    rec = _guard_redis(store.get_license, license_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail=f"NGINX License '{license_id}' not found.")
+    lic_json = build_and_validate_license(rec.get("data") or {})
+    return {"license": lic_json} if wrap else lic_json
+
+
+@router.put("/licenses/{license_id}", summary="Update an existing NGINX License profile in Redis")
+def update_license_profile(
+    license_id: str,
+    body: LicenseUpsert,
+    store: RedisStore = Depends(get_store),
+) -> dict[str, Any]:
+    if not _guard_redis(store.get_license, license_id):
+        raise HTTPException(status_code=404, detail=f"NGINX License '{license_id}' not found.")
+    try:
+        clean_data = build_and_validate_license(body.data, strict_jwt=True)
+        return _guard_redis(
+            store.save_license,
+            name=body.name,
+            data=clean_data,
+            description=body.description,
+            license_id=license_id,
+        )
+    except (ValidationError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.delete("/licenses/{license_id}", summary="Delete an NGINX License profile from Redis")
+def delete_license_profile(license_id: str, store: RedisStore = Depends(get_store)) -> dict[str, Any]:
+    deleted = _guard_redis(store.delete_license, license_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"NGINX License '{license_id}' not found.")
+    return {"deleted": True, "id": license_id}
+
+
 # ---------------- Reusable Profiles ----------------
 
 
@@ -546,7 +654,12 @@ def get_deployment_declaration_json(
     return {"declaration": decl_json} if wrap else decl_json
 
 
-def _assemble_full_declaration(output_id: str, deployment_id: str, store: RedisStore) -> dict[str, Any]:
+def _assemble_full_declaration(
+    output_id: str,
+    deployment_id: str,
+    store: RedisStore,
+    license_name: str = "",
+) -> dict[str, Any]:
     out_rec = _guard_redis(store.get_output, output_id)
     if not out_rec:
         raise HTTPException(status_code=404, detail=f"Output profile '{output_id}' not found.")
@@ -554,24 +667,41 @@ def _assemble_full_declaration(output_id: str, deployment_id: str, store: RedisS
     if not dep_rec:
         raise HTTPException(status_code=404, detail=f"Deployment '{deployment_id}' not found.")
 
+    lic_data: dict[str, Any] | None = None
+    clean_lic_name = (license_name or "").strip()
+    if clean_lic_name:
+        lic_rec = _guard_redis(store.find_license_by_name, clean_lic_name)
+        if not lic_rec:
+            raise HTTPException(
+                status_code=422,
+                detail=f"NGINX License '{clean_lic_name}' not found in Redis.",
+            )
+        lic_data = lic_rec.get("data") or {}
+
     try:
         output_dict = build_and_validate_output(out_rec["output"])
         decl_dict = _guard_redis(resolve_deployment_declaration, dep_rec, store)
-        return compose_full_declaration(output_dict, decl_dict)
+        return compose_full_declaration(output_dict, decl_dict, license_dict=lic_data)
     except (ValidationError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.get(
     "/declarations/full",
-    summary="Retrieve a full-blown v5.7 declarative JSON (.output + .declaration) given output_id and deployment_id",
+    summary="Retrieve a full-blown v5.7 declarative JSON (.output + .declaration) given output_id, deployment_id, and optional license_name",
 )
 def get_full_declaration_query(
     output_id: str = Query(..., description="Unique ID of the saved Output Profile"),
     deployment_id: str = Query(..., description="Unique ID of the saved Deployment"),
+    license_name: str = Query(default="", description="Optional NGINX License profile name from Redis"),
     store: RedisStore = Depends(get_store),
 ) -> dict[str, Any]:
-    return _assemble_full_declaration(output_id=output_id, deployment_id=deployment_id, store=store)
+    return _assemble_full_declaration(
+        output_id=output_id,
+        deployment_id=deployment_id,
+        store=store,
+        license_name=license_name,
+    )
 
 
 @router.get(
@@ -594,7 +724,12 @@ def publish_full_declaration_to_dapi(
     req: PublishToDapiRequest,
     store: RedisStore = Depends(get_store),
 ) -> dict[str, Any]:
-    full_json = _assemble_full_declaration(output_id=req.output_id, deployment_id=req.deployment_id, store=store)
+    full_json = _assemble_full_declaration(
+        output_id=req.output_id,
+        deployment_id=req.deployment_id,
+        store=store,
+        license_name=req.license_name or "",
+    )
     out_rec = _guard_redis(store.get_output, req.output_id)
     timeout_s = resolve_output_submission_timeout(out_rec)
     base_url = (req.dapi_url or store.settings.dapi_base_url).rstrip("/")
@@ -643,7 +778,12 @@ def create_composition(
     body: CompositionUpsert,
     store: RedisStore = Depends(get_store),
 ) -> dict[str, Any]:
-    _assemble_full_declaration(output_id=body.output_id, deployment_id=body.deployment_id, store=store)
+    _assemble_full_declaration(
+        output_id=body.output_id,
+        deployment_id=body.deployment_id,
+        store=store,
+        license_name=body.license_name,
+    )
     return _guard_redis(
         store.save_composition,
         name=body.name,
@@ -652,6 +792,7 @@ def create_composition(
         description=body.description,
         dapi_url=body.dapi_url,
         config_uid=body.config_uid,
+        license_name=body.license_name,
         composition_id=body.id,
     )
 
@@ -672,7 +813,12 @@ def get_composition_full_declaration(composition_id: str, store: RedisStore = De
     rec = _guard_redis(store.get_composition, composition_id)
     if not rec:
         raise HTTPException(status_code=404, detail=f"Composition '{composition_id}' not found.")
-    return _assemble_full_declaration(output_id=rec["output_id"], deployment_id=rec["deployment_id"], store=store)
+    return _assemble_full_declaration(
+        output_id=rec["output_id"],
+        deployment_id=rec["deployment_id"],
+        store=store,
+        license_name=str(rec.get("license_name") or ""),
+    )
 
 
 @router.delete("/compositions/{composition_id}", summary="Delete a saved Composer record by unique ID")
@@ -691,7 +837,12 @@ def update_composition(
 ) -> dict[str, Any]:
     if not _guard_redis(store.get_composition, composition_id):
         raise HTTPException(status_code=404, detail=f"Composition '{composition_id}' not found.")
-    _assemble_full_declaration(output_id=body.output_id, deployment_id=body.deployment_id, store=store)
+    _assemble_full_declaration(
+        output_id=body.output_id,
+        deployment_id=body.deployment_id,
+        store=store,
+        license_name=body.license_name,
+    )
     return _guard_redis(
         store.save_composition,
         name=body.name,
@@ -700,6 +851,7 @@ def update_composition(
         description=body.description,
         dapi_url=body.dapi_url,
         config_uid=body.config_uid,
+        license_name=body.license_name,
         composition_id=composition_id,
     )
 

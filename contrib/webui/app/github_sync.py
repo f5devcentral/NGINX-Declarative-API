@@ -108,13 +108,16 @@ def serialize_entity_for_github(
 ) -> dict[str, Any]:
     """Serialize a Redis entity record into a deterministic, human-readable GitHub JSON document."""
     if entity_type == "output":
+        out_clean = copy.deepcopy(rec["output"])
+        # NGINX licenses strictly reside in Redis and are never serialized to GitHub
+        out_clean.pop("license", None)
         return {
             "kind": "output_profile",
             "api_version": "v5.7",
             "id": rec["id"],
             "name": rec["name"],
             "description": rec.get("description", ""),
-            "output": rec["output"],
+            "output": out_clean,
             "ui_meta": rec.get("ui_meta") or {},
         }
     if entity_type == "profile":
@@ -146,7 +149,7 @@ def serialize_entity_for_github(
             "ui_state": clean_ui,
         }
 
-    # composition / full composer
+    # composition / full composer (references NGINX License strictly by name, never embeds JWT token)
     out_rec = store.get_output(str(rec.get("output_id") or ""))
     dep_rec = store.get_deployment(str(rec.get("deployment_id") or ""))
     payload: dict[str, Any] = {
@@ -159,16 +162,10 @@ def serialize_entity_for_github(
         "output_name": out_rec["name"] if out_rec else rec.get("output_name", ""),
         "deployment_id": rec.get("deployment_id", ""),
         "deployment_name": dep_rec["name"] if dep_rec else rec.get("deployment_name", ""),
+        "license_name": str(rec.get("license_name") or ""),
         "dapi_url": rec.get("dapi_url", ""),
         "config_uid": rec.get("config_uid", ""),
     }
-    if out_rec and dep_rec and not dep_rec.get("invalid"):
-        try:
-            out_decl = build_and_validate_output(out_rec["output"])
-            dep_decl = resolve_deployment_declaration(dep_rec, store)
-            payload["full_declaration"] = compose_full_declaration(out_decl, dep_decl)
-        except Exception:
-            pass
     return payload
 
 
@@ -1446,6 +1443,7 @@ def _import_composer_doc(
 
     dapi_url = str(doc.get("dapi_url") or "").strip()
     config_uid = str(doc.get("config_uid") or "").strip()
+    license_name = str(doc.get("license_name") or "").strip()
 
     preview_rec = {
         "name": name,
@@ -1454,6 +1452,7 @@ def _import_composer_doc(
         "output_name": resolved_out["name"] if resolved_out else out_name,
         "deployment_id": dep_id,
         "deployment_name": resolved_dep["name"] if resolved_dep else dep_name,
+        "license_name": license_name,
         "dapi_url": dapi_url,
         "config_uid": config_uid,
     }
@@ -1465,6 +1464,7 @@ def _import_composer_doc(
         description=desc,
         dapi_url=dapi_url,
         config_uid=config_uid,
+        license_name=license_name,
         composition_id=target_id,
         git_sync=gs,
     )
@@ -2107,6 +2107,7 @@ def _finalize_redis_after_push(
                 description=rec.get("description", ""),
                 dapi_url=rec.get("dapi_url", ""),
                 config_uid=rec.get("config_uid", ""),
+                license_name=rec.get("license_name", ""),
                 composition_id=rec["id"],
                 git_sync=gs_clean,
             )

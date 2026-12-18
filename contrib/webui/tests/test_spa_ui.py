@@ -11,6 +11,7 @@ from nicegui import ui
 from nicegui.testing import UserInteraction, user_simulation
 
 from app.config import Settings
+from app.license_inspector import build_sample_nginx_license_jwt
 from app.store import RedisStore, resolve_output_submission_timeout
 from app.ui.shell import mount_spa_page
 from tests.test_njs_checker import _write_mock_njs_bin
@@ -39,16 +40,18 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
         await user.should_not_see("Compose Full JSON")
         await user.should_see("Profiles")
 
-        # Verify every left-menu entry across Output, Profiles, Deployments, Composer, and Source of Truth has a contextual help tooltip
+        # Verify every left-menu entry across Output, NGINX Licenses, Profiles, Deployments, Composer, and Source of Truth has a contextual help tooltip
         all_tooltips = list(user.find(ui.tooltip).elements)
         nav_btns = [b for b in user.find(ui.button).elements if "nd-nav-btn" in b._classes]
-        assert len(nav_btns) == 15
+        assert len(nav_btns) == 16
         # Verify left-hand 'Profiles' category items are rendered in strict alphabetical order
         left_drawer = next(iter(user.find(ui.left_drawer).elements))
         ordered_nav_btns = [
             b for b in left_drawer.descendants() if isinstance(b, ui.button) and "nd-nav-btn" in b._classes
         ]
-        profile_nav_labels = [b.text for b in ordered_nav_btns[1:10]]
+        assert ordered_nav_btns[0].text == "Output Profiles"
+        assert ordered_nav_btns[1].text == "NGINX Licenses"
+        profile_nav_labels = [b.text for b in ordered_nav_btns[2:11]]
         assert profile_nav_labels == [
             "Authentication",
             "Authorization",
@@ -417,24 +420,37 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
         assert len(fake_store.list_compositions()) == 1
         assert not any("ID:" in str(getattr(c, "text", "")) for c in saved_panel.descendants())
 
-        # Verify pushing Composer to /v5.7/config uses the Output Profile's UI-internal Submission Timeout (240s)
-        captured_timeouts: list[Any] = []
+        # Verify 'Copy JSON' button in Full Declaration Composer invokes universal HTTP/HTTPS clipboard helper
+        copy_json_btn = next(
+            b for b in main_editor.descendants() if isinstance(b, ui.button) and "nd-copy-json-btn" in b._classes
+        )
+        UserInteraction(user, {copy_json_btn}, ui.button).click()
+        await user.should_see("Declarative JSON copied")
 
-        class _MockTimeoutClient:
+        # Verify 'Publish' button (renamed from 'Push to /v5.7/config') opens the 6-stage modal
+        # (DNS Resolution, HTTP(S) Connection, Sending, Waiting, Receiving, Results) and honors 240s Submission Timeout
+        captured_timeouts: list[Any] = []
+        mock_mode: dict[str, str] = {"mode": "timeout"}
+
+        class _MockDapiClient:
             def __init__(self, *args: Any, **kwargs: Any) -> None:
                 captured_timeouts.append(kwargs.get("timeout"))
 
-            async def __aenter__(self) -> "_MockTimeoutClient":
+            async def __aenter__(self) -> "_MockDapiClient":
                 return self
 
             async def __aexit__(self, *args: Any) -> None:
                 return None
 
             async def request(self, method: str, url: str, json: Any = None) -> Any:
-                raise httpx.ReadTimeout("WAF policy compilation still in progress")
+                if mock_mode["mode"] == "timeout":
+                    raise httpx.ReadTimeout("WAF policy compilation still in progress")
+                if mock_mode["mode"] == "http_error":
+                    return httpx.Response(422, json={"code": 422, "message": "Invalid upstream origin"})
+                return httpx.Response(200, json={"code": 200, "configUid": "cfg-prod-99", "message": "applied"})
 
         orig_async_client = httpx.AsyncClient
-        httpx.AsyncClient = _MockTimeoutClient  # type: ignore[assignment]
+        httpx.AsyncClient = _MockDapiClient  # type: ignore[assignment]
         try:
             push_exp = next(
                 el
@@ -442,10 +458,47 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
                 if "Submit Directly" in str(el._props.get("label") or "")
             )
             push_exp.open()
-            user.find(kind=ui.button, content="Push to /v5.7/config").click()
-            await asyncio.sleep(0.1)
-            assert captured_timeouts == [240.0]
+            await user.should_not_see("Push to /v5.7/config")
+
+            # 1. Timeout scenario
+            user.find(kind=ui.button, content="Publish").click()
+            await user.should_see("Publish Failed — Timeout")
+            await user.should_see("DNS Resolution")
+            await user.should_see("HTTP(S) Connection")
+            await user.should_see("Sending")
+            await user.should_see("Waiting")
+            await user.should_see("Receiving")
+            await user.should_see("Results")
             await user.should_see("Communication timeout after 240s")
+            assert captured_timeouts == [240.0]
+            UserInteraction(
+                user,
+                {next(b for b in user.find(ui.button).elements if "nd-dapi-publish-modal-close-btn" in b._classes)},
+                ui.button,
+            ).click()
+
+            # 2. HTTP 422 error response scenario
+            mock_mode["mode"] = "http_error"
+            user.find(kind=ui.button, content="Publish").click()
+            await user.should_see("Publish Failed (HTTP 422)")
+            await user.should_see("Invalid upstream origin")
+            UserInteraction(
+                user,
+                {next(b for b in user.find(ui.button).elements if "nd-dapi-publish-modal-close-btn" in b._classes)},
+                ui.button,
+            ).click()
+
+            # 3. HTTP 200 OK scenario
+            mock_mode["mode"] = "ok"
+            user.find(kind=ui.button, content="Publish").click()
+            await user.should_see("Publish Succeeded (HTTP 200)")
+            await user.should_see("Results — OK (HTTP 200)")
+            await user.should_see("cfg-prod-99")
+            UserInteraction(
+                user,
+                {next(b for b in user.find(ui.button).elements if "nd-dapi-publish-modal-close-btn" in b._classes)},
+                ui.button,
+            ).click()
         finally:
             httpx.AsyncClient = orig_async_client  # type: ignore[assignment]
         await asyncio.sleep(0.05)
@@ -2188,3 +2241,130 @@ async def test_github_source_of_truth_ui_pull_updated_badges_resync_and_multi_re
             await asyncio.sleep(0.05)
     finally:
         set_github_http_transport_for_tests(None)
+
+
+@pytest.mark.asyncio
+async def test_spa_nginx_licenses_jwt_expiry_and_composer_injection(fake_store: RedisStore) -> None:
+    """Verify NGINX Licenses left-menu view, live JWT expiration parsing (f5_sat), Redis-only storage,
+    and Full Composer .output.license injection via license_name reference."""
+    import json
+
+    from app.builder import build_api_gateway_declaration
+    from app.ui.apigw_view import default_apigw_state
+
+    out_rec = fake_store.save_output(
+        name="NIM License Target",
+        output_data={
+            "type": "nms",
+            "synchronous": True,
+            "nms": {
+                "url": "https://nim.example.com",
+                "username": "admin",
+                "password": "secret",
+                "instancegroup": "prod-ig",
+                "synctime": 0,
+            },
+        },
+    )
+    agw_decl = build_api_gateway_declaration(default_apigw_state(), fake_store)
+    dep_rec = fake_store.save_deployment(
+        name="Petstore Licensed GW",
+        use_case="api_gateway",
+        declaration=agw_decl,
+        ui_state=default_apigw_state(),
+    )
+
+    sample_jwt = build_sample_nginx_license_jwt(
+        sub="FNI-97xxxde-b93a-4465-b07b-514a0xxxx058",
+        iat=1726784928,
+        iss="F5 Inc.",
+        aud="urn: f5:teem",
+        jti="8axxxx270-76d6-11ef-9d89-e959a8xxxx65",
+        f5_order_type="paid",
+        f5_sat=1783900800,
+    )
+
+    async with user_simulation() as user:
+        mount_spa_page(fake_store)
+        await user.open("/")
+        saved_panel = next(el for el in user.find(ui.column).elements if "nd-saved-panel" in el._classes)
+        main_editor = next(el for el in user.find(ui.column).elements if "nd-main-editor" in el._classes)
+
+        # Navigate to NGINX Licenses in the left-hand menu
+        user.find(kind=ui.button, content="NGINX Licenses").click()
+        await user.should_see("NGINX Licenses (Redis only)")
+        _assert_right_editor_empty(main_editor)
+
+        # Click Add and paste the JWT token -> verify decoded expiration date (@1783900800 -> Mon, 13 Jul 2026 00:00:00 UTC)
+        _click_sidebar_add(user, saved_panel)
+        await user.should_see("Create NGINX License")
+        await user.should_see("Redis Only · Never Pushed to GitHub")
+
+        lic_name_inp = next(
+            inp for inp in main_editor.descendants() if isinstance(inp, ui.input) and inp._props.get("label") == "License Name *"
+        )
+        lic_name_inp.set_value("Prod NGINX Plus JWT")
+
+        jwt_ta = next(
+            ta for ta in main_editor.descendants() if isinstance(ta, ui.textarea) and ta._props.get("label") == "JWT License Token"
+        )
+        jwt_ta.set_value(sample_jwt)
+        await user.should_see("NGINX JWT License Information")
+        await user.should_see("Mon, 13 Jul 2026 00:00:00 UTC  (@1783900800)")
+        await user.should_see("FNI-97xxxde-b93a-4465-b07b-514a0xxxx058")
+
+        proxy_inp = next(
+            inp
+            for inp in main_editor.descendants()
+            if isinstance(inp, ui.input) and inp._props.get("label") == "Forward Proxy (IP:port or FQDN:port)"
+        )
+        proxy_inp.set_value("proxy.corp.local:3128")
+
+        user.find(kind=ui.button, content="Save License to Redis").click()
+        await user.should_see("Update License in Redis")
+        assert len(fake_store.list_licenses()) == 1
+        assert "git_sync" not in fake_store.list_licenses()[0]
+
+        # Navigate to Saved & Full Composer and select 'Prod NGINX Plus JWT'
+        user.find(kind=ui.button, content="Saved & Full Composer").click()
+        _click_sidebar_add(user, saved_panel)
+        await user.should_see("Full Declaration Composer")
+
+        comp_name_inp = next(
+            inp
+            for inp in main_editor.descendants()
+            if isinstance(inp, ui.input) and inp._props.get("label") == "Profile / Composer Name *"
+        )
+        comp_name_inp.set_value("Licensed Petstore Full Config")
+
+        lic_select = next(
+            sel
+            for sel in main_editor.descendants()
+            if isinstance(sel, ui.select) and sel._props.get("label") == "Select NGINX License (by Name — Redis Only)"
+        )
+        lic_select.set_value("Prod NGINX Plus JWT")
+
+        # Verify live preview injects .output.license
+        cm_editor = next(ed for ed in main_editor.descendants() if isinstance(ed, ui.codemirror))
+        preview_obj = json.loads(cm_editor.value)
+        assert preview_obj["output"]["license"]["token"] == sample_jwt
+        assert preview_obj["output"]["license"]["proxy"] == "proxy.corp.local:3128"
+        assert preview_obj["output"]["nms"]["instancegroup"] == out_rec["output"]["nms"]["instancegroup"]
+        assert preview_obj["declaration"]["http"]["servers"][0]["name"] == dep_rec["declaration"]["http"]["servers"][0]["name"]
+
+        # Save Full Composer -> Redis record references license by name ONLY (no raw JWT token)
+        user.find(kind=ui.button, content="Save Composer to Redis").click()
+        await user.should_see("Update Composer")
+        saved_comps = fake_store.list_compositions()
+        assert len(saved_comps) == 1
+        assert saved_comps[0]["license_name"] == "Prod NGINX Plus JWT"
+        assert sample_jwt not in json.dumps(saved_comps[0])
+
+        # Return to NGINX Licenses -> click Delete -> verify dependency warning modal lists 'Licensed Petstore Full Config'
+        user.find(kind=ui.button, content="NGINX Licenses").click()
+        del_btn = next(
+            b for b in saved_panel.descendants() if isinstance(b, ui.button) and b._props.get("icon") == "delete_outline"
+        )
+        UserInteraction(user, {del_btn}, ui.button).click()
+        await user.should_see("Confirm Deletion")
+        await user.should_see("Licensed Petstore Full Config")

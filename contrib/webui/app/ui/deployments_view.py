@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+import socket
+import time
+from datetime import datetime, timezone
 from typing import Any, Callable
+from urllib.parse import quote, urlsplit
 
 import httpx
 from nicegui import ui
@@ -13,6 +19,7 @@ from app.builder import (
     resolve_deployment_declaration,
 )
 from app.github_sync import resync_entity_from_github
+from app.license_inspector import get_license_record_expiry_status
 from app.store import RedisStore, resolve_output_submission_timeout
 from app.ui.deployment_graph import collect_composition_invalid_details
 from app.ui.theme import (
@@ -26,7 +33,10 @@ from app.ui.theme import (
     render_git_origin_banner,
     render_invalid_diagnostics_banner,
     render_saved_redis_sidebar,
+    set_nd_badge_variant,
 )
+
+_ORIG_HTTPX_ASYNC_CLIENT = httpx.AsyncClient
 
 
 def render_deployments_view(
@@ -55,12 +65,14 @@ def render_deployments_view(
                 if any(d["id"] == selected_deployment_id for d in deployments)
                 else (deployments[0]["id"] if deployments else "")
             ),
+            "license_name": "",
             "dapi_url": store.settings.dapi_base_url,
             "config_uid": "",
         }
 
     composer_state: dict[str, str] = _default_composer_state()
     view_mode: dict[str, bool] = {"open": False}
+    publish_modal_host = ui.element("div")
     right_pane = ui.column().classes("w-full gap-4")
     shell_refs: dict[str, Any] = {
         "mounted": False,
@@ -132,6 +144,9 @@ def render_deployments_view(
             return
 
         full_ep = f"/api/v1/declarations/full?output_id={oid}&deployment_id={did}"
+        lic_name = str(composer_state.get("license_name") or "").strip()
+        if lic_name:
+            full_ep = f"{full_ep}&license_name={quote(lic_name)}"
         try:
             out_rec = store.get_output(oid)
             dep_rec = store.get_deployment(did)
@@ -142,9 +157,20 @@ def render_deployments_view(
                     endpoint_url=full_ep,
                 )
                 return
+            lic_dict: dict[str, Any] | None = None
+            if lic_name:
+                lic_rec = store.find_license_by_name(lic_name)
+                if not lic_rec:
+                    preview.update_preview(
+                        payload=None,
+                        error=f"Selected NGINX License '{lic_name}' no longer exists in Redis.",
+                        endpoint_url=full_ep,
+                    )
+                    return
+                lic_dict = lic_rec.get("data") or {}
             out_dict = build_and_validate_output(out_rec["output"])
             decl_dict = resolve_deployment_declaration(dep_rec, store)
-            full_dict = compose_full_declaration(out_dict, decl_dict)
+            full_dict = compose_full_declaration(out_dict, decl_dict, license_dict=lic_dict)
             preview.update_preview(payload=full_dict, error=None, endpoint_url=full_ep)
         except Exception as exc:
             preview.update_preview(payload=None, error=str(exc), endpoint_url=full_ep)
@@ -155,36 +181,391 @@ def render_deployments_view(
         if not oid or not did:
             ui.notify("Select both an Output Profile and a Deployment first.", type="warning")
             return
-        try:
-            out_rec = store.get_output(oid)
-            dep_rec = store.get_deployment(did)
-            if not out_rec or not dep_rec:
-                ui.notify("Missing Output Profile or Deployment.", type="negative")
+
+        out_rec = store.get_output(oid)
+        dep_rec = store.get_deployment(did)
+        if not out_rec or not dep_rec:
+            ui.notify("Missing Output Profile or Deployment.", type="negative")
+            return
+
+        lic_name = str(composer_state.get("license_name") or "").strip()
+        lic_dict: dict[str, Any] | None = None
+        if lic_name:
+            lic_rec = store.find_license_by_name(lic_name)
+            if not lic_rec:
+                ui.notify(f"Selected NGINX License '{lic_name}' no longer exists in Redis.", type="negative")
                 return
+            lic_dict = lic_rec.get("data") or {}
+
+        try:
             full_json = compose_full_declaration(
                 build_and_validate_output(out_rec["output"]),
                 resolve_deployment_declaration(dep_rec, store),
-            )
-            timeout_s = resolve_output_submission_timeout(out_rec)
-            base = composer_state["dapi_url"].rstrip("/")
-            cuid = composer_state["config_uid"].strip()
-            url = f"{base}/v5.7/config/{cuid}" if cuid else f"{base}/v5.7/config"
-            method = "PATCH" if cuid else "POST"
-
-            async with httpx.AsyncClient(timeout=timeout_s) as client:
-                resp = await client.request(method, url, json=full_json)
-            if resp.status_code < 400:
-                ui.notify(f"{method} {url} succeeded (HTTP {resp.status_code})", type="positive")
-            else:
-                ui.notify(f"DAPI returned HTTP {resp.status_code}: {resp.text[:160]}", type="warning")
-        except httpx.TimeoutException:
-            ui.notify(
-                f"Communication timeout after {int(resolve_output_submission_timeout(out_rec))}s waiting for NGINX Declarative API / control plane. "
-                "Increase Submission Timeout in the Output Profile if WAF policies are compiling.",
-                type="negative",
+                license_dict=lic_dict,
             )
         except Exception as exc:
-            ui.notify(f"Could not reach NGINX Declarative API: {exc}", type="negative")
+            ui.notify(format_ui_error(exc), type="negative")
+            return
+
+        timeout_s = resolve_output_submission_timeout(out_rec)
+        raw_base = (composer_state["dapi_url"] or store.settings.dapi_base_url).strip().rstrip("/")
+        if not raw_base.lower().startswith(("http://", "https://")):
+            raw_base = f"http://{raw_base}"
+        cuid = composer_state["config_uid"].strip()
+        url = f"{raw_base}/v5.7/config/{cuid}" if cuid else f"{raw_base}/v5.7/config"
+        method = "PATCH" if cuid else "POST"
+
+        parsed_url = urlsplit(url)
+        scheme = (parsed_url.scheme or "http").lower()
+        host = parsed_url.hostname or "localhost"
+        port = parsed_url.port or (443 if scheme == "https" else 80)
+        path_part = parsed_url.path or "/v5.7/config"
+        serialized_body = json.dumps(full_json)
+        payload_bytes = len(serialized_body.encode("utf-8"))
+
+        stage_defs = [
+            ("dns", "DNS Resolution", f"Resolving hostname '{host}'..."),
+            ("connect", "HTTP(S) Connection", f"Opening {scheme.upper()} connection to {host}:{port}..."),
+            ("sending", "Sending", f"Transmitting {method} {path_part} ({payload_bytes:,} bytes)..."),
+            ("waiting", "Waiting", f"Waiting for NGINX Declarative API response (timeout {int(timeout_s)}s)..."),
+            ("receiving", "Receiving", "Reading HTTP status, headers, and response body..."),
+            ("results", "Results", "Inspecting Declarative API outcome..."),
+        ]
+        stage_widgets: dict[str, dict[str, Any]] = {}
+        stage_states: dict[str, str] = {k: "pending" for k, _, _ in stage_defs}
+        log_lines: list[str] = []
+
+        publish_modal_host.clear()
+        with publish_modal_host:
+            with ui.dialog().props("persistent").classes("nd-dapi-publish-modal") as pub_dialog, ui.card().classes(
+                "nd-card w-[640px] max-w-[94vw] p-5 gap-3.5"
+            ):
+                with ui.row().classes("w-full items-center justify-between gap-2 no-wrap"):
+                    with ui.row().classes("items-center gap-2.5 min-w-0"):
+                        with ui.element("div").classes(
+                            "w-8 h-8 rounded-lg bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0"
+                        ):
+                            ui.icon("rocket_launch", size="18px")
+                        with ui.column().classes("gap-0 min-w-0"):
+                            modal_title = ui.label("Publish to NGINX Declarative API").classes(
+                                "text-base font-bold truncate"
+                            )
+                            ui.label(f"{method} {url}").classes("text-[11px] font-mono nd-muted truncate")
+                    modal_status_badge = nd_badge("In Progress", variant="sky", extra_classes="text-xs shrink-0")
+
+                # 6-Stage Pipeline Checklist
+                with ui.column().classes("w-full nd-subcard p-3 gap-1.5"):
+                    for s_key, s_title, s_desc in stage_defs:
+                        with ui.row().classes("w-full items-center justify-between gap-3 no-wrap px-1 py-0.5"):
+                            with ui.row().classes("items-center gap-2.5 min-w-0 flex-1 no-wrap"):
+                                sp = ui.spinner(size="15px", color="primary").classes("shrink-0")
+                                sp.set_visibility(False)
+                                ic = ui.icon("radio_button_unchecked", size="16px").classes("nd-muted shrink-0")
+                                with ui.column().classes("gap-0 min-w-0 flex-1"):
+                                    ui.label(s_title).classes("text-xs font-semibold")
+                                    det_lbl = ui.label(s_desc).classes("text-[11px] nd-muted truncate")
+                            st_bdg = nd_badge("Waiting", variant="neutral", extra_classes="text-[10px] shrink-0")
+                            stage_widgets[s_key] = {
+                                "spinner": sp,
+                                "icon": ic,
+                                "detail": det_lbl,
+                                "badge": st_bdg,
+                            }
+
+                # Results Box (OK vs Error)
+                result_box = ui.column().classes("w-full rounded-xl border px-3.5 py-2.5 gap-1.5 nd-dapi-publish-result")
+                result_box.set_visibility(False)
+                with result_box:
+                    with ui.row().classes("items-center gap-1.5"):
+                        result_icon = ui.icon("check_circle", size="16px").classes("text-emerald-500 shrink-0")
+                        result_heading = ui.label("Publish Result").classes("text-xs font-bold")
+                    result_summary = ui.label("").classes("text-xs leading-relaxed break-words")
+                    result_payload_pre = ui.label("").classes(
+                        "w-full rounded-lg bg-slate-950/85 text-slate-100 px-3 py-2 text-[11px] font-mono "
+                        "whitespace-pre-wrap break-all max-h-40 overflow-y-auto"
+                    )
+
+                # Live Execution Logs
+                with ui.column().classes("w-full gap-1"):
+                    ui.label("Execution Logs").classes("text-[11px] font-bold uppercase tracking-wider nd-muted")
+                    log_box = (
+                        ui.textarea(value="")
+                        .props("outlined dense readonly rows=5")
+                        .classes("w-full font-mono text-[11px] nd-dapi-publish-logs")
+                    )
+
+                def _close_publish_modal() -> None:
+                    pub_dialog.close()
+                    publish_modal_host.clear()
+
+                with ui.row().classes("w-full items-center justify-between pt-1"):
+                    working_row = ui.row().classes("items-center gap-2")
+                    with working_row:
+                        ui.spinner(size="14px", color="primary")
+                        ui.label("Publishing declaration to NGINX Declarative API...").classes("text-xs nd-muted")
+
+                    footer_actions = ui.row().classes("items-center gap-2 ml-auto")
+                    footer_actions.set_visibility(False)
+                    with footer_actions:
+                        ui.button(
+                            "Copy Logs",
+                            icon="content_copy",
+                            on_click=lambda: copy_to_clipboard("\n".join(log_lines), "Publish logs copied"),
+                        ).props("outline dense no-caps size=sm").classes("px-3")
+                        ui.button(
+                            "Close",
+                            icon="close",
+                            on_click=_close_publish_modal,
+                        ).props("unelevated dense no-caps color=primary").classes(
+                            "px-4 nd-dapi-publish-modal-close-btn"
+                        )
+
+        pub_dialog.open()
+
+        def _ts() -> str:
+            return datetime.now(timezone.utc).strftime("%H:%M:%S")
+
+        def _append_log(tag: str, text: str) -> None:
+            log_lines.append(f"[{_ts()}] [{tag}] {text}")
+            log_box.value = "\n".join(log_lines)
+
+        def _update_stage(stage_key: str, status: str, detail: str) -> None:
+            stage_states[stage_key] = status
+            w = stage_widgets.get(stage_key)
+            if not w:
+                return
+            w["detail"].set_text(detail)
+            if status == "running":
+                w["spinner"].set_visibility(True)
+                w["icon"].set_visibility(False)
+                w["badge"].set_text("Running")
+                set_nd_badge_variant(w["badge"], "sky")
+            elif status == "done":
+                w["spinner"].set_visibility(False)
+                w["icon"].set_visibility(True)
+                w["icon"].props("name=check_circle")
+                w["icon"].classes(replace="text-emerald-500 shrink-0")
+                w["badge"].set_text("Done")
+                set_nd_badge_variant(w["badge"], "emerald")
+            elif status == "error":
+                w["spinner"].set_visibility(False)
+                w["icon"].set_visibility(True)
+                w["icon"].props("name=cancel")
+                w["icon"].classes(replace="text-red-500 shrink-0")
+                w["badge"].set_text("Failed")
+                set_nd_badge_variant(w["badge"], "red")
+
+        def _show_result_panel(is_ok: bool, heading: str, summary_text: str, payload_text: str) -> None:
+            if is_ok:
+                result_box.classes(
+                    replace="w-full rounded-xl border border-emerald-500/45 bg-emerald-500/10 px-3.5 py-2.5 gap-1.5 nd-dapi-publish-result"
+                )
+                result_icon.props("name=check_circle")
+                result_icon.classes(replace="text-emerald-500 shrink-0")
+                result_heading.classes(replace="text-xs font-bold text-emerald-700 dark:text-emerald-300")
+                result_summary.classes(replace="text-xs text-emerald-700 dark:text-emerald-300 leading-relaxed break-words")
+            else:
+                result_box.classes(
+                    replace="w-full rounded-xl border border-red-500/50 bg-red-500/10 px-3.5 py-2.5 gap-1.5 nd-dapi-publish-result nd-dapi-publish-result-error"
+                )
+                result_icon.props("name=error_outline")
+                result_icon.classes(replace="text-red-500 shrink-0")
+                result_heading.classes(replace="text-xs font-bold text-red-700 dark:text-red-300")
+                result_summary.classes(replace="text-xs text-red-700 dark:text-red-300 leading-relaxed break-words")
+            result_heading.set_text(heading)
+            result_summary.set_text(summary_text)
+            result_payload_pre.set_text(payload_text)
+            result_payload_pre.set_visibility(bool(payload_text.strip()))
+            result_box.set_visibility(True)
+            working_row.set_visibility(False)
+            footer_actions.set_visibility(True)
+
+        active_stage = "dns"
+        t_start = time.perf_counter()
+        try:
+            # Step 1: DNS Resolution
+            active_stage = "dns"
+            _update_stage("dns", "running", f"Resolving hostname '{host}'...")
+            _append_log("DNS", f"Resolving '{host}' (port {port})...")
+            await asyncio.sleep(0)
+            addr_infos = await asyncio.to_thread(socket.getaddrinfo, host, port, 0, socket.SOCK_STREAM)
+            resolved_ips = list(dict.fromkeys(str(ai[4][0]) for ai in addr_infos if ai and len(ai) >= 5 and ai[4]))
+            ip_display = ", ".join(resolved_ips[:3]) if resolved_ips else host
+            _update_stage("dns", "done", f"Resolved {host} -> {ip_display}")
+            _append_log("DNS", f"Resolved '{host}' -> {ip_display}")
+
+            # Step 2: HTTP(S) Connection
+            active_stage = "connect"
+            _update_stage("connect", "running", f"Opening {scheme.upper()} connection to {host}:{port}...")
+            _append_log("CONNECT", f"Opening {scheme.upper()} connection to {host}:{port}...")
+            await asyncio.sleep(0)
+
+            async def _on_httpcore_trace(event_name: str, _info: dict[str, Any]) -> None:
+                nonlocal active_stage
+                if event_name == "connection.start_tls.started":
+                    _append_log("TLS", f"Negotiating TLS handshake with {host}:{port}...")
+                elif event_name in ("connection.connect_tcp.complete", "connection.start_tls.complete"):
+                    if scheme == "http" or event_name == "connection.start_tls.complete":
+                        _update_stage("connect", "done", f"Connected via {scheme.upper()} to {host}:{port}")
+                        _append_log("CONNECT", f"Established {scheme.upper()} connection to {host}:{port}")
+                elif event_name in ("http11.send_request_headers.started", "http2.send_request_headers.started"):
+                    if stage_states["connect"] != "done":
+                        _update_stage("connect", "done", f"Connected via {scheme.upper()} to {host}:{port}")
+                    active_stage = "sending"
+                    _update_stage("sending", "running", f"Sending {method} {path_part} ({payload_bytes:,} bytes)...")
+                    _append_log("SEND", f"Transmitting {method} {url} ({payload_bytes:,} bytes)")
+                elif event_name in ("http11.receive_response_headers.started", "http2.receive_response_headers.started"):
+                    if stage_states["sending"] != "done":
+                        _update_stage("sending", "done", f"Sent {method} {path_part} ({payload_bytes:,} bytes)")
+                    active_stage = "waiting"
+                    _update_stage(
+                        "waiting",
+                        "running",
+                        f"Waiting for NGINX Declarative API response (timeout {int(timeout_s)}s)...",
+                    )
+                    _append_log("WAIT", f"Waiting for control-plane processing (timeout={int(timeout_s)}s)...")
+                elif event_name in ("http11.receive_response_headers.complete", "http2.receive_response_headers.complete"):
+                    if stage_states["waiting"] != "done":
+                        _update_stage("waiting", "done", "Response headers received from NGINX Declarative API")
+                    active_stage = "receiving"
+                    _update_stage("receiving", "running", "Receiving HTTP response body...")
+                    _append_log("RECEIVE", "Response headers received — reading response body...")
+                elif event_name in ("http11.receive_response_body.complete", "http2.receive_response_body.complete"):
+                    _update_stage("receiving", "done", "Response payload received")
+
+            async with httpx.AsyncClient(timeout=timeout_s) as client:
+                if isinstance(client, _ORIG_HTTPX_ASYNC_CLIENT):
+                    resp = await client.request(
+                        method,
+                        url,
+                        json=full_json,
+                        extensions={"trace": _on_httpcore_trace},
+                    )
+                else:
+                    _update_stage("connect", "done", f"Connected via {scheme.upper()} to {host}:{port}")
+                    _append_log("CONNECT", f"Connected via {scheme.upper()} to {host}:{port}")
+                    _update_stage("sending", "done", f"Sent {method} {path_part} ({payload_bytes:,} bytes)")
+                    _append_log("SEND", f"Sent {method} {url} ({payload_bytes:,} bytes)")
+                    active_stage = "waiting"
+                    _update_stage(
+                        "waiting",
+                        "running",
+                        f"Waiting for NGINX Declarative API response (timeout {int(timeout_s)}s)...",
+                    )
+                    _append_log("WAIT", f"Waiting for control-plane processing (timeout={int(timeout_s)}s)...")
+                    await asyncio.sleep(0)
+                    resp = await client.request(method, url, json=full_json)
+
+            # Ensure all intermediate stages are finalized (e.g. if pooled connection or MockTransport skipped socket hooks)
+            if stage_states["connect"] != "done":
+                _update_stage("connect", "done", f"Connected via {scheme.upper()} to {host}:{port}")
+            if stage_states["sending"] != "done":
+                _update_stage("sending", "done", f"Sent {method} {path_part} ({payload_bytes:,} bytes)")
+            if stage_states["waiting"] != "done":
+                _update_stage("waiting", "done", f"Response received (HTTP {resp.status_code})")
+
+            raw_resp_text = resp.text or ""
+            resp_bytes_len = len(resp.content) if hasattr(resp, "content") and resp.content is not None else len(raw_resp_text.encode("utf-8"))
+            elapsed_ms = round((time.perf_counter() - t_start) * 1000, 1)
+            _update_stage("receiving", "done", f"Received HTTP {resp.status_code} ({resp_bytes_len:,} bytes in {elapsed_ms}ms)")
+            _append_log("RECEIVE", f"Received HTTP {resp.status_code} ({resp_bytes_len:,} bytes) in {elapsed_ms}ms")
+
+            # Step 6: Results
+            active_stage = "results"
+            formatted_resp = raw_resp_text[:2400]
+            try:
+                parsed_resp = resp.json()
+                formatted_resp = json.dumps(parsed_resp, indent=2)[:2400]
+            except Exception:
+                pass
+
+            if resp.status_code < 400:
+                _update_stage("results", "done", f"OK — HTTP {resp.status_code} ({method} {path_part})")
+                _append_log("RESULT", f"OK — {method} {url} succeeded with HTTP {resp.status_code}")
+                modal_title.set_text(f"Publish Succeeded (HTTP {resp.status_code})")
+                modal_status_badge.set_text(f"OK · HTTP {resp.status_code}")
+                set_nd_badge_variant(modal_status_badge, "emerald")
+                _show_result_panel(
+                    True,
+                    f"Results — OK (HTTP {resp.status_code})",
+                    f"{method} {url} completed in {elapsed_ms}ms.",
+                    formatted_resp,
+                )
+                with right_pane:
+                    ui.notify(f"{method} {url} succeeded (HTTP {resp.status_code})", type="positive")
+            else:
+                _update_stage("results", "error", f"Error — HTTP {resp.status_code} returned by Declarative API")
+                _append_log("RESULT", f"ERROR — {method} {url} returned HTTP {resp.status_code}")
+                modal_title.set_text(f"Publish Failed (HTTP {resp.status_code})")
+                modal_status_badge.set_text(f"Error · HTTP {resp.status_code}")
+                set_nd_badge_variant(modal_status_badge, "red")
+                _show_result_panel(
+                    False,
+                    f"Results — Error Response (HTTP {resp.status_code})",
+                    f"NGINX Declarative API returned HTTP {resp.status_code} for {method} {url}.",
+                    formatted_resp or f"HTTP {resp.status_code} (empty body)",
+                )
+                with right_pane:
+                    ui.notify(f"DAPI returned HTTP {resp.status_code}: {raw_resp_text[:160]}", type="warning")
+
+        except socket.gaierror as exc:
+            err_msg = f"DNS resolution failed for host '{host}': {exc}"
+            _update_stage("dns", "error", err_msg)
+            _update_stage("results", "error", "Failed during DNS resolution")
+            _append_log("ERROR", err_msg)
+            modal_title.set_text("Publish Failed — DNS Error")
+            modal_status_badge.set_text("DNS Failed")
+            set_nd_badge_variant(modal_status_badge, "red")
+            _show_result_panel(False, "Results — DNS Resolution Error", err_msg, f"{type(exc).__name__}: {exc}")
+            with right_pane:
+                ui.notify(err_msg, type="negative")
+
+        except httpx.TimeoutException as exc:
+            fail_stage = "connect" if isinstance(exc, httpx.ConnectTimeout) else (
+                "sending" if isinstance(exc, httpx.WriteTimeout) else "waiting"
+            )
+            err_msg = (
+                f"Communication timeout after {int(timeout_s)}s waiting for NGINX Declarative API / control plane. "
+                "Increase Submission Timeout in the Output Profile if WAF policies are compiling."
+            )
+            _update_stage(fail_stage, "error", err_msg)
+            _update_stage("results", "error", f"Timed out after {int(timeout_s)}s")
+            _append_log("ERROR", f"{err_msg} ({type(exc).__name__}: {exc})")
+            modal_title.set_text("Publish Failed — Timeout")
+            modal_status_badge.set_text("Timed Out")
+            set_nd_badge_variant(modal_status_badge, "red")
+            _show_result_panel(
+                False,
+                "Results — Communication Timeout",
+                err_msg,
+                f"Endpoint: {method} {url}\nTimeout:  {int(timeout_s)}s\nDetail:   {type(exc).__name__}: {exc}",
+            )
+            with right_pane:
+                ui.notify(err_msg, type="negative")
+
+        except Exception as exc:
+            fail_stage = active_stage
+            if isinstance(exc, httpx.ConnectError):
+                fail_stage = "connect"
+            elif isinstance(exc, httpx.WriteError):
+                fail_stage = "sending"
+            elif isinstance(exc, (httpx.ReadError, httpx.RemoteProtocolError)):
+                fail_stage = "receiving"
+            err_msg = f"Could not reach NGINX Declarative API: {exc}"
+            _update_stage(fail_stage, "error", str(exc))
+            _update_stage("results", "error", "Publish failed due to connection/protocol error")
+            _append_log("ERROR", f"{err_msg} ({type(exc).__name__})")
+            modal_title.set_text("Publish Failed")
+            modal_status_badge.set_text("Failed")
+            set_nd_badge_variant(modal_status_badge, "red")
+            _show_result_panel(
+                False,
+                "Results — Error",
+                err_msg,
+                f"Stage:    {fail_stage}\nEndpoint: {method} {url}\nDetail:   {type(exc).__name__}: {exc}",
+            )
+            with right_pane:
+                ui.notify(err_msg, type="negative")
 
     def _on_add() -> None:
         composer_state.clear()
@@ -205,6 +586,7 @@ def render_deployments_view(
                 "description": fresh.get("description", ""),
                 "output_id": fresh.get("output_id", ""),
                 "deployment_id": fresh.get("deployment_id", ""),
+                "license_name": fresh.get("license_name", ""),
                 "dapi_url": fresh.get("dapi_url") or store.settings.dapi_base_url,
                 "config_uid": fresh.get("config_uid", ""),
             }
@@ -231,6 +613,7 @@ def render_deployments_view(
                 "description": fresh.get("description", ""),
                 "output_id": fresh.get("output_id", ""),
                 "deployment_id": fresh.get("deployment_id", ""),
+                "license_name": fresh.get("license_name", ""),
                 "dapi_url": fresh.get("dapi_url") or store.settings.dapi_base_url,
                 "config_uid": fresh.get("config_uid", ""),
             }
@@ -259,6 +642,7 @@ def render_deployments_view(
                 description=composer_state["description"],
                 dapi_url=composer_state["dapi_url"],
                 config_uid=composer_state["config_uid"],
+                license_name=composer_state.get("license_name", ""),
                 composition_id=target_id,
             )
             composer_state["id"] = saved["id"]
@@ -321,13 +705,18 @@ def render_deployments_view(
         for comp in items:
             oid = comp.get("output_id", "")
             did = comp.get("deployment_id", "")
+            lic_nm = str(comp.get("license_name") or "").strip()
             resolved_out_name = out_by_id.get(oid) or comp.get("output_name") or ""
             resolved_dep_name = dep_by_id.get(did) or comp.get("deployment_name") or ""
             pairing_summary = " → ".join(p for p in (resolved_out_name, resolved_dep_name) if p)
+            lic_summary = f"License: {lic_nm}" if lic_nm else ""
             raw_desc = str(comp.get("description") or "").strip()
-            sub_txt = f"{pairing_summary} · {raw_desc}" if (pairing_summary and raw_desc) else (pairing_summary or raw_desc)
+            sub_txt = " · ".join(p for p in (pairing_summary, lic_summary, raw_desc) if p)
             gs = comp.get("git_sync") if (gh_configured and isinstance(comp.get("git_sync"), dict)) else None
             has_remote_baseline = bool(gs and not gs.get("pending_push") and (gs.get("path") or gs.get("baseline")))
+            copy_ep = f"/api/v1/declarations/full?output_id={oid}&deployment_id={did}"
+            if lic_nm:
+                copy_ep = f"{copy_ep}&license_name={quote(lic_nm)}"
             entries.append(
                 {
                     "title": comp["name"],
@@ -346,7 +735,7 @@ def render_deployments_view(
                     "on_select": lambda r=comp: _load_composition(r),
                     "on_clone": lambda r=comp: _clone_composition(r),
                     "clone_tooltip": "Clone Composer",
-                    "copy_endpoint": f"/api/v1/declarations/full?output_id={oid}&deployment_id={did}",
+                    "copy_endpoint": copy_ep,
                     "delete_kind_label": "Composer",
                     "on_delete": lambda cid_val=comp["id"]: _delete_composition(cid_val),
                 }
@@ -369,6 +758,7 @@ def render_deployments_view(
         left_col.clear()
         curr_outputs = store.list_outputs()
         curr_deps = store.list_deployments()
+        curr_licenses = store.list_licenses()
 
         def _uc_short(uc: str) -> str:
             if uc == "api_gateway":
@@ -385,6 +775,18 @@ def render_deployments_view(
             d["id"]: f"{d['name']} ({_uc_short(d.get('use_case', ''))} · {d['id'][:8]})"
             for d in curr_deps
         }
+        lic_opts: dict[str, str] = {"": "(None — preserve instance license)"}
+        for lic in curr_licenses:
+            l_name = lic["name"]
+            l_ep = str((lic.get("data") or {}).get("endpoint") or "product.connect.nginx.com")
+            l_jwt = get_license_record_expiry_status(lic)
+            if l_jwt and l_jwt.get("valid_jwt") and l_jwt.get("expiration_date"):
+                lic_opts[l_name] = f"{l_name} ({l_ep} · Exp: {l_jwt['expiration_date']})"
+            else:
+                lic_opts[l_name] = f"{l_name} ({l_ep})"
+        cur_lic_name = str(composer_state.get("license_name") or "").strip()
+        if cur_lic_name and cur_lic_name not in lic_opts:
+            lic_opts[cur_lic_name] = f"{cur_lic_name} (missing in Redis)"
         selected_dep_rec = next((d for d in curr_deps if d["id"] == composer_state["deployment_id"]), None)
         cur_comp_rec = store.get_composition(composer_state["id"]) if composer_state.get("id") else None
 
@@ -406,6 +808,7 @@ def render_deployments_view(
                         str(composer_state.get("output_id") or ""),
                         str(composer_state.get("deployment_id") or ""),
                         store,
+                        license_name=str(composer_state.get("license_name") or ""),
                     ),
                 )
             with ui.card().classes("nd-card w-full p-5 gap-3"):
@@ -464,8 +867,25 @@ def render_deployments_view(
                             "Open selected Deployment in its visual builder"
                         )
 
+                with ui.row().classes("w-full gap-3 flex-wrap items-center"):
+                    ui.select(
+                        options=lic_opts,
+                        label="Select NGINX License (by Name — Redis Only)",
+                        value=cur_lic_name if cur_lic_name in lic_opts else "",
+                        on_change=lambda e: (
+                            composer_state.update({"license_name": str(e.value or "")}),
+                            _rebuild_left(),
+                            _refresh_composer_preview(),
+                        ),
+                    ).props("outlined dense").classes("w-full").tooltip(
+                        "Optional NGINX Plus license from Redis to inject into the composed declaration. Saved Composer JSONs reference the license strictly by name so raw JWT tokens never leave Redis."
+                    )
+
                 oid = composer_state["output_id"] or "<output_id>"
                 did = composer_state["deployment_id"] or "<deployment_id>"
+                full_json_path = f"/api/v1/declarations/full?output_id={oid}&deployment_id={did}"
+                if cur_lic_name:
+                    full_json_path = f"{full_json_path}&license_name={quote(cur_lic_name)}"
                 with ui.column().classes("w-full nd-subcard p-3 gap-2"):
                     ui.label("Programmatic REST API Endpoints").classes("text-xs font-semibold nd-muted")
                     _endpoint_copy_row(
@@ -478,9 +898,13 @@ def render_deployments_view(
                     )
                     _endpoint_copy_row(
                         label="Full v5.7 JSON",
-                        path=f"/api/v1/declarations/full?output_id={oid}&deployment_id={did}",
+                        path=full_json_path,
                     )
                     if composer_state.get("id"):
+                        _endpoint_copy_row(
+                            label="Composer Metadata",
+                            path=f"/api/v1/compositions/{composer_state['id']}",
+                        )
                         _endpoint_copy_row(
                             label="Composer JSON",
                             path=f"/api/v1/compositions/{composer_state['id']}/declaration",
@@ -505,10 +929,10 @@ def render_deployments_view(
                             "Leave empty to create a new deployment via POST /v5.7/config, or enter an existing configUid to update via PATCH /v5.7/config/{configUid}."
                         )
                         ui.button(
-                            "Push to /v5.7/config",
+                            "Publish",
                             icon="rocket_launch",
                             on_click=_push_to_dapi,
-                        ).props("unelevated dense no-caps color=primary")
+                        ).props("unelevated dense no-caps color=primary").classes("px-3.5 nd-dapi-publish-btn")
 
                 with ui.row().classes("w-full items-center justify-end gap-2 pt-1"):
                     if composer_state.get("id"):
@@ -533,4 +957,4 @@ def _endpoint_copy_row(label: str, path: str) -> None:
         ui.button(
             icon="content_copy",
             on_click=lambda _, p=path: copy_to_clipboard(p, f"Copied {p}"),
-        ).props("flat dense round size=xs")
+        ).props(f'flat dense round size=xs data-nd-copy="{path}"')

@@ -11,6 +11,7 @@ from app.store import RedisStore
 from app.ui.apigw_view import render_apigw_view
 from app.ui.deployments_view import render_deployments_view
 from app.ui.github_view import render_github_view
+from app.ui.licenses_view import render_licenses_view
 from app.ui.output_view import render_output_profiles_view
 from app.ui.profiles_view import render_profiles_view
 from app.ui.rplb_view import render_rplb_view
@@ -26,7 +27,19 @@ NAV_GROUPS: list[tuple[str, str, list[dict[str, str]]]] = [
                 "key": "outputs",
                 "label": "Output Profiles",
                 "icon": "cloud_upload",
-                "tooltip": "Configure NGINX Instance Manager and NGINX One Console targets, credentials, licensing, and GitOps sync intervals.",
+                "tooltip": "Configure NGINX Instance Manager and NGINX One Console targets, credentials, modules, and GitOps sync intervals.",
+            },
+        ],
+    ),
+    (
+        "NGINX Licenses",
+        "NGINX Plus R33+ subscription licenses and usage reporting stored strictly in local Redis (never pushed to GitHub).",
+        [
+            {
+                "key": "licenses",
+                "label": "NGINX Licenses",
+                "icon": "workspace_premium",
+                "tooltip": "Manage NGINX Plus JWT license tokens and usage reporting settings in local Redis — never synchronized to GitHub.",
             },
         ],
     ),
@@ -167,6 +180,7 @@ def mount_spa_page(store: RedisStore) -> None:
         nav_invalid_badges: dict[str, ui.badge] = {}
         nav_updated_badges: dict[str, ui.badge] = {}
         tls_nav_icons: dict[str, Any] = {"expired": None, "expiring": None}
+        license_nav_icons: dict[str, Any] = {"expired": None, "expiring": None}
 
         def _register_editor(ed: Any) -> None:
             active_editors.append(ed)
@@ -249,6 +263,10 @@ def mount_spa_page(store: RedisStore) -> None:
                     ui.label(f"Outputs: {counts['outputs']}").classes("text-[11px]")
 
                 with ui.element("div").classes("nd-status-pill max-lg:hidden"):
+                    ui.icon("workspace_premium", size="14px").classes("text-emerald-500")
+                    ui.label(f"Licenses: {counts.get('licenses', 0)}").classes("text-[11px]")
+
+                with ui.element("div").classes("nd-status-pill max-lg:hidden"):
                     ui.icon("tune", size="14px").classes("text-sky-500")
                     ui.label(f"Profiles: {counts['profiles_total']}").classes("text-[11px]")
 
@@ -288,6 +306,7 @@ def mount_spa_page(store: RedisStore) -> None:
             upd_by_cat = counts.get("profiles_updated_by_category") or {}
             badge_counts = {
                 "outputs": counts.get("outputs", 0),
+                "licenses": counts.get("licenses", 0),
                 "prof_authentication": by_cat.get("authentication", 0),
                 "prof_authorization": by_cat.get("authorization", 0),
                 "prof_rate_limit": by_cat.get("rate_limit", 0),
@@ -349,6 +368,13 @@ def mount_spa_page(store: RedisStore) -> None:
             if tls_nav_icons.get("expiring") is not None:
                 tls_nav_icons["expiring"].set_visibility(soon_cnt > 0)
 
+            lic_exp_cnt = int(counts.get("licenses_expired", 0))
+            lic_soon_cnt = int(counts.get("licenses_expiring_soon", 0))
+            if license_nav_icons.get("expired") is not None:
+                license_nav_icons["expired"].set_visibility(lic_exp_cnt > 0)
+            if license_nav_icons.get("expiring") is not None:
+                license_nav_icons["expiring"].set_visibility(lic_soon_cnt > 0)
+
             _update_nav_highlights()
 
         # ---------------- LEFT NAVIGATION SIDEBAR ----------------
@@ -389,7 +415,22 @@ def mount_spa_page(store: RedisStore) -> None:
                                     soon_ic.set_visibility(False)
                                     tls_nav_icons["expired"] = exp_ic
                                     tls_nav_icons["expiring"] = soon_ic
-                                if k != "sot_github":
+                                if k == "licenses":
+                                    l_exp_ic = (
+                                        ui.icon("cancel", size="15px")
+                                        .classes("text-red-500 shrink-0 nd-nav-license-expired-icon")
+                                        .tooltip("At least one NGINX License has expired or is invalid")
+                                    )
+                                    l_exp_ic.set_visibility(False)
+                                    l_soon_ic = (
+                                        ui.icon("error", size="15px")
+                                        .classes("text-amber-500 shrink-0 nd-nav-license-expiring-icon")
+                                        .tooltip("At least one NGINX License expires within 15 days")
+                                    )
+                                    l_soon_ic.set_visibility(False)
+                                    license_nav_icons["expired"] = l_exp_ic
+                                    license_nav_icons["expiring"] = l_soon_ic
+                                if k not in ("sot_github", "licenses"):
                                     upd_bdg = nd_badge(
                                         "0",
                                         variant="indigo",
@@ -468,6 +509,14 @@ def mount_spa_page(store: RedisStore) -> None:
             with main_workspace:
                 if section_key == "outputs":
                     render_output_profiles_view(
+                        store=store,
+                        on_data_changed=_refresh_status_bar,
+                        is_dark_getter=_is_dark,
+                        register_editor=_register_editor,
+                        saved_container=saved_sidebar,
+                    )
+                elif section_key == "licenses":
+                    render_licenses_view(
                         store=store,
                         on_data_changed=_refresh_status_bar,
                         is_dark_getter=_is_dark,

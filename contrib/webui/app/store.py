@@ -13,6 +13,7 @@ import redis
 
 from app.cert_inspector import get_tls_profile_expiry_status
 from app.config import Settings, get_settings
+from app.license_inspector import get_license_record_expiry_status
 
 PROFILE_CATEGORIES: tuple[str, ...] = (
     "authentication",
@@ -92,7 +93,7 @@ def build_entity_git_baseline(entity_kind: str, record: dict[str, Any]) -> dict[
             "declaration": copy.deepcopy(record.get("declaration") or {}),
             "ui_state": norm_ui,
         }
-    # composition / full composer
+    # composition / full composer (references license strictly by name, never raw JWT)
     return {
         "name": str(record.get("name") or ""),
         "description": str(record.get("description") or ""),
@@ -100,6 +101,7 @@ def build_entity_git_baseline(entity_kind: str, record: dict[str, Any]) -> dict[
         "output_name": str(record.get("output_name") or ""),
         "deployment_id": str(record.get("deployment_id") or ""),
         "deployment_name": str(record.get("deployment_name") or ""),
+        "license_name": str(record.get("license_name") or ""),
         "dapi_url": str(record.get("dapi_url") or ""),
         "config_uid": str(record.get("config_uid") or ""),
     }
@@ -189,6 +191,9 @@ class RedisStore:
     def _compositions_key(self) -> str:
         return f"{self._prefix}:compositions"
 
+    def _licenses_key(self) -> str:
+        return f"{self._prefix}:licenses"
+
     def _github_profiles_key(self) -> str:
         return f"{self._prefix}:github_profiles"
 
@@ -223,6 +228,9 @@ class RedisStore:
                 "counts": {
                     "outputs": 0,
                     "outputs_updated": 0,
+                    "licenses": 0,
+                    "licenses_expired": 0,
+                    "licenses_expiring_soon": 0,
                     "profiles_total": 0,
                     "profiles_by_category": {c: 0 for c in PROFILE_CATEGORIES},
                     "profiles_updated_by_category": {c: 0 for c in PROFILE_CATEGORIES},
@@ -268,6 +276,19 @@ class RedisStore:
         outputs_list = self.list_outputs()
         outputs_count = len(outputs_list)
         outputs_updated = sum(1 for o in outputs_list if _is_git_dirty(o))
+
+        # NGINX Licenses strictly reside in Redis and are NEVER pushed to GitHub
+        licenses_list = self.list_licenses()
+        licenses_count = len(licenses_list)
+        licenses_expired = 0
+        licenses_expiring = 0
+        for lic_rec in licenses_list:
+            lic_info = get_license_record_expiry_status(lic_rec)
+            if lic_info:
+                if not lic_info.get("valid_jwt") or lic_info.get("expiry_status") == "expired":
+                    licenses_expired += 1
+                elif lic_info.get("expiry_status") == "expiring_soon":
+                    licenses_expiring += 1
 
         by_cat: dict[str, int] = {}
         updated_by_cat: dict[str, int] = {}
@@ -351,6 +372,9 @@ class RedisStore:
             "counts": {
                 "outputs": outputs_count,
                 "outputs_updated": outputs_updated,
+                "licenses": licenses_count,
+                "licenses_expired": licenses_expired,
+                "licenses_expiring_soon": licenses_expiring,
                 "profiles_total": sum(by_cat.values()),
                 "profiles_by_category": by_cat,
                 "profiles_updated_by_category": updated_by_cat,
@@ -724,6 +748,7 @@ class RedisStore:
         description: str = "",
         dapi_url: str = "",
         config_uid: str = "",
+        license_name: str | None = None,
         composition_id: str | None = None,
         git_sync: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
@@ -737,6 +762,22 @@ class RedisStore:
         did_clean = deployment_id.strip()
         out_rec = self.get_output(oid_clean) if oid_clean else None
         dep_rec = self.get_deployment(did_clean) if did_clean else None
+
+        if license_name is None:
+            resolved_lic_name = str((existing or {}).get("license_name") or "").strip()
+        else:
+            resolved_lic_name = license_name.strip()
+
+        lic_rec = self.find_license_by_name(resolved_lic_name) if resolved_lic_name else None
+        if resolved_lic_name and lic_rec is None and git_sync is None:
+            raise ValueError(f"NGINX License '{resolved_lic_name}' not found in Redis.")
+
+        invalid_flag = False
+        invalid_reasons: list[str] = []
+        if resolved_lic_name and lic_rec is None:
+            invalid_flag = True
+            invalid_reasons.append(f"Referenced NGINX License '{resolved_lic_name}' does not exist in local Redis.")
+
         record = {
             "id": cid,
             "name": clean_name,
@@ -745,10 +786,11 @@ class RedisStore:
             "output_name": out_rec["name"] if out_rec else str((existing or {}).get("output_name") or ""),
             "deployment_id": did_clean,
             "deployment_name": dep_rec["name"] if dep_rec else str((existing or {}).get("deployment_name") or ""),
+            "license_name": resolved_lic_name,
             "dapi_url": dapi_url.strip(),
             "config_uid": config_uid.strip(),
-            "invalid": False,
-            "invalid_reasons": [],
+            "invalid": invalid_flag,
+            "invalid_reasons": invalid_reasons,
             "created_at": existing["created_at"] if existing else now,
             "updated_at": now,
         }
@@ -790,8 +832,111 @@ class RedisStore:
             return []
         return [c for c in self.list_compositions() if c.get("output_id") == target]
 
+    def find_compositions_using_license(self, license_name: str) -> list[dict[str, Any]]:
+        """Return all Full Composer entries referencing *license_name*."""
+        target = (license_name or "").strip()
+        if not target:
+            return []
+        return [c for c in self.list_compositions() if str(c.get("license_name") or "").strip() == target]
+
     def delete_composition(self, composition_id: str) -> bool:
         return bool(self._client.hdel(self._compositions_key(), composition_id))
+
+    # ------------------------------------------------------------------
+    # NGINX Licenses (.output.license — Strictly Redis-Only, Never GitHub)
+    # ------------------------------------------------------------------
+
+    def list_licenses(self) -> list[dict[str, Any]]:
+        raw_map = self._client.hgetall(self._licenses_key())
+        items = [json.loads(v) for v in raw_map.values()]
+        items.sort(key=lambda x: (x.get("name", "").lower(), x.get("updated_at", "")))
+        return items
+
+    def get_license(self, license_id: str) -> dict[str, Any] | None:
+        raw = self._client.hget(self._licenses_key(), license_id)
+        return json.loads(raw) if raw else None
+
+    def find_license_by_name(self, license_name: str) -> dict[str, Any] | None:
+        target = (license_name or "").strip()
+        if not target:
+            return None
+        for item in self.list_licenses():
+            if item.get("name") == target:
+                return item
+        return None
+
+    def save_license(
+        self,
+        name: str,
+        data: dict[str, Any],
+        description: str = "",
+        license_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Persist an NGINX Plus license entry strictly in local Redis (never flagged or pushed to GitHub)."""
+        clean_name = (name or "").strip()
+        if not clean_name:
+            raise ValueError("License name is required.")
+        lid = (license_id or "").strip() or str(uuid.uuid4())
+        existing = self.get_license(lid)
+
+        for other in self.list_licenses():
+            if other["id"] != lid and other.get("name") == clean_name:
+                raise ValueError(
+                    f"An NGINX License named '{clean_name}' already exists (id: {other['id']})."
+                )
+
+        now = utc_now_iso()
+        record = {
+            "id": lid,
+            "name": clean_name,
+            "description": (description or "").strip(),
+            "data": data,
+            "created_at": existing["created_at"] if existing else now,
+            "updated_at": now,
+        }
+        self._client.hset(self._licenses_key(), lid, json.dumps(record))
+
+        # Cascade license name rename to referencing Full Composers
+        if existing and existing.get("name") and existing["name"] != clean_name:
+            old_name = existing["name"]
+            for comp in self.find_compositions_using_license(old_name):
+                prev_comp = copy.deepcopy(comp)
+                comp["license_name"] = clean_name
+                comp["updated_at"] = now
+                _recompute_record_git_sync("composition", comp, prev_comp)
+                self._client.hset(self._compositions_key(), comp["id"], json.dumps(comp))
+
+        # Clear missing-license invalidation on Full Composers that already reference clean_name
+        for comp in self.find_compositions_using_license(clean_name):
+            if comp.get("invalid"):
+                remaining = [
+                    r
+                    for r in (comp.get("invalid_reasons") or [])
+                    if f"NGINX License '{clean_name}'" not in str(r)
+                ]
+                out_ok = bool(comp.get("output_id") and self.get_output(comp["output_id"]))
+                dep_rec = self.get_deployment(comp["deployment_id"]) if comp.get("deployment_id") else None
+                dep_ok = bool(dep_rec and not dep_rec.get("invalid"))
+                if not remaining and out_ok and dep_ok:
+                    comp["invalid"] = False
+                    comp["invalid_reasons"] = []
+                    self._client.hset(self._compositions_key(), comp["id"], json.dumps(comp))
+                elif len(remaining) != len(comp.get("invalid_reasons") or []):
+                    comp["invalid_reasons"] = remaining
+                    self._client.hset(self._compositions_key(), comp["id"], json.dumps(comp))
+
+        return record
+
+    def delete_license(self, license_id: str) -> bool:
+        existing = self.get_license(license_id)
+        if existing:
+            lic_name = existing.get("name", license_id)
+            for comp in self.find_compositions_using_license(lic_name):
+                self.mark_composition_invalid(
+                    comp["id"],
+                    f"Referenced NGINX License '{lic_name}' was deleted.",
+                )
+        return bool(self._client.hdel(self._licenses_key(), license_id))
 
     # ------------------------------------------------------------------
     # Source of Truth: GitHub Repository Profiles

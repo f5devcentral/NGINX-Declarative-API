@@ -888,8 +888,92 @@ APP_GRAPH_INTERACTION_JS = r"""
 """
 
 
+APP_CLIPBOARD_JS = r"""
+(function() {
+  if (window.__ndClipboardControllerInstalled) return;
+  window.__ndClipboardControllerInstalled = true;
+
+  window.__ndFallbackCopyText = function(str) {
+    var ta = document.createElement('textarea');
+    ta.value = str;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '0';
+    ta.style.left = '-9999px';
+    ta.style.opacity = '0';
+    var host = document.querySelector('.q-dialog__inner') || document.body;
+    host.appendChild(ta);
+    var prevFocus = document.activeElement;
+    ta.focus({ preventScroll: true });
+    ta.select();
+    ta.setSelectionRange(0, str.length);
+    var ok = false;
+    try {
+      ok = document.execCommand('copy');
+    } catch (_err) {
+      ok = false;
+    }
+    host.removeChild(ta);
+    if (prevFocus && typeof prevFocus.focus === 'function') {
+      try { prevFocus.focus({ preventScroll: true }); } catch (_e) {}
+    }
+    return ok;
+  };
+
+  window.__ndCopyText = function(text) {
+    var str = String(text == null ? '' : text);
+    var syncCopied = window.__ndFallbackCopyText(str);
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(str).catch(function() {
+        if (!syncCopied) window.__ndFallbackCopyText(str);
+      });
+      return true;
+    }
+    return syncCopied;
+  };
+
+  document.addEventListener('click', function(e) {
+    var target = e.target;
+    if (!target || !target.closest) return;
+
+    var directBtn = target.closest('[data-nd-copy]');
+    if (directBtn) {
+      var val = directBtn.getAttribute('data-nd-copy') || '';
+      if (val) window.__ndCopyText(val);
+      return;
+    }
+
+    var jsonBtn = target.closest('.nd-copy-json-btn');
+    if (jsonBtn) {
+      var card = jsonBtn.closest('.nd-live-json-card');
+      var cmDom = card ? card.querySelector('.nicegui-codemirror') : null;
+      var comp = (cmDom && typeof getElement === 'function') ? getElement(cmDom) : null;
+      var txt = '';
+      if (comp && comp.editor && comp.editor.state && comp.editor.state.doc) {
+        txt = comp.editor.state.doc.toString();
+      } else if (comp && typeof comp.value === 'string') {
+        txt = comp.value;
+      }
+      if (txt) window.__ndCopyText(txt);
+      return;
+    }
+
+    var epBtn = target.closest('.nd-copy-endpoint-btn');
+    if (epBtn) {
+      var epCard = epBtn.closest('.nd-live-json-card');
+      var epLbl = epCard ? epCard.querySelector('.nd-endpoint-label') : null;
+      if (epLbl && epLbl.textContent) {
+        var epStr = epLbl.textContent.replace(/^GET\s+/i, '').trim();
+        if (epStr) window.__ndCopyText(epStr);
+      }
+    }
+  }, true);
+})();
+"""
+
+
 def inject_theme() -> None:
-    """Configure Quasar brand colors and inject Dark/Light CSS tokens and graph controller."""
+    """Configure Quasar brand colors and inject Dark/Light CSS tokens, clipboard helper, and graph controller."""
     ui.colors(
         primary="#00a94f",
         secondary="#0ea5e9",
@@ -900,6 +984,7 @@ def inject_theme() -> None:
         info="#3b82f6",
     )
     ui.add_head_html(f"<style>{APP_CUSTOM_CSS}</style>")
+    ui.add_head_html(f"<script>{APP_CLIPBOARD_JS}</script>")
     ui.add_head_html(f"<script>{APP_GRAPH_INTERACTION_JS}</script>")
 
 
@@ -909,8 +994,8 @@ def cm_theme(is_dark: bool) -> str:
 
 
 def copy_to_clipboard(text: str, label: str = "Copied to clipboard") -> None:
-    """Copy *text* to browser clipboard and display a sleek toast."""
-    ui.clipboard.write(text)
+    """Copy *text* to browser clipboard (supporting both HTTPS and HTTP origins) and display a sleek toast."""
+    ui.run_javascript(f"window.__ndCopyText({json.dumps(str(text))})")
     ui.notify(label, type="positive", position="bottom-right", timeout=1800)
 
 
@@ -1711,7 +1796,9 @@ def render_saved_redis_sidebar(
                             ui.button(
                                 icon="content_copy",
                                 on_click=lambda _, p=copy_ep: copy_to_clipboard(p, f"Copied {p}"),
-                            ).props("flat dense round size=xs").classes("nd-saved-action-btn").tooltip(
+                            ).props(f'flat dense round size=xs data-nd-copy="{copy_ep}"').classes(
+                                "nd-saved-action-btn"
+                            ).tooltip(
                                 f"Copy REST endpoint: {copy_ep}"
                             )
                         if callable(on_resync):
@@ -1837,7 +1924,7 @@ class LiveJsonPanel:
         self._current_json_str = "{}"
         self._endpoint_url = ""
 
-        with ui.card().classes("nd-card w-full p-4 gap-3"):
+        with ui.card().classes("nd-card nd-live-json-card w-full p-4 gap-3"):
             with ui.row().classes("w-full items-center justify-between"):
                 with ui.row().classes("items-center gap-2"):
                     ui.icon("data_object", size="18px").classes("text-emerald-600 dark:text-emerald-400")
@@ -1848,11 +1935,11 @@ class LiveJsonPanel:
                 "w-full items-center justify-between nd-subcard px-3 py-1.5 gap-2"
             )
             with self.endpoint_row:
-                self.endpoint_label = ui.label("").classes("text-xs font-mono truncate flex-1")
+                self.endpoint_label = ui.label("").classes("text-xs font-mono truncate flex-1 nd-endpoint-label")
                 ui.button(
                     icon="content_copy",
                     on_click=lambda: copy_to_clipboard(self._endpoint_url, "REST API endpoint copied"),
-                ).props("flat dense round size=xs").tooltip("Copy REST API path")
+                ).props("flat dense round size=xs").classes("nd-copy-endpoint-btn").tooltip("Copy REST API path")
             self.endpoint_row.set_visibility(False)
 
             self.error_banner = ui.label("").classes(
@@ -1875,7 +1962,7 @@ class LiveJsonPanel:
                     "Copy JSON",
                     icon="content_copy",
                     on_click=lambda: copy_to_clipboard(self._current_json_str, "Declarative JSON copied"),
-                ).props("outline dense no-caps size=sm")
+                ).props("outline dense no-caps size=sm").classes("nd-copy-json-btn")
                 ui.button(
                     "Download",
                     icon="download",
