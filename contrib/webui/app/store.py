@@ -46,6 +46,111 @@ def utc_now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
+def mask_secret_token(token: str) -> str:
+    """Return a masked display representation of a Personal Access Token."""
+    raw = (token or "").strip()
+    if not raw:
+        return ""
+    if len(raw) <= 8:
+        return "••••" + raw[-2:]
+    return f"{raw[:4]}••••{raw[-4:]}"
+
+
+def is_masked_token(token: str) -> bool:
+    """Return True when *token* contains the masked placeholder ``••••``."""
+    return "••••" in (token or "")
+
+
+def build_entity_git_baseline(entity_kind: str, record: dict[str, Any]) -> dict[str, Any]:
+    """Build a canonical semantic snapshot of *record* for GitHub change detection and resync."""
+    if entity_kind == "output":
+        return {
+            "name": str(record.get("name") or ""),
+            "description": str(record.get("description") or ""),
+            "output": copy.deepcopy(record.get("output") or {}),
+            "ui_meta": copy.deepcopy(record.get("ui_meta") or {}),
+        }
+    if entity_kind == "profile":
+        return {
+            "category": str(record.get("category") or ""),
+            "subtype": str(record.get("subtype") or ""),
+            "name": str(record.get("name") or ""),
+            "description": str(record.get("description") or ""),
+            "data": copy.deepcopy(record.get("data") or {}),
+            "ui_meta": copy.deepcopy(record.get("ui_meta") or {}),
+        }
+    if entity_kind == "deployment":
+        norm_ui = {
+            k: v
+            for k, v in copy.deepcopy(record.get("ui_state") or {}).items()
+            if k not in ("deployment_id", "deployment_name", "deployment_description")
+        }
+        return {
+            "name": str(record.get("name") or ""),
+            "description": str(record.get("description") or ""),
+            "use_case": str(record.get("use_case") or ""),
+            "declaration": copy.deepcopy(record.get("declaration") or {}),
+            "ui_state": norm_ui,
+        }
+    # composition / full composer
+    return {
+        "name": str(record.get("name") or ""),
+        "description": str(record.get("description") or ""),
+        "output_id": str(record.get("output_id") or ""),
+        "output_name": str(record.get("output_name") or ""),
+        "deployment_id": str(record.get("deployment_id") or ""),
+        "deployment_name": str(record.get("deployment_name") or ""),
+        "dapi_url": str(record.get("dapi_url") or ""),
+        "config_uid": str(record.get("config_uid") or ""),
+    }
+
+
+def _recompute_record_git_sync(
+    entity_kind: str,
+    record: dict[str, Any],
+    existing: dict[str, Any] | None,
+    explicit_git_sync: dict[str, Any] | None = None,
+    github_configured: bool = False,
+) -> None:
+    """Attach or update ``record['git_sync']`` in-place.
+
+    - Pulled entities edited locally are flagged ``updated=True`` when diverging from ``baseline``.
+    - Newly created entities when at least one GitHub profile is configured are flagged
+      ``updated=True, pending_push=True`` so the user knows they need to be pushed to Git.
+    """
+    if explicit_git_sync is not None:
+        record["git_sync"] = copy.deepcopy(explicit_git_sync)
+        return
+    prev_gs = (existing or {}).get("git_sync")
+    if not isinstance(prev_gs, dict):
+        if existing is None and github_configured:
+            now_ts = record.get("updated_at") or utc_now_iso()
+            record["git_sync"] = {
+                "updated": True,
+                "pending_push": True,
+                "created_at": now_ts,
+                "modified_at": now_ts,
+                "baseline": None,
+            }
+        return
+    gs = copy.deepcopy(prev_gs)
+    baseline = gs.get("baseline")
+    if isinstance(baseline, dict):
+        curr_snap = build_entity_git_baseline(entity_kind, record)
+        is_changed = curr_snap != baseline
+        gs["updated"] = is_changed
+        gs.pop("pending_push", None)
+        if is_changed:
+            gs["modified_at"] = record.get("updated_at") or utc_now_iso()
+        else:
+            gs.pop("modified_at", None)
+    else:
+        gs["updated"] = True
+        gs["pending_push"] = True
+        gs["modified_at"] = record.get("updated_at") or utc_now_iso()
+    record["git_sync"] = gs
+
+
 class RedisStore:
     """Typed Redis repository for NGINX Declarative API v5.7 UI entities."""
 
@@ -84,6 +189,9 @@ class RedisStore:
     def _compositions_key(self) -> str:
         return f"{self._prefix}:compositions"
 
+    def _github_profiles_key(self) -> str:
+        return f"{self._prefix}:github_profiles"
+
     # ------------------------------------------------------------------
     # Health & Summary
     # ------------------------------------------------------------------
@@ -110,39 +218,75 @@ class RedisStore:
                 "redis_error": detail,
                 "api_version": self.settings.api_version,
                 "dapi_base_url": self.settings.dapi_base_url,
+                "github_configured": False,
+                "github_enabled": False,
                 "counts": {
                     "outputs": 0,
+                    "outputs_updated": 0,
                     "profiles_total": 0,
                     "profiles_by_category": {c: 0 for c in PROFILE_CATEGORIES},
+                    "profiles_updated_by_category": {c: 0 for c in PROFILE_CATEGORIES},
                     "deployments_total": 0,
                     "deployments_api_gateway": 0,
                     "deployments_reverse_proxy": 0,
                     "deployments_stream": 0,
+                    "deployments_api_gateway_updated": 0,
+                    "deployments_reverse_proxy_updated": 0,
+                    "deployments_stream_updated": 0,
                     "deployments_invalid_total": 0,
                     "deployments_api_gateway_invalid": 0,
                     "deployments_reverse_proxy_invalid": 0,
                     "deployments_stream_invalid": 0,
                     "compositions": 0,
                     "compositions_invalid": 0,
+                    "compositions_updated": 0,
                     "certificates_expired": 0,
                     "certificates_expiring_soon": 0,
+                    "github_profiles": 0,
+                    "github_profiles_enabled": 0,
+                    "git_updated_total": 0,
+                    "git_modified_pulled_total": 0,
+                    "git_pending_push_total": 0,
                 },
             }
 
-        outputs_count = int(self._client.hlen(self._outputs_key()))
-        by_cat: dict[str, int] = {}
-        for cat in PROFILE_CATEGORIES:
-            by_cat[cat] = int(self._client.hlen(self._profiles_key(cat)))
+        gh_profiles = self.list_github_profiles()
+        gh_configured = len(gh_profiles) > 0
+        gh_enabled_count = sum(1 for gp in gh_profiles if gp.get("enabled", True))
+        gh_enabled = gh_enabled_count > 0
 
+        def _is_git_dirty(item_rec: dict[str, Any]) -> bool:
+            if not gh_configured:
+                return False
+            gs_rec = item_rec.get("git_sync")
+            if not isinstance(gs_rec, dict) or not gs_rec.get("updated"):
+                return False
+            if gs_rec.get("pending_push"):
+                return True
+            return gh_enabled
+
+        outputs_list = self.list_outputs()
+        outputs_count = len(outputs_list)
+        outputs_updated = sum(1 for o in outputs_list if _is_git_dirty(o))
+
+        by_cat: dict[str, int] = {}
+        updated_by_cat: dict[str, int] = {}
         certs_expired = 0
         certs_expiring = 0
-        for cert_rec in self.list_profiles("certificates"):
-            c_info = get_tls_profile_expiry_status(cert_rec)
-            if c_info:
-                if c_info.get("expiry_status") == "expired":
-                    certs_expired += 1
-                elif c_info.get("expiry_status") == "expiring_soon":
-                    certs_expiring += 1
+        all_profile_items: list[dict[str, Any]] = []
+        for cat in PROFILE_CATEGORIES:
+            cat_items = self.list_profiles(cat)
+            all_profile_items.extend(cat_items)
+            by_cat[cat] = len(cat_items)
+            updated_by_cat[cat] = sum(1 for p in cat_items if _is_git_dirty(p))
+            if cat == "certificates":
+                for cert_rec in cat_items:
+                    c_info = get_tls_profile_expiry_status(cert_rec)
+                    if c_info:
+                        if c_info.get("expiry_status") == "expired":
+                            certs_expired += 1
+                        elif c_info.get("expiry_status") == "expiring_soon":
+                            certs_expiring += 1
 
         deployments = self.list_deployments()
         agw_count = sum(1 for d in deployments if d.get("use_case") == "api_gateway")
@@ -151,9 +295,49 @@ class RedisStore:
         agw_invalid = sum(1 for d in deployments if d.get("use_case") == "api_gateway" and d.get("invalid"))
         rp_invalid = sum(1 for d in deployments if d.get("use_case") == "reverse_proxy" and d.get("invalid"))
         stream_invalid = sum(1 for d in deployments if d.get("use_case") == "stream" and d.get("invalid"))
+        agw_updated = sum(
+            1 for d in deployments if d.get("use_case") == "api_gateway" and _is_git_dirty(d)
+        )
+        rp_updated = sum(
+            1 for d in deployments if d.get("use_case") == "reverse_proxy" and _is_git_dirty(d)
+        )
+        stream_updated = sum(
+            1 for d in deployments if d.get("use_case") == "stream" and _is_git_dirty(d)
+        )
         compositions = self.list_compositions()
         compositions_count = len(compositions)
         compositions_invalid = sum(1 for c in compositions if c.get("invalid"))
+        compositions_updated = sum(1 for c in compositions if _is_git_dirty(c))
+
+        all_entities_flat = outputs_list + all_profile_items + deployments + compositions
+        git_pending_push_total = (
+            sum(
+                1
+                for rec in all_entities_flat
+                if isinstance(rec.get("git_sync"), dict) and rec["git_sync"].get("pending_push")
+            )
+            if gh_configured
+            else 0
+        )
+        git_modified_pulled_total = (
+            sum(
+                1
+                for rec in all_entities_flat
+                if isinstance(rec.get("git_sync"), dict)
+                and rec["git_sync"].get("updated")
+                and not rec["git_sync"].get("pending_push")
+            )
+            if gh_enabled
+            else 0
+        )
+        git_updated_total = (
+            outputs_updated
+            + sum(updated_by_cat.values())
+            + agw_updated
+            + rp_updated
+            + stream_updated
+            + compositions_updated
+        )
 
         return {
             "redis_connected": True,
@@ -162,22 +346,35 @@ class RedisStore:
             "redis_error": None,
             "api_version": self.settings.api_version,
             "dapi_base_url": self.settings.dapi_base_url,
+            "github_configured": gh_configured,
+            "github_enabled": gh_enabled,
             "counts": {
                 "outputs": outputs_count,
+                "outputs_updated": outputs_updated,
                 "profiles_total": sum(by_cat.values()),
                 "profiles_by_category": by_cat,
+                "profiles_updated_by_category": updated_by_cat,
                 "deployments_total": len(deployments),
                 "deployments_api_gateway": agw_count,
                 "deployments_reverse_proxy": rp_count,
                 "deployments_stream": stream_count,
+                "deployments_api_gateway_updated": agw_updated,
+                "deployments_reverse_proxy_updated": rp_updated,
+                "deployments_stream_updated": stream_updated,
                 "deployments_invalid_total": agw_invalid + rp_invalid + stream_invalid,
                 "deployments_api_gateway_invalid": agw_invalid,
                 "deployments_reverse_proxy_invalid": rp_invalid,
                 "deployments_stream_invalid": stream_invalid,
                 "compositions": compositions_count,
                 "compositions_invalid": compositions_invalid,
+                "compositions_updated": compositions_updated,
                 "certificates_expired": certs_expired,
                 "certificates_expiring_soon": certs_expiring,
+                "github_profiles": len(gh_profiles),
+                "github_profiles_enabled": gh_enabled_count,
+                "git_updated_total": git_updated_total,
+                "git_modified_pulled_total": git_modified_pulled_total,
+                "git_pending_push_total": git_pending_push_total,
             },
         }
 
@@ -202,6 +399,7 @@ class RedisStore:
         description: str = "",
         ui_meta: dict[str, Any] | None = None,
         output_id: str | None = None,
+        git_sync: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         oid = (output_id or "").strip() or str(uuid.uuid4())
         existing = self.get_output(oid)
@@ -220,11 +418,20 @@ class RedisStore:
             "created_at": existing["created_at"] if existing else now,
             "updated_at": now,
         }
+        _recompute_record_git_sync(
+            "output",
+            record,
+            existing,
+            explicit_git_sync=git_sync,
+            github_configured=self.has_github_profiles(),
+        )
         self._client.hset(self._outputs_key(), oid, json.dumps(record))
         if existing and existing.get("name") != record["name"]:
             for comp in self.find_compositions_using_output(oid):
+                prev_comp = copy.deepcopy(comp)
                 comp["output_name"] = record["name"]
                 comp["updated_at"] = now
+                _recompute_record_git_sync("composition", comp, prev_comp)
                 self._client.hset(self._compositions_key(), comp["id"], json.dumps(comp))
         return record
 
@@ -277,6 +484,7 @@ class RedisStore:
         description: str = "",
         ui_meta: dict[str, Any] | None = None,
         profile_id: str | None = None,
+        git_sync: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         key = self._profiles_key(category)
         pid = (profile_id or "").strip() or str(uuid.uuid4())
@@ -308,6 +516,13 @@ class RedisStore:
             "created_at": existing["created_at"] if existing else now,
             "updated_at": now,
         }
+        _recompute_record_git_sync(
+            "profile",
+            record,
+            existing,
+            explicit_git_sync=git_sync,
+            github_configured=self.has_github_profiles(),
+        )
         self._client.hset(key, pid, json.dumps(record))
 
         if existing and existing.get("name") and existing["name"] != clean_name:
@@ -333,8 +548,10 @@ class RedisStore:
         if category == "authentication" and subtype == "server":
             for dep_cat in ("waf", "certificates", "njs"):
                 for p_rec in self.list_profiles(dep_cat):
+                    prev_p = copy.deepcopy(p_rec)
                     if _rename_sot_auth_in_profile_record(p_rec, old_name, new_name):
                         p_rec["updated_at"] = now
+                        _recompute_record_git_sync("profile", p_rec, prev_p)
                         self._client.hset(self._profiles_key(dep_cat), p_rec["id"], json.dumps(p_rec))
 
         matching_deps = self.find_deployments_using_profile(category, old_rec)
@@ -367,9 +584,11 @@ class RedisStore:
                 except Exception:
                     pass
 
+            prev_dep = copy.deepcopy(dep)
             dep["ui_state"] = ui_s
             dep["declaration"] = decl
             dep["updated_at"] = now
+            _recompute_record_git_sync("deployment", dep, prev_dep)
             self._client.hset(self._deployments_key(), dep["id"], json.dumps(dep))
 
     def delete_profile(self, category: str, profile_id: str) -> bool:
@@ -419,6 +638,7 @@ class RedisStore:
         ui_state: dict[str, Any] | None = None,
         description: str = "",
         deployment_id: str | None = None,
+        git_sync: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         if use_case not in DEPLOYMENT_USE_CASES:
             raise ValueError(f"Deployment use_case must be one of {DEPLOYMENT_USE_CASES}.")
@@ -440,11 +660,20 @@ class RedisStore:
             "created_at": existing["created_at"] if existing else now,
             "updated_at": now,
         }
+        _recompute_record_git_sync(
+            "deployment",
+            record,
+            existing,
+            explicit_git_sync=git_sync,
+            github_configured=self.has_github_profiles(),
+        )
         self._client.hset(self._deployments_key(), did, json.dumps(record))
         if existing and existing.get("name") != record["name"]:
             for comp in self.find_compositions_using_deployment(did):
+                prev_comp = copy.deepcopy(comp)
                 comp["deployment_name"] = record["name"]
                 comp["updated_at"] = now
+                _recompute_record_git_sync("composition", comp, prev_comp)
                 self._client.hset(self._compositions_key(), comp["id"], json.dumps(comp))
         return record
 
@@ -496,6 +725,7 @@ class RedisStore:
         dapi_url: str = "",
         config_uid: str = "",
         composition_id: str | None = None,
+        git_sync: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         clean_name = name.strip()
         if not clean_name:
@@ -522,6 +752,13 @@ class RedisStore:
             "created_at": existing["created_at"] if existing else now,
             "updated_at": now,
         }
+        _recompute_record_git_sync(
+            "composition",
+            record,
+            existing,
+            explicit_git_sync=git_sync,
+            github_configured=self.has_github_profiles(),
+        )
         self._client.hset(self._compositions_key(), cid, json.dumps(record))
         return record
 
@@ -555,6 +792,150 @@ class RedisStore:
 
     def delete_composition(self, composition_id: str) -> bool:
         return bool(self._client.hdel(self._compositions_key(), composition_id))
+
+    # ------------------------------------------------------------------
+    # Source of Truth: GitHub Repository Profiles
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _sanitize_github_record(rec: dict[str, Any], mask_secrets: bool) -> dict[str, Any]:
+        out = copy.deepcopy(rec)
+        raw_pat = str(out.get("pat") or "")
+        out["has_pat"] = bool(raw_pat)
+        out["pat_masked"] = mask_secret_token(raw_pat)
+        if mask_secrets:
+            out["pat"] = out["pat_masked"]
+        return out
+
+    def list_github_profiles(self, mask_secrets: bool = False) -> list[dict[str, Any]]:
+        raw_map = self._client.hgetall(self._github_profiles_key())
+        items = [self._sanitize_github_record(json.loads(v), mask_secrets) for v in raw_map.values()]
+        items.sort(key=lambda x: (x.get("name", "").lower(), x.get("updated_at", "")))
+        return items
+
+    def get_github_profile(self, profile_id: str, mask_secrets: bool = False) -> dict[str, Any] | None:
+        raw = self._client.hget(self._github_profiles_key(), profile_id)
+        if not raw:
+            return None
+        return self._sanitize_github_record(json.loads(raw), mask_secrets)
+
+    def has_github_profiles(self) -> bool:
+        """Return True when at least one GitHub Source-of-Truth profile is configured in Redis."""
+        return bool(self._client.hlen(self._github_profiles_key()))
+
+    def is_github_enabled(self) -> bool:
+        """Return True when at least one saved GitHub profile has ``enabled == True``."""
+        return any(bool(gp.get("enabled", True)) for gp in self.list_github_profiles())
+
+    def save_github_profile(
+        self,
+        name: str,
+        organization: str,
+        repository: str,
+        pat: str = "",
+        branch: str = "main",
+        base_path: str = "",
+        enabled: bool = True,
+        description: str = "",
+        api_base_url: str = "https://api.github.com",
+        profile_id: str | None = None,
+        mask_secrets: bool = False,
+    ) -> dict[str, Any]:
+        clean_name = (name or "").strip()
+        if not clean_name:
+            raise ValueError("GitHub profile name is required.")
+        clean_org = (organization or "").strip().strip("/")
+        for gh_prefix in ("https://github.com/", "http://github.com/", "github.com/"):
+            if clean_org.lower().startswith(gh_prefix):
+                clean_org = clean_org[len(gh_prefix) :].strip("/")
+        clean_repo = (repository or "").strip().strip("/")
+        for gh_prefix in ("https://github.com/", "http://github.com/", "github.com/"):
+            if clean_repo.lower().startswith(gh_prefix):
+                clean_repo = clean_repo[len(gh_prefix) :].strip("/")
+        if "/" in clean_repo and clean_org and clean_repo.lower().startswith(f"{clean_org.lower()}/"):
+            clean_repo = clean_repo[len(clean_org) + 1 :].strip("/")
+        if clean_repo.endswith(".git"):
+            clean_repo = clean_repo[:-4]
+        gid = (profile_id or "").strip() or str(uuid.uuid4())
+        existing = self.get_github_profile(gid, mask_secrets=False)
+
+        for other in self.list_github_profiles(mask_secrets=False):
+            if other["id"] != gid and str(other.get("name") or "").strip().lower() == clean_name.lower():
+                raise ValueError(f"A GitHub profile named '{clean_name}' already exists.")
+
+        raw_pat_in = (pat or "").strip()
+        if existing and (not raw_pat_in or is_masked_token(raw_pat_in)):
+            resolved_pat = str(existing.get("pat") or "")
+        else:
+            resolved_pat = raw_pat_in
+
+        if enabled:
+            if not clean_org:
+                raise ValueError("GitHub organization / owner name is required when GitHub support is enabled.")
+            if not clean_repo:
+                raise ValueError("GitHub repository name is required when GitHub support is enabled.")
+            if not resolved_pat or is_masked_token(resolved_pat):
+                raise ValueError("GitHub Personal Access Token (PAT) is required when GitHub support is enabled.")
+
+        clean_branch = (branch or "").strip().strip("/")
+        if clean_branch.startswith("refs/heads/"):
+            clean_branch = clean_branch[len("refs/heads/") :]
+        elif clean_branch.startswith("heads/"):
+            clean_branch = clean_branch[len("heads/") :]
+        clean_branch = clean_branch or "main"
+        clean_base_path = "/".join(seg for seg in (base_path or "").strip().replace("\\", "/").split("/") if seg)
+        clean_api_url = (api_base_url or "https://api.github.com").strip().rstrip("/")
+        now = utc_now_iso()
+        record = {
+            "id": gid,
+            "name": clean_name,
+            "description": (description or "").strip(),
+            "enabled": bool(enabled),
+            "organization": clean_org,
+            "repository": clean_repo,
+            "branch": clean_branch,
+            "base_path": clean_base_path,
+            "pat": resolved_pat,
+            "api_base_url": clean_api_url,
+            "last_pull_at": (existing or {}).get("last_pull_at"),
+            "last_push_at": (existing or {}).get("last_push_at"),
+            "last_commit_sha": (existing or {}).get("last_commit_sha") or "",
+            "last_sync_summary": (existing or {}).get("last_sync_summary") or "",
+            "created_at": existing["created_at"] if existing else now,
+            "updated_at": now,
+        }
+        self._client.hset(self._github_profiles_key(), gid, json.dumps(record))
+        return self._sanitize_github_record(record, mask_secrets=mask_secrets)
+
+    def update_github_profile_sync_meta(
+        self,
+        profile_id: str,
+        *,
+        last_pull_at: str | None = None,
+        last_push_at: str | None = None,
+        last_commit_sha: str | None = None,
+        last_sync_summary: str | None = None,
+        branch: str | None = None,
+    ) -> dict[str, Any] | None:
+        rec = self.get_github_profile(profile_id, mask_secrets=False)
+        if not rec:
+            return None
+        if last_pull_at is not None:
+            rec["last_pull_at"] = last_pull_at
+        if last_push_at is not None:
+            rec["last_push_at"] = last_push_at
+        if last_commit_sha is not None:
+            rec["last_commit_sha"] = last_commit_sha
+        if last_sync_summary is not None:
+            rec["last_sync_summary"] = last_sync_summary
+        if branch is not None and branch.strip():
+            rec["branch"] = branch.strip()
+        rec["updated_at"] = utc_now_iso()
+        self._client.hset(self._github_profiles_key(), profile_id, json.dumps(rec))
+        return rec
+
+    def delete_github_profile(self, profile_id: str) -> bool:
+        return bool(self._client.hdel(self._github_profiles_key(), profile_id))
 
 
 def resolve_output_submission_timeout(out_rec: dict[str, Any] | None, default: float = 120.0) -> float:

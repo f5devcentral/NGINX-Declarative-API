@@ -16,6 +16,7 @@ from app.cert_inspector import (
     inspect_pem_certificate,
     inspect_pem_private_key,
 )
+from app.github_sync import resync_entity_from_github
 from app.njs_checker import check_njs_source
 from app.schemas_v57 import is_base64
 from app.store import RedisStore
@@ -27,6 +28,7 @@ from app.ui.theme import (
     nd_badge,
     next_clone_name,
     page_title_bar,
+    render_git_origin_banner,
     render_saved_redis_sidebar,
     select_opts_with_value,
 )
@@ -389,6 +391,28 @@ def render_profiles_view(
             _refresh_preview()
         on_data_changed()
 
+    def _resync_item(cat_key: str, pid: str) -> None:
+        try:
+            restored = resync_entity_from_github(
+                store,
+                entity_type="profile",
+                entity_id=pid,
+                category=cat_key,
+            )
+            ui.notify(f"Resynced profile '{restored['name']}' from GitHub.", type="positive")
+            if view_mode["open"] and state.get("id") == pid:
+                _populate_state_from_record(category, state, restored)
+                _rebuild_list()
+                _rebuild_editor()
+                _refresh_preview()
+            else:
+                _rebuild_list()
+            on_data_changed()
+            if callable(on_profile_saved):
+                on_profile_saved(restored)
+        except Exception as exc:
+            ui.notify(format_ui_error(exc), type="negative")
+
     def _load_item(rec: dict[str, Any]) -> None:
         _populate_state_from_record(category, state, rec)
         view_mode["open"] = True
@@ -501,9 +525,13 @@ def render_profiles_view(
                 }
             return None
 
+        gh_configured = store.has_github_profiles()
+        gh_enabled = store.is_github_enabled()
         entries: list[dict[str, Any]] = []
         for item in items:
             item_dtype = str((item.get("data") or {}).get("type") or item.get("subtype") or "")
+            gs = item.get("git_sync") if (gh_configured and isinstance(item.get("git_sync"), dict)) else None
+            has_remote_baseline = bool(gs and not gs.get("pending_push") and (gs.get("path") or gs.get("baseline")))
             entries.append(
                 {
                     "title": item["name"],
@@ -512,6 +540,12 @@ def render_profiles_view(
                     "type_variant": "sky",
                     "is_selected": view_mode["open"] and item["id"] == state.get("id"),
                     "status_icon": _tls_entry_status_icon(item),
+                    "is_git_updated": bool(gs and gs.get("updated")),
+                    "is_git_pending_push": bool(gs and gs.get("pending_push")),
+                    "git_repo_label": f"{gs.get('repo_full_name', 'GitHub')}@{gs.get('branch', 'main')}" if gs else "",
+                    "on_resync": (lambda ck=item["category"], pid=item["id"]: _resync_item(ck, pid))
+                    if (gh_enabled and has_remote_baseline)
+                    else None,
                     "filter_tag": ("key" if item_dtype == "key" else "certificate")
                     if item.get("category") == "certificates"
                     else "",
@@ -554,7 +588,21 @@ def render_profiles_view(
             return
         editor_container = shell_refs["editor_container"]
         editor_container.clear()
+        cur_prof_rec = (
+            store.get_profile(state.get("effective_category", category), state["id"])
+            if state.get("id")
+            else None
+        )
         with editor_container:
+            if cur_prof_rec:
+                render_git_origin_banner(
+                    cur_prof_rec.get("git_sync"),
+                    store.has_github_profiles(),
+                    "Profile",
+                    cur_prof_rec.get("name", ""),
+                    lambda ck=cur_prof_rec["category"], pid=cur_prof_rec["id"]: _resync_item(ck, pid),
+                    can_resync=store.is_github_enabled(),
+                )
             with ui.card().classes("nd-card w-full p-5 gap-4"):
                 with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
                     with ui.row().classes("items-center gap-2"):

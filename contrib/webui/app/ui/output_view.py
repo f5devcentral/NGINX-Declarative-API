@@ -7,6 +7,7 @@ from typing import Any, Callable
 from nicegui import ui
 
 from app.builder import build_and_validate_output
+from app.github_sync import resync_entity_from_github
 from app.store import RedisStore
 from app.ui.theme import (
     LiveJsonPanel,
@@ -16,6 +17,7 @@ from app.ui.theme import (
     nd_badge,
     next_clone_name,
     page_title_bar,
+    render_git_origin_banner,
     render_saved_redis_sidebar,
 )
 
@@ -259,6 +261,18 @@ def render_output_profiles_view(
             _refresh_preview()
         on_data_changed()
 
+    def _resync_record(oid: str) -> None:
+        try:
+            restored = resync_entity_from_github(store, entity_type="output", entity_id=oid)
+            ui.notify(f"Resynced output profile '{restored['name']}' from GitHub.", type="positive")
+            if view_mode["open"] and form.get("id") == oid:
+                _load_record(restored)
+            else:
+                _rebuild_saved_list()
+            on_data_changed()
+        except Exception as exc:
+            ui.notify(format_ui_error(exc), type="negative")
+
     def _rebuild_saved_list() -> None:
         try:
             items = store.list_outputs()
@@ -284,6 +298,8 @@ def render_output_profiles_view(
                 "dependents": [{"name": c["name"], "badge": "Full"} for c in comps],
             }
 
+        gh_configured = store.has_github_profiles()
+        gh_enabled = store.is_github_enabled()
         entries: list[dict[str, Any]] = []
         for item in items:
             out_type = (item.get("output") or {}).get("type", "nms")
@@ -292,6 +308,8 @@ def render_output_profiles_view(
                 if out_type == "nms"
                 else f"NGINX One · {(item['output'].get('nginxone') or {}).get('namespace', '')}"
             )
+            gs = item.get("git_sync") if (gh_configured and isinstance(item.get("git_sync"), dict)) else None
+            has_remote_baseline = bool(gs and not gs.get("pending_push") and (gs.get("path") or gs.get("baseline")))
             entries.append(
                 {
                     "title": item["name"],
@@ -299,6 +317,12 @@ def render_output_profiles_view(
                     "type_badge": "NIM" if out_type == "nms" else "NGINX One",
                     "type_variant": "sky",
                     "is_selected": view_mode["open"] and item["id"] == form["id"],
+                    "is_git_updated": bool(gs and gs.get("updated")),
+                    "is_git_pending_push": bool(gs and gs.get("pending_push")),
+                    "git_repo_label": f"{gs.get('repo_full_name', 'GitHub')}@{gs.get('branch', 'main')}" if gs else "",
+                    "on_resync": (lambda oid=item["id"]: _resync_record(oid))
+                    if (gh_enabled and has_remote_baseline)
+                    else None,
                     "on_select": lambda r=item: _load_record(r),
                     "on_clone": lambda r=item: _clone_record(r),
                     "clone_tooltip": "Clone Output Profile",
@@ -323,7 +347,17 @@ def render_output_profiles_view(
             return
         editor_container = shell_refs["editor_container"]
         editor_container.clear()
+        cur_out_rec = store.get_output(form["id"]) if form.get("id") else None
         with editor_container:
+            if cur_out_rec:
+                render_git_origin_banner(
+                    cur_out_rec.get("git_sync"),
+                    store.has_github_profiles(),
+                    "Output Profile",
+                    cur_out_rec.get("name", ""),
+                    lambda oid=cur_out_rec["id"]: _resync_record(oid),
+                    can_resync=store.is_github_enabled(),
+                )
             with ui.card().classes("nd-card w-full p-5 gap-4"):
                 with ui.row().classes("w-full items-center justify-between"):
                     ui.label(
