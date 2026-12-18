@@ -17,6 +17,7 @@ It publishes staged configurations to both [F5 NGINX Instance Manager](https://d
   - [Traffic Management, Security, and WAF](#traffic-management-security-and-waf)
 - [Supported Releases](#supported-releases)
 - [Architecture and Ecosystem](#architecture-and-ecosystem)
+- [NGINX Declarative Studio (Web UI)](#nginx-declarative-studio-web-ui)
 - [Documentation and Examples](#documentation-and-examples)
 - [Deployment](#deployment)
 - [Running Tests](#running-tests)
