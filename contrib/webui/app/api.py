@@ -19,6 +19,14 @@ from app.builder import (
     resolve_deployment_declaration,
     validate_reusable_profile,
 )
+from app.github_sync import (
+    generate_github_commit_message,
+    list_push_candidates_for_github_profile,
+    pull_github_profile_to_redis,
+    push_redis_changes_to_github,
+    resync_entity_from_github,
+    verify_github_profile_connection,
+)
 from app.njs_checker import check_njs_source
 from app.openapi_validator import validate_openapi_source
 from app.schemas_v57 import Declaration, is_base64, validate_declaration_semantics
@@ -114,6 +122,36 @@ class CompositionUpsert(BaseModel):
     deployment_id: str = Field(..., min_length=1, description="Unique ID of the saved Deployment")
     dapi_url: str = Field(default="", description="Optional Declarative API target URL")
     config_uid: str = Field(default="", description="Optional existing configUid for PATCH updates")
+
+
+class GitHubProfileUpsert(BaseModel):
+    id: Optional[str] = Field(default=None, description="Optional custom unique ID (defaults to UUID4)")
+    name: str = Field(..., min_length=1, description="Display name of the GitHub repository profile")
+    description: str = Field(default="", description="Optional notes")
+    enabled: bool = Field(default=True, description="Whether GitHub synchronization is enabled for this profile")
+    organization: str = Field(default="", description="GitHub organization or owner name")
+    repository: str = Field(default="", description="GitHub repository name")
+    pat: str = Field(default="", description="GitHub Personal Access Token (PAT) with pull/commit/push access")
+    branch: str = Field(default="main", description="Target Git branch (defaults to 'main')")
+    base_path: str = Field(default="", description="Optional subdirectory path inside the GitHub repository")
+    api_base_url: str = Field(default="https://api.github.com", description="GitHub REST API base URL")
+
+
+class GitHubPushRequest(BaseModel):
+    selected_keys: Optional[list[str]] = Field(
+        default=None,
+        description="Optional explicit entity keys (e.g. 'profile:rate_limit:<id>', 'output::<id>') to commit & push",
+    )
+    include_all_local: bool = Field(
+        default=False,
+        description="When true and selected_keys is omitted, pushes all local Redis entries to this GitHub repository",
+    )
+
+
+class GitHubResyncRequest(BaseModel):
+    entity_type: Literal["output", "profile", "deployment", "composition"]
+    id: str = Field(..., min_length=1, description="Unique ID of the local Redis entry to resync from GitHub")
+    category: str = Field(default="", description="Profile category when entity_type is 'profile'")
 
 
 # ---------------------------------------------------------------------------
@@ -643,3 +681,204 @@ def delete_composition(composition_id: str, store: RedisStore = Depends(get_stor
     if not deleted:
         raise HTTPException(status_code=404, detail=f"Composition '{composition_id}' not found.")
     return {"deleted": True, "id": composition_id}
+
+
+@router.put("/compositions/{composition_id}", summary="Update an existing Composer configuration in Redis")
+def update_composition(
+    composition_id: str,
+    body: CompositionUpsert,
+    store: RedisStore = Depends(get_store),
+) -> dict[str, Any]:
+    if not _guard_redis(store.get_composition, composition_id):
+        raise HTTPException(status_code=404, detail=f"Composition '{composition_id}' not found.")
+    _assemble_full_declaration(output_id=body.output_id, deployment_id=body.deployment_id, store=store)
+    return _guard_redis(
+        store.save_composition,
+        name=body.name,
+        output_id=body.output_id,
+        deployment_id=body.deployment_id,
+        description=body.description,
+        dapi_url=body.dapi_url,
+        config_uid=body.config_uid,
+        composition_id=composition_id,
+    )
+
+
+# ---------------- Source of Truth: GitHub Profiles & Sync ----------------
+
+
+@router.get("/github/profiles", summary="List all configured GitHub Source-of-Truth profiles")
+def list_github_profiles(store: RedisStore = Depends(get_store)) -> list[dict[str, Any]]:
+    return _guard_redis(store.list_github_profiles, mask_secrets=True)
+
+
+@router.post("/github/profiles", status_code=201, summary="Create a GitHub Source-of-Truth profile in Redis")
+def create_github_profile(
+    body: GitHubProfileUpsert,
+    store: RedisStore = Depends(get_store),
+) -> dict[str, Any]:
+    try:
+        return _guard_redis(
+            store.save_github_profile,
+            name=body.name,
+            organization=body.organization,
+            repository=body.repository,
+            pat=body.pat,
+            branch=body.branch,
+            base_path=body.base_path,
+            enabled=body.enabled,
+            description=body.description,
+            api_base_url=body.api_base_url,
+            profile_id=body.id,
+            mask_secrets=True,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/github/profiles/{profile_id}", summary="Inspect a GitHub Source-of-Truth profile by unique ID")
+def get_github_profile(profile_id: str, store: RedisStore = Depends(get_store)) -> dict[str, Any]:
+    rec = _guard_redis(store.get_github_profile, profile_id, mask_secrets=True)
+    if not rec:
+        raise HTTPException(status_code=404, detail=f"GitHub profile '{profile_id}' not found.")
+    return rec
+
+
+@router.put("/github/profiles/{profile_id}", summary="Update an existing GitHub Source-of-Truth profile")
+def update_github_profile(
+    profile_id: str,
+    body: GitHubProfileUpsert,
+    store: RedisStore = Depends(get_store),
+) -> dict[str, Any]:
+    if not _guard_redis(store.get_github_profile, profile_id, mask_secrets=True):
+        raise HTTPException(status_code=404, detail=f"GitHub profile '{profile_id}' not found.")
+    try:
+        return _guard_redis(
+            store.save_github_profile,
+            name=body.name,
+            organization=body.organization,
+            repository=body.repository,
+            pat=body.pat,
+            branch=body.branch,
+            base_path=body.base_path,
+            enabled=body.enabled,
+            description=body.description,
+            api_base_url=body.api_base_url,
+            profile_id=profile_id,
+            mask_secrets=True,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.delete("/github/profiles/{profile_id}", summary="Delete a GitHub Source-of-Truth profile by unique ID")
+def delete_github_profile(profile_id: str, store: RedisStore = Depends(get_store)) -> dict[str, Any]:
+    deleted = _guard_redis(store.delete_github_profile, profile_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"GitHub profile '{profile_id}' not found.")
+    return {"deleted": True, "id": profile_id}
+
+
+@router.post("/github/profiles/{profile_id}/verify", summary="Verify repository reachability and PAT credentials")
+def api_verify_github_profile(profile_id: str, store: RedisStore = Depends(get_store)) -> dict[str, Any]:
+    try:
+        return _guard_redis(verify_github_profile_connection, store, profile_id)
+    except ValueError as exc:
+        code = 404 if "not found" in str(exc).lower() else 422
+        raise HTTPException(status_code=code, detail=str(exc)) from exc
+
+
+@router.post(
+    "/github/profiles/{profile_id}/pull",
+    summary="Pull Output Profiles, Profiles, Deployments, and Full Composers from GitHub into Redis",
+)
+def api_pull_github_profile(profile_id: str, store: RedisStore = Depends(get_store)) -> dict[str, Any]:
+    try:
+        return _guard_redis(pull_github_profile_to_redis, store, profile_id)
+    except ValueError as exc:
+        code = 404 if "not found" in str(exc).lower() else 422
+        raise HTTPException(status_code=code, detail=str(exc)) from exc
+
+
+@router.get(
+    "/github/profiles/{profile_id}/changes",
+    summary="List updated entries and preview auto-generated Git commit message for a GitHub profile",
+)
+def api_list_github_profile_changes(profile_id: str, store: RedisStore = Depends(get_store)) -> dict[str, Any]:
+    gh_prof = _guard_redis(store.get_github_profile, profile_id, mask_secrets=True)
+    if not gh_prof:
+        raise HTTPException(status_code=404, detail=f"GitHub profile '{profile_id}' not found.")
+    candidates = _guard_redis(list_push_candidates_for_github_profile, store, profile_id)
+
+    def _slim(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [
+            {
+                "key": it["key"],
+                "entity_type": it["entity_type"],
+                "category": it["category"],
+                "use_case": it["use_case"],
+                "id": it["id"],
+                "name": it["name"],
+                "group_label": it["group_label"],
+                "git_sync": {
+                    k: v for k, v in (it.get("git_sync") or {}).items() if k != "baseline"
+                }
+                if isinstance(it.get("git_sync"), dict)
+                else None,
+            }
+            for it in items
+        ]
+
+    return {
+        "github_profile_id": profile_id,
+        "updated": _slim(candidates["updated"]),
+        "other_local": _slim(candidates["other_local"]),
+        "commit_message": generate_github_commit_message(
+            candidates["updated"],
+            base_path=str(gh_prof.get("base_path") or ""),
+        ),
+    }
+
+
+@router.post(
+    "/github/profiles/{profile_id}/push",
+    summary="Commit and push modified/selected Redis objects back to GitHub with an auto-generated commit message",
+)
+def api_push_github_profile(
+    profile_id: str,
+    body: Optional[GitHubPushRequest] = None,
+    store: RedisStore = Depends(get_store),
+) -> dict[str, Any]:
+    req = body or GitHubPushRequest()
+    try:
+        return _guard_redis(
+            push_redis_changes_to_github,
+            store,
+            profile_id,
+            selected_keys=req.selected_keys,
+            include_all_local=req.include_all_local,
+        )
+    except ValueError as exc:
+        code = 404 if "not found" in str(exc).lower() else 422
+        raise HTTPException(status_code=code, detail=str(exc)) from exc
+
+
+@router.post(
+    "/github/resync",
+    summary="Discard local Redis edits on an entry and restore its authoritative version from GitHub",
+)
+def api_resync_entity(
+    body: GitHubResyncRequest,
+    store: RedisStore = Depends(get_store),
+) -> dict[str, Any]:
+    try:
+        return _guard_redis(
+            resync_entity_from_github,
+            store,
+            entity_type=body.entity_type,
+            entity_id=body.id,
+            category=body.category,
+        )
+    except ValueError as exc:
+        code = 404 if "not found" in str(exc).lower() else 422
+        raise HTTPException(status_code=code, detail=str(exc)) from exc

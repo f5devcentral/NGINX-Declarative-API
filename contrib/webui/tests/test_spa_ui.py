@@ -39,10 +39,10 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
         await user.should_not_see("Compose Full JSON")
         await user.should_see("Profiles")
 
-        # Verify every left-menu entry across Output, Profiles, Deployments, and Composer has a contextual help tooltip
+        # Verify every left-menu entry across Output, Profiles, Deployments, Composer, and Source of Truth has a contextual help tooltip
         all_tooltips = list(user.find(ui.tooltip).elements)
         nav_btns = [b for b in user.find(ui.button).elements if "nd-nav-btn" in b._classes]
-        assert len(nav_btns) == 14
+        assert len(nav_btns) == 15
         # Verify left-hand 'Profiles' category items are rendered in strict alphabetical order
         left_drawer = next(iter(user.find(ui.left_drawer).elements))
         ordered_nav_btns = [
@@ -965,10 +965,10 @@ async def test_delete_profile_and_deployment_impact_popup_and_invalid_icons(fake
         )
         badge_wrap = next(el for el in btn.descendants() if "nd-nav-badges" in getattr(el, "_classes", []))
         bdgs = [c for c in badge_wrap.default_slot.children if isinstance(c, ui.badge)]
-        assert len(bdgs) == 2, f"Expected [invalid_badge, total_badge] on '{nav_label}', got {len(bdgs)}"
-        assert "nd-nav-invalid-badge" in bdgs[0]._classes
-        assert "nd-badge-amber" in bdgs[0]._classes
-        return bdgs[0], bdgs[1]
+        inv_b = next(b for b in bdgs if "nd-nav-invalid-badge" in b._classes)
+        tot_b = next(b for b in bdgs if "nd-nav-badge" in b._classes)
+        assert "nd-badge-amber" in inv_b._classes
+        return inv_b, tot_b
 
     async with user_simulation() as user:
         mount_spa_page(fake_store)
@@ -1859,3 +1859,332 @@ async def test_graph_pan_persistence_non_overlapping_layout_and_tls_validation_a
         user.find(kind=ui.button, content="Save Profile to Redis").click()
         assert fake_store.find_profile_by_name("certificates", "bad_sot_key") is not None
         await asyncio.sleep(0.05)
+
+
+@pytest.mark.asyncio
+async def test_github_source_of_truth_ui_pull_updated_badges_resync_and_multi_repo_push(
+    fake_store: RedisStore,
+) -> None:
+    """Verify end-to-end GitHub Source-of-Truth UI:
+    - Left-hand 'Source of Truth' -> 'GitHub' menu section for creating multiple GitHub profiles (Org, Repo, PAT)
+    - Pulling Output Profiles, Profiles, Deployments, and Full Composers from GitHub into local Redis
+    - Editing pulled entries in Redis flags them with coloured updated icons and left-menu updated-count badges
+    - Resyncing an individual modified entry from GitHub restores the Git version and clears the updated badge
+    - Committing & pushing changes back to GitHub (and promoting to a second GitHub repo) with auto-generated commit messages."""
+    import fakeredis
+    import httpx
+
+    from app.config import get_settings
+    from app.github_sync import set_github_http_transport_for_tests
+    from tests.test_github_sync import InMemoryGitHubServer, _seed_sample_repo_files
+
+    gh_server = InMemoryGitHubServer()
+    seed_store = RedisStore(settings=get_settings(), client=fakeredis.FakeRedis(decode_responses=True))
+    gh_server.create_repo(
+        org="corp-gitops",
+        repo="edge-staging",
+        pat="ghp_ui_staging_pat_1111",
+        initial_files=_seed_sample_repo_files(seed_store),
+    )
+    gh_server.create_repo(
+        org="corp-gitops",
+        repo="edge-production",
+        pat="ghp_ui_prod_pat_2222",
+        initial_files=None,
+    )
+    set_github_http_transport_for_tests(httpx.MockTransport(gh_server.handler))
+
+    def _updated_nav_badge(drawer: Any, nav_label: str) -> ui.badge:
+        btn = next(
+            b for b in drawer.descendants() if isinstance(b, ui.button) and "nd-nav-btn" in b._classes and b.text == nav_label
+        )
+        return next(
+            b for b in btn.descendants() if isinstance(b, ui.badge) and "nd-nav-updated-badge" in b._classes
+        )
+
+    try:
+        async with user_simulation() as user:
+            mount_spa_page(fake_store)
+            await user.open("/")
+            left_drawer = next(iter(user.find(ui.left_drawer).elements))
+            saved_panel = next(el for el in user.find(ui.column).elements if "nd-saved-panel" in el._classes)
+            main_editor = next(el for el in user.find(ui.column).elements if "nd-main-editor" in el._classes)
+
+            await user.should_see("Source of Truth")
+            gh_nav_btn = next(
+                b for b in left_drawer.descendants() if isinstance(b, ui.button) and "nd-nav-btn" in b._classes and b.text == "GitHub"
+            )
+            assert gh_nav_btn._props.get("icon") is None
+            assert any("nd-nav-github-svg" in getattr(el, "_classes", []) for el in gh_nav_btn.descendants())
+            user.find(kind=ui.button, content="GitHub").click()
+
+            # 1. Create Staging GitHub profile via UI
+            _click_sidebar_add(user, saved_panel)
+            await user.should_see("Create GitHub Profile")
+            next(
+                inp for inp in main_editor.descendants() if isinstance(inp, ui.input) and inp._props.get("label") == "GitHub Profile Name *"
+            ).set_value("Staging Repo")
+            next(
+                inp for inp in main_editor.descendants() if isinstance(inp, ui.input) and inp._props.get("label") == "GitHub Organization / Owner *"
+            ).set_value("corp-gitops")
+            next(
+                inp for inp in main_editor.descendants() if isinstance(inp, ui.input) and inp._props.get("label") == "Repository Name *"
+            ).set_value("edge-staging")
+            next(
+                inp for inp in main_editor.descendants() if isinstance(inp, ui.input) and inp._props.get("label") == "Personal Access Token (PAT) *"
+            ).set_value("ghp_ui_staging_pat_1111")
+            user.find(kind=ui.button, content="Save GitHub Profile").click()
+            await user.should_see("Synchronize Repository & Local Redis")
+            assert any("nd-entry-github-svg" in getattr(el, "_classes", []) for el in saved_panel.descendants())
+
+            # 2. Pull from Staging Repo into local Redis -> verify Pull Confirmation modal (Cancel then Confirm) + 4-stage Pull modal
+            user.find(kind=ui.button, content="Pull from GitHub").click()
+            await user.should_see("Confirm Pull from GitHub")
+            await user.should_see("corp-gitops/edge-staging")
+            cancel_pull_btn = next(
+                b for b in user.find(ui.button).elements if "nd-cancel-github-pull-btn" in b._classes
+            )
+            UserInteraction(user, {cancel_pull_btn}, ui.button).click()
+            assert len(fake_store.list_outputs()) == 0
+
+            user.find(kind=ui.button, content="Pull from GitHub").click()
+            await user.should_see("Confirm Pull from GitHub")
+            confirm_pull_btn = next(
+                b for b in user.find(ui.button).elements if "nd-confirm-github-pull-btn" in b._classes
+            )
+            UserInteraction(user, {confirm_pull_btn}, ui.button).click()
+            await user.should_see("Pull from GitHub Completed")
+            await user.should_see("Connecting")
+            await user.should_see("Authentication")
+            await user.should_see("Fetching")
+            await user.should_see("Importing to Redis")
+            pull_logs_ta = next(
+                ta for ta in user.find(ui.textarea).elements if "nd-github-pull-logs" in ta._classes
+            )
+            assert "[FETCH]" in str(pull_logs_ta.value)
+            assert "[IMPORT]" in str(pull_logs_ta.value)
+            pull_close_btn = next(
+                b for b in user.find(ui.button).elements if "nd-github-pull-modal-close-btn" in b._classes
+            )
+            assert pull_close_btn.visible is True
+            UserInteraction(user, {pull_close_btn}, ui.button).click()
+            assert len(fake_store.list_outputs()) == 1
+            assert len(fake_store.list_profiles("rate_limit")) == 1
+            assert len(fake_store.list_deployments("api_gateway")) == 1
+            assert len(fake_store.list_compositions()) == 1
+            assert _updated_nav_badge(left_drawer, "Output Profiles").visible is False
+            assert _updated_nav_badge(left_drawer, "Rate Limiting").visible is False
+
+            # 3. Edit Output Profile and Rate Limit Profile in Redis -> verify coloured updated icon & left-menu badge!
+            user.find(kind=ui.button, content="Output Profiles").click()
+            await user.should_see("NIM Git Output")
+            out_edit_btn = next(
+                b for b in saved_panel.descendants() if isinstance(b, ui.button) and b._props.get("icon") == "edit"
+            )
+            UserInteraction(user, {out_edit_btn}, ui.button).click()
+            out_desc_inp = next(
+                inp for inp in main_editor.descendants() if isinstance(inp, ui.input) and inp._props.get("label") == "Description"
+            )
+            out_desc_inp.set_value("Accidental local edit")
+            user.find(kind=ui.button, content="Update in Redis").click()
+
+            out_upd_bdg = _updated_nav_badge(left_drawer, "Output Profiles")
+            assert out_upd_bdg.visible is True and out_upd_bdg.text == "1"
+            assert any("nd-entry-git-updated-icon" in getattr(el, "_classes", []) for el in saved_panel.descendants())
+            # Top-screen GitHub logo reminder button appears when local changes are ready to be committed!
+            await user.should_see("Local changes ready to commit (1)")
+            assert any(
+                isinstance(b, ui.button) and "nd-github-commit-reminder-btn" in b._classes
+                for b in user.find(ui.button).elements
+            )
+
+            # Resync Output Profile from GitHub via the Resync icon in Available Entries -> reverts & clears badge + top reminder!
+            resync_btn = next(
+                b for b in saved_panel.descendants() if isinstance(b, ui.button) and "nd-entry-resync-btn" in b._classes
+            )
+            UserInteraction(user, {resync_btn}, ui.button).click()
+            await user.should_see("Confirm Resync")
+            user.find(kind=ui.button, content="Confirm Resync").click()
+            assert fake_store.get_output("out-git-1")["description"] == "From GitHub"
+            assert out_upd_bdg.visible is False
+            assert not any("nd-entry-git-updated-icon" in getattr(el, "_classes", []) for el in saved_panel.descendants())
+            assert not any(
+                isinstance(b, ui.button) and "nd-github-commit-reminder-btn" in b._classes
+                for b in user.find(ui.button).elements
+            )
+
+            # 4. Edit Rate Limit profile -> updated badge & top-bar GitHub reminder appear; click top-bar GitHub reminder!
+            user.find(kind=ui.button, content="Rate Limiting").click()
+            rl_edit_btn = next(
+                b for b in saved_panel.descendants() if isinstance(b, ui.button) and b._props.get("icon") == "edit"
+            )
+            UserInteraction(user, {rl_edit_btn}, ui.button).click()
+            rate_inp = next(
+                inp for inp in main_editor.descendants()
+                if isinstance(inp, ui.input) and inp._props.get("label") == "Permitted Rate (e.g. 100r/s or 60r/m)"
+            )
+            rate_inp.set_value("350r/s")
+            user.find(kind=ui.button, content="Update Profile in Redis").click()
+
+            rl_upd_bdg = _updated_nav_badge(left_drawer, "Rate Limiting")
+            assert rl_upd_bdg.visible is True and rl_upd_bdg.text == "1"
+            assert any("nd-entry-git-updated-icon" in getattr(el, "_classes", []) for el in saved_panel.descendants())
+            await user.should_see("Local changes ready to commit (1)")
+
+            # Also create a brand-new DNS Resolver profile while GitHub is configured -> flagged as needing push to Git!
+            user.find(kind=ui.button, content="DNS Resolvers").click()
+            _click_sidebar_add(user, saved_panel)
+            next(
+                inp for inp in main_editor.descendants()
+                if isinstance(inp, ui.input) and "Resolver Profile Name" in str(inp._props.get("label") or "")
+            ).set_value("git_new_resolver")
+            user.find(kind=ui.button, content="Save Profile to Redis").click()
+            await user.should_see("Needs Push to GitHub")
+            assert _updated_nav_badge(left_drawer, "DNS Resolvers").visible is True
+            assert any("nd-entry-git-pending-icon" in getattr(el, "_classes", []) for el in saved_panel.descendants())
+            await user.should_see("Local changes ready to commit (2)")
+
+            # Click the top-screen GitHub logo reminder button -> opens GitHub profile ready to Commit & Push!
+            top_rem_btn = next(
+                b for b in user.find(ui.button).elements if "nd-github-commit-reminder-btn" in b._classes
+            )
+            UserInteraction(user, {top_rem_btn}, ui.button).click()
+            await user.should_see("Pending Commit & Push (2)")
+            commit_preview = next(
+                ta for ta in main_editor.descendants() if isinstance(ta, ui.textarea) and "nd-github-commit-preview" in ta._classes
+            )
+            assert "rate_limit/rl_git_100" in str(commit_preview.value)
+            assert "resolvers/git_new_resolver" in str(commit_preview.value)
+
+            # Click Commit & Push to GitHub -> verify Push Confirmation modal (repo + object counts) -> Cancel then Confirm -> 4-stage progress modal
+            user.find(kind=ui.button, content="Commit & Push to GitHub").click()
+            await user.should_see("Confirm Commit & Push to GitHub")
+            await user.should_see("corp-gitops/edge-staging")
+            await user.should_see("2 total")
+            cancel_push_btn = next(
+                b for b in user.find(ui.button).elements if "nd-cancel-github-push-btn" in b._classes
+            )
+            UserInteraction(user, {cancel_push_btn}, ui.button).click()
+            assert rl_upd_bdg.visible is True
+
+            user.find(kind=ui.button, content="Commit & Push to GitHub").click()
+            await user.should_see("Confirm Commit & Push to GitHub")
+            confirm_push_btn = next(
+                b for b in user.find(ui.button).elements if "nd-confirm-github-push-btn" in b._classes
+            )
+            UserInteraction(user, {confirm_push_btn}, ui.button).click()
+            await user.should_see("Committed & Pushed to GitHub")
+            await user.should_see("Connecting")
+            await user.should_see("Authentication")
+            await user.should_see("Committing")
+            await user.should_see("Pushing")
+            close_modal_btn = next(
+                b for b in user.find(ui.button).elements if "nd-github-push-modal-close-btn" in b._classes
+            )
+            assert close_modal_btn.visible is True
+            UserInteraction(user, {close_modal_btn}, ui.button).click()
+
+            assert rl_upd_bdg.visible is False
+            assert _updated_nav_badge(left_drawer, "DNS Resolvers").visible is False
+            assert not any(
+                isinstance(b, ui.button) and "nd-github-commit-reminder-btn" in b._classes
+                for b in user.find(ui.button).elements
+            )
+            stg_branch_files = gh_server.get_branch_files("corp-gitops", "edge-staging")
+            assert stg_branch_files["profiles/rate_limit/rl_git_100.json"]["data"]["rate"] == "350r/s"
+            assert "profiles/resolvers/git_new_resolver.json" in stg_branch_files
+
+            # 5. Create second GitHub profile ('Production Repo') with an invalid PAT first to verify modal error logs & evidence,
+            #    then fix PAT and verify first push creates non-existent subdirectory ('envs/prod') and commits all 5 entries!
+            _click_sidebar_add(user, saved_panel)
+            next(
+                inp for inp in main_editor.descendants() if isinstance(inp, ui.input) and inp._props.get("label") == "GitHub Profile Name *"
+            ).set_value("Production Repo")
+            next(
+                inp for inp in main_editor.descendants() if isinstance(inp, ui.input) and inp._props.get("label") == "GitHub Organization / Owner *"
+            ).set_value("corp-gitops")
+            next(
+                inp for inp in main_editor.descendants() if isinstance(inp, ui.input) and inp._props.get("label") == "Repository Name *"
+            ).set_value("edge-production")
+            next(
+                inp for inp in main_editor.descendants() if isinstance(inp, ui.input) and inp._props.get("label") == "Personal Access Token (PAT) *"
+            ).set_value("ghp_wrong_pat_for_modal_test")
+            next(
+                inp for inp in main_editor.descendants() if isinstance(inp, ui.input) and inp._props.get("label") == "Repository Subdirectory (optional)"
+            ).set_value("envs/prod")
+            user.find(kind=ui.button, content="Save GitHub Profile").click()
+
+            # Trigger failing pull -> Confirm Pull -> Pull modal displays Error & Diagnostic Evidence + HTTP 401 Bad credentials + Close button!
+            user.find(kind=ui.button, content="Pull from GitHub").click()
+            await user.should_see("Confirm Pull from GitHub")
+            await user.should_see("corp-gitops/edge-production")
+            UserInteraction(
+                user,
+                {next(b for b in user.find(ui.button).elements if "nd-confirm-github-pull-btn" in b._classes)},
+                ui.button,
+            ).click()
+            await user.should_see("Pull Failed")
+            await user.should_see("Error & Diagnostic Evidence")
+            await user.should_see("Bad credentials")
+            pull_err_close_btn = next(
+                b for b in user.find(ui.button).elements if "nd-github-pull-modal-close-btn" in b._classes
+            )
+            UserInteraction(user, {pull_err_close_btn}, ui.button).click()
+
+            # Trigger failing push -> Confirm Commit & Push -> modal displays Error & Diagnostic Evidence + HTTP 401 Bad credentials + Close button!
+            user.find(kind=ui.button, content="Commit & Push to GitHub").click()
+            await user.should_see("Confirm Commit & Push to GitHub")
+            UserInteraction(
+                user,
+                {next(b for b in user.find(ui.button).elements if "nd-confirm-github-push-btn" in b._classes)},
+                ui.button,
+            ).click()
+            await user.should_see("Commit & Push Failed")
+            await user.should_see("Error & Diagnostic Evidence")
+            await user.should_see("Bad credentials")
+            err_close_btn = next(
+                b for b in user.find(ui.button).elements if "nd-github-push-modal-close-btn" in b._classes
+            )
+            UserInteraction(user, {err_close_btn}, ui.button).click()
+
+            # Enter valid PAT, select all local entries, verify confirmation counts (1 output, 2 profiles, 1 deployment, 1 composer = 5 total), and push cleanly to 'envs/prod'
+            next(
+                inp for inp in main_editor.descendants() if isinstance(inp, ui.input) and inp._props.get("label") == "Personal Access Token (PAT) *"
+            ).set_value("ghp_ui_prod_pat_2222")
+            user.find(kind=ui.button, content="Select All Local Entries").click()
+            commit_preview_prod = next(
+                ta for ta in main_editor.descendants() if isinstance(ta, ui.textarea) and "nd-github-commit-preview" in ta._classes
+            )
+            assert "- Output Profiles: NIM Git Output" in str(commit_preview_prod.value)
+            assert "rate_limit/rl_git_100" in str(commit_preview_prod.value)
+            assert "resolvers/git_new_resolver" in str(commit_preview_prod.value)
+            assert "- Deployments: api_gateway/Petstore Git GW" in str(commit_preview_prod.value)
+            assert "- Full Composers: Prod Git Full" in str(commit_preview_prod.value)
+            user.find(kind=ui.button, content="Commit & Push to GitHub").click()
+            await user.should_see("Confirm Commit & Push to GitHub")
+            await user.should_see("corp-gitops/edge-production")
+            await user.should_see("5 total")
+            counts_card = next(
+                el for el in user.find(ui.column).elements if "nd-push-confirm-counts" in el._classes
+            )
+            counts_texts = [el.text for el in counts_card.descendants() if hasattr(el, "text")]
+            assert "Output Profiles" in counts_texts
+            assert "Profiles" in counts_texts
+            assert "Deployments" in counts_texts
+            assert "Full Composers" in counts_texts
+            UserInteraction(
+                user,
+                {next(b for b in user.find(ui.button).elements if "nd-confirm-github-push-btn" in b._classes)},
+                ui.button,
+            ).click()
+            await user.should_see("Committed & Pushed to GitHub")
+            ok_close_btn = next(
+                b for b in user.find(ui.button).elements if "nd-github-push-modal-close-btn" in b._classes
+            )
+            UserInteraction(user, {ok_close_btn}, ui.button).click()
+            prod_files = gh_server.get_branch_files("corp-gitops", "edge-production")
+            assert "envs/prod/.gitkeep" in prod_files
+            assert len([p for p in prod_files if p.startswith("envs/prod/") and p.endswith(".json")]) == 5
+            await asyncio.sleep(0.05)
+    finally:
+        set_github_http_transport_for_tests(None)

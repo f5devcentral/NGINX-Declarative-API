@@ -8,6 +8,7 @@ from typing import Any, Callable
 from nicegui import ui
 
 from app.builder import build_stream_declaration
+from app.github_sync import resync_entity_from_github
 from app.store import RedisStore
 from app.ui.deployment_graph import (
     collect_deployment_invalid_details,
@@ -20,6 +21,7 @@ from app.ui.theme import (
     nd_badge,
     next_clone_name,
     page_title_bar,
+    render_git_origin_banner,
     render_invalid_diagnostics_banner,
     render_saved_redis_sidebar,
     render_tls_listener_fields,
@@ -359,6 +361,25 @@ def render_stream_view(
             _refresh_preview()
         on_data_changed()
 
+    def _resync_saved_deployment(did: str) -> None:
+        try:
+            restored = resync_entity_from_github(store, entity_type="deployment", entity_id=did)
+            ui.notify(f"Resynced deployment '{restored['name']}' from GitHub.", type="positive")
+            if view_mode["open"] and state.get("deployment_id") == did:
+                _populate_state_from_deployment(restored)
+                _rebuild_saved_list()
+                if view_mode.get("graph"):
+                    _mount_graph_pane()
+                else:
+                    _rebuild_form()
+                    _rebuild_actions()
+                    _refresh_preview()
+            else:
+                _rebuild_saved_list()
+            on_data_changed()
+        except Exception as exc:
+            ui.notify(format_ui_error(exc), type="negative")
+
     def _save_deployment(as_copy: bool = False) -> None:
         if not str(state["deployment_name"]).strip():
             ui.notify("Deployment name is required.", type="negative")
@@ -418,8 +439,12 @@ def render_stream_view(
                 "dependents": [{"name": c["name"], "badge": "Full"} for c in comps],
             }
 
+        gh_configured = store.has_github_profiles()
+        gh_enabled = store.is_github_enabled()
         entries: list[dict[str, Any]] = []
         for item in items:
+            gs = item.get("git_sync") if (gh_configured and isinstance(item.get("git_sync"), dict)) else None
+            has_remote_baseline = bool(gs and not gs.get("pending_push") and (gs.get("path") or gs.get("baseline")))
             entries.append(
                 {
                     "title": item["name"],
@@ -429,6 +454,12 @@ def render_stream_view(
                     "is_selected": view_mode["open"] and item["id"] == state.get("deployment_id"),
                     "is_invalid": bool(item.get("invalid")),
                     "invalid_reasons": list(item.get("invalid_reasons") or []),
+                    "is_git_updated": bool(gs and gs.get("updated")),
+                    "is_git_pending_push": bool(gs and gs.get("pending_push")),
+                    "git_repo_label": f"{gs.get('repo_full_name', 'GitHub')}@{gs.get('branch', 'main')}" if gs else "",
+                    "on_resync": (lambda did=item["id"]: _resync_saved_deployment(did))
+                    if (gh_enabled and has_remote_baseline)
+                    else None,
                     "on_select": lambda r=item: _load_saved_deployment(r),
                     "on_graph": lambda r=item: _open_saved_deployment_graph(r),
                     "graph_tooltip": "Open deployment layout graph",
@@ -529,6 +560,15 @@ def render_stream_view(
         cur_dep_rec = store.get_deployment(state["deployment_id"]) if state.get("deployment_id") else None
 
         with form_col:
+            if cur_dep_rec:
+                render_git_origin_banner(
+                    cur_dep_rec.get("git_sync"),
+                    store.has_github_profiles(),
+                    "Stream Deployment",
+                    cur_dep_rec.get("name", ""),
+                    lambda did=cur_dep_rec["id"]: _resync_saved_deployment(did),
+                    can_resync=store.is_github_enabled(),
+                )
             if cur_dep_rec and cur_dep_rec.get("invalid"):
                 render_invalid_diagnostics_banner(
                     "Stream Deployment",

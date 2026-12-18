@@ -12,6 +12,7 @@ from app.builder import (
     compose_full_declaration,
     resolve_deployment_declaration,
 )
+from app.github_sync import resync_entity_from_github
 from app.store import RedisStore, resolve_output_submission_timeout
 from app.ui.deployment_graph import collect_composition_invalid_details
 from app.ui.theme import (
@@ -22,6 +23,7 @@ from app.ui.theme import (
     nd_badge,
     next_clone_name,
     page_title_bar,
+    render_git_origin_banner,
     render_invalid_diagnostics_banner,
     render_saved_redis_sidebar,
 )
@@ -285,6 +287,18 @@ def render_deployments_view(
             _refresh_composer_preview()
         on_data_changed()
 
+    def _resync_composition(cid: str) -> None:
+        try:
+            restored = resync_entity_from_github(store, entity_type="composition", entity_id=cid)
+            ui.notify(f"Resynced Composer '{restored['name']}' from GitHub.", type="positive")
+            if view_mode["open"] and composer_state.get("id") == cid:
+                _load_composition(restored)
+            else:
+                _rebuild_saved_list()
+            on_data_changed()
+        except Exception as exc:
+            ui.notify(format_ui_error(exc), type="negative")
+
     def _rebuild_saved_list() -> None:
         try:
             items = store.list_compositions()
@@ -299,6 +313,8 @@ def render_deployments_view(
             )
             return
 
+        gh_configured = store.has_github_profiles()
+        gh_enabled = store.is_github_enabled()
         out_by_id = {o["id"]: o["name"] for o in store.list_outputs()}
         dep_by_id = {d["id"]: d["name"] for d in store.list_deployments()}
         entries: list[dict[str, Any]] = []
@@ -310,6 +326,8 @@ def render_deployments_view(
             pairing_summary = " → ".join(p for p in (resolved_out_name, resolved_dep_name) if p)
             raw_desc = str(comp.get("description") or "").strip()
             sub_txt = f"{pairing_summary} · {raw_desc}" if (pairing_summary and raw_desc) else (pairing_summary or raw_desc)
+            gs = comp.get("git_sync") if (gh_configured and isinstance(comp.get("git_sync"), dict)) else None
+            has_remote_baseline = bool(gs and not gs.get("pending_push") and (gs.get("path") or gs.get("baseline")))
             entries.append(
                 {
                     "title": comp["name"],
@@ -319,6 +337,12 @@ def render_deployments_view(
                     "is_selected": view_mode["open"] and comp["id"] == composer_state.get("id"),
                     "is_invalid": bool(comp.get("invalid")),
                     "invalid_reasons": list(comp.get("invalid_reasons") or []),
+                    "is_git_updated": bool(gs and gs.get("updated")),
+                    "is_git_pending_push": bool(gs and gs.get("pending_push")),
+                    "git_repo_label": f"{gs.get('repo_full_name', 'GitHub')}@{gs.get('branch', 'main')}" if gs else "",
+                    "on_resync": (lambda cid_val=comp["id"]: _resync_composition(cid_val))
+                    if (gh_enabled and has_remote_baseline)
+                    else None,
                     "on_select": lambda r=comp: _load_composition(r),
                     "on_clone": lambda r=comp: _clone_composition(r),
                     "clone_tooltip": "Clone Composer",
@@ -365,6 +389,15 @@ def render_deployments_view(
         cur_comp_rec = store.get_composition(composer_state["id"]) if composer_state.get("id") else None
 
         with left_col:
+            if cur_comp_rec:
+                render_git_origin_banner(
+                    cur_comp_rec.get("git_sync"),
+                    store.has_github_profiles(),
+                    "Full Composer",
+                    cur_comp_rec.get("name", ""),
+                    lambda cid_val=cur_comp_rec["id"]: _resync_composition(cid_val),
+                    can_resync=store.is_github_enabled(),
+                )
             if cur_comp_rec and cur_comp_rec.get("invalid"):
                 render_invalid_diagnostics_banner(
                     "Full Composer",

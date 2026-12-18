@@ -10,11 +10,12 @@ from nicegui import ui
 from app.store import RedisStore
 from app.ui.apigw_view import render_apigw_view
 from app.ui.deployments_view import render_deployments_view
+from app.ui.github_view import render_github_view
 from app.ui.output_view import render_output_profiles_view
 from app.ui.profiles_view import render_profiles_view
 from app.ui.rplb_view import render_rplb_view
 from app.ui.stream_view import render_stream_view
-from app.ui.theme import cm_theme, inject_theme, nd_badge, set_nd_badge_variant
+from app.ui.theme import GITHUB_OCTOCAT_SVG, cm_theme, inject_theme, nd_badge, set_nd_badge_variant
 
 NAV_GROUPS: list[tuple[str, str, list[dict[str, str]]]] = [
     (
@@ -125,6 +126,18 @@ NAV_GROUPS: list[tuple[str, str, list[dict[str, str]]]] = [
             },
         ],
     ),
+    (
+        "Source of Truth",
+        "Synchronize Output Profiles, Profiles, Deployments, and Full Composers with remote GitHub repositories.",
+        [
+            {
+                "key": "sot_github",
+                "label": "GitHub",
+                "icon": "",
+                "tooltip": "Create and manage GitHub repository profiles (Organization, Repository, PAT) to pull, resync, commit, and push configurations.",
+            },
+        ],
+    ),
 ]
 
 
@@ -146,11 +159,13 @@ def mount_spa_page(store: RedisStore) -> None:
             "sidebars_open": True,
             "editing_deployment": None,
             "last_saved_deployment_id": "",
+            "auto_open_github_commit": False,
         }
         active_editors: list[Any] = []
         nav_buttons: dict[str, ui.button] = {}
         nav_badges: dict[str, ui.badge] = {}
         nav_invalid_badges: dict[str, ui.badge] = {}
+        nav_updated_badges: dict[str, ui.badge] = {}
         tls_nav_icons: dict[str, Any] = {"expired": None, "expiring": None}
 
         def _register_editor(ed: Any) -> None:
@@ -246,8 +261,31 @@ def mount_spa_page(store: RedisStore) -> None:
                         f"{counts.get('deployments_stream', 0)} Stream)"
                     ).classes("text-[11px]")
 
+                if info.get("github_enabled"):
+                    gh_en_cnt = int(counts.get("github_profiles_enabled", 0))
+                    upd_tot = int(counts.get("git_updated_total", 0))
+                    with ui.element("div").classes("nd-status-pill cursor-pointer nd-github-status-pill").on(
+                        "click", lambda: _navigate("sot_github")
+                    ):
+                        ui.html(GITHUB_OCTOCAT_SVG, sanitize=False).classes(
+                            "inline-flex items-center " + ("text-indigo-500" if upd_tot > 0 else "text-emerald-500")
+                        )
+                        ui.label(f"GitHub: {gh_en_cnt} repo(s)").classes("text-[11px]")
+
+                    if upd_tot > 0:
+                        with ui.button(
+                            f"Local changes ready to commit ({upd_tot})",
+                            on_click=lambda: _open_github_commit_ready(),
+                        ).props("unelevated dense no-caps size=sm").classes(
+                            "nd-github-commit-reminder-btn"
+                        ).tooltip(
+                            "Local changes in Redis are ready to be committed and pushed to GitHub — click to review and commit."
+                        ):
+                            ui.html(GITHUB_OCTOCAT_SVG, sanitize=False).classes("nd-github-logo-svg")
+
             # Update left-hand sidebar category count badges
             by_cat = counts.get("profiles_by_category") or {}
+            upd_by_cat = counts.get("profiles_updated_by_category") or {}
             badge_counts = {
                 "outputs": counts.get("outputs", 0),
                 "prof_authentication": by_cat.get("authentication", 0),
@@ -263,11 +301,34 @@ def mount_spa_page(store: RedisStore) -> None:
                 "rplb": counts.get("deployments_reverse_proxy", 0),
                 "stream": counts.get("deployments_stream", 0),
                 "deployments": counts.get("compositions", 0),
+                "sot_github": counts.get("github_profiles", 0),
             }
             for nav_key, bdg in nav_badges.items():
                 val = int(badge_counts.get(nav_key, 0))
                 bdg.set_text(str(val))
                 set_nd_badge_variant(bdg, "emerald" if val > 0 else "neutral")
+
+            updated_badge_counts = {
+                "outputs": counts.get("outputs_updated", 0),
+                "prof_authentication": upd_by_cat.get("authentication", 0),
+                "prof_authorization": upd_by_cat.get("authorization", 0),
+                "prof_rate_limit": upd_by_cat.get("rate_limit", 0),
+                "prof_resolvers": upd_by_cat.get("resolvers", 0),
+                "prof_waf": upd_by_cat.get("waf", 0),
+                "prof_certificates": upd_by_cat.get("certificates", 0),
+                "prof_cache": upd_by_cat.get("cache", 0),
+                "prof_logging": upd_by_cat.get("logging", 0),
+                "prof_njs": upd_by_cat.get("njs", 0),
+                "apigw": counts.get("deployments_api_gateway_updated", 0),
+                "rplb": counts.get("deployments_reverse_proxy_updated", 0),
+                "stream": counts.get("deployments_stream_updated", 0),
+                "deployments": counts.get("compositions_updated", 0),
+            }
+            for nav_key, upd_bdg in nav_updated_badges.items():
+                upd_val = int(updated_badge_counts.get(nav_key, 0))
+                upd_bdg.set_text(str(upd_val))
+                set_nd_badge_variant(upd_bdg, "indigo")
+                upd_bdg.set_visibility(upd_val > 0)
 
             invalid_badge_counts = {
                 "apigw": counts.get("deployments_api_gateway_invalid", 0),
@@ -304,11 +365,14 @@ def mount_spa_page(store: RedisStore) -> None:
                     )
                     for item in ordered_items:
                         k = item["key"]
+                        btn_icon = item["icon"] or None
                         with ui.button(
                             item["label"],
-                            icon=item["icon"],
+                            icon=btn_icon,
                             on_click=lambda _, key=k: _navigate(key),
                         ).props("flat no-caps align=left").classes("nd-nav-btn") as btn:
+                            if k == "sot_github":
+                                ui.html(GITHUB_OCTOCAT_SVG, sanitize=False).classes("nd-nav-github-svg")
                             with ui.element("div").classes("nd-nav-badges"):
                                 if k == "prof_certificates":
                                     exp_ic = (
@@ -325,6 +389,17 @@ def mount_spa_page(store: RedisStore) -> None:
                                     soon_ic.set_visibility(False)
                                     tls_nav_icons["expired"] = exp_ic
                                     tls_nav_icons["expiring"] = soon_ic
+                                if k != "sot_github":
+                                    upd_bdg = nd_badge(
+                                        "0",
+                                        variant="indigo",
+                                        extra_classes="nd-nav-badge-pill nd-nav-updated-badge font-mono",
+                                    )
+                                    upd_bdg.tooltip(
+                                        "Entries modified locally since pulled from GitHub or newly created and pending push"
+                                    )
+                                    upd_bdg.set_visibility(False)
+                                    nav_updated_badges[k] = upd_bdg
                                 if k in ("apigw", "rplb", "stream", "deployments"):
                                     inv_bdg = nd_badge(
                                         "0",
@@ -376,6 +451,10 @@ def mount_spa_page(store: RedisStore) -> None:
 
         def _on_deployment_saved(dep_id: str) -> None:
             session_state["last_saved_deployment_id"] = dep_id
+
+        def _open_github_commit_ready() -> None:
+            session_state["auto_open_github_commit"] = True
+            _navigate("sot_github")
 
         def _navigate(section_key: str, preserve_edit: bool = False) -> None:
             if not preserve_edit:
@@ -444,6 +523,14 @@ def mount_spa_page(store: RedisStore) -> None:
                         is_dark_getter=_is_dark,
                         register_editor=_register_editor,
                         saved_container=saved_sidebar,
+                    )
+                elif section_key == "sot_github":
+                    auto_open_gh = bool(session_state.pop("auto_open_github_commit", False))
+                    render_github_view(
+                        store=store,
+                        on_data_changed=_refresh_status_bar,
+                        saved_container=saved_sidebar,
+                        auto_open_pending=auto_open_gh,
                     )
 
         _refresh_status_bar()

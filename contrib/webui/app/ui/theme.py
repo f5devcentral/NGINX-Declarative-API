@@ -13,6 +13,17 @@ from nicegui import ui
 # Display all contextual help tooltips above the hovered field/pointer so they never cover UI controls below
 ui.tooltip.default_props('anchor="top middle" self="bottom middle" offset=[0,10] delay=200')
 
+GITHUB_OCTOCAT_SVG = (
+    '<svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true">'
+    '<path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 '
+    '0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 '
+    '1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 '
+    '0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 '
+    '2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 '
+    '0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 '
+    '8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>'
+)
+
 APP_CUSTOM_CSS = """
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
 
@@ -323,6 +334,12 @@ body {
     border: 1px solid #7dd3fc !important;
   }
 
+  .nd-badge-indigo {
+    background-color: #e0e7ff !important;
+    color: #3730a3 !important;
+    border: 1px solid #818cf8 !important;
+  }
+
   .nd-badge-amber {
     background-color: #fef3c7 !important;
     color: #92400e !important;
@@ -346,6 +363,12 @@ body {
     background-color: rgba(14, 165, 233, 0.22) !important;
     color: #7dd3fc !important;
     border: 1px solid rgba(56, 189, 248, 0.45) !important;
+  }
+
+  body.body--dark .nd-badge-indigo {
+    background-color: rgba(99, 102, 241, 0.26) !important;
+    color: #c7d2fe !important;
+    border: 1px solid rgba(129, 140, 248, 0.55) !important;
   }
 
   body.body--dark .nd-badge-amber {
@@ -409,6 +432,54 @@ body {
   background: var(--nd-surface-alt);
   border: 1px solid var(--nd-border);
   color: var(--nd-text);
+}
+
+.nd-github-commit-reminder-btn {
+  background-color: #4f46e5 !important;
+  color: #ffffff !important;
+  border: 1px solid #4338ca !important;
+  border-radius: 9999px !important;
+  font-size: 0.74rem !important;
+  font-weight: 600 !important;
+  padding: 3px 11px !important;
+  box-shadow: 0 1px 4px rgba(79, 70, 229, 0.28) !important;
+}
+
+.nd-github-commit-reminder-btn:hover {
+  background-color: #4338ca !important;
+}
+
+body.body--dark .nd-github-commit-reminder-btn {
+  background-color: #6366f1 !important;
+  color: #ffffff !important;
+  border: 1px solid #818cf8 !important;
+  box-shadow: 0 1px 6px rgba(99, 102, 241, 0.35) !important;
+}
+
+body.body--dark .nd-github-commit-reminder-btn:hover {
+  background-color: #4f46e5 !important;
+}
+
+.nd-github-logo-svg {
+  order: -1;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  margin-right: 6px !important;
+  line-height: 1 !important;
+}
+
+.nd-nav-github-svg {
+  order: -1;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 22px !important;
+  height: 22px !important;
+  margin-right: 12px !important;
+  flex-shrink: 0 !important;
+  line-height: 1 !important;
+  color: currentColor !important;
 }
 
 .nd-code-box {
@@ -856,7 +927,7 @@ def nd_badge(text: str, variant: str = "emerald", extra_classes: str = "text-xs"
 
 def set_nd_badge_variant(badge: ui.badge, variant: str) -> None:
     """Switch semantic color variant on an existing ``nd_badge``."""
-    for v in ("emerald", "sky", "amber", "red", "neutral"):
+    for v in ("emerald", "sky", "indigo", "amber", "red", "neutral"):
         badge.classes(remove=f"nd-badge-{v}")
     badge.classes(add=f"nd-badge-{variant}")
 
@@ -1243,6 +1314,103 @@ def confirm_delete_dialog(
     dialog.open()
 
 
+def confirm_resync_dialog(
+    kind_label: str,
+    item_name: str,
+    repo_label: str,
+    on_confirm: Callable[[], Any],
+) -> None:
+    """Open a modal confirmation popup before overwriting a local Redis copy with the version on GitHub."""
+    with ui.dialog() as dialog, ui.card().classes("nd-card w-[440px] max-w-[92vw] p-5 gap-3"):
+        with ui.row().classes("w-full items-center gap-2.5"):
+            with ui.element("div").classes(
+                "w-9 h-9 rounded-lg flex items-center justify-center bg-indigo-500/15 text-indigo-500"
+            ):
+                ui.icon("sync", size="20px")
+            with ui.column().classes("gap-0"):
+                ui.label("Resync from GitHub").classes("text-base font-bold")
+                ui.label(f"Restore '{item_name}' from {repo_label or 'GitHub'}").classes("text-xs nd-muted")
+
+        ui.label(
+            f"Discard local Redis changes on {kind_label} '{item_name}' and overwrite it with the authoritative "
+            f"copy from GitHub ({repo_label or 'source repository'})?"
+        ).classes("text-xs leading-relaxed")
+
+        def _confirm_resync() -> None:
+            dialog.close()
+            on_confirm()
+
+        with ui.row().classes("w-full items-center justify-end gap-2 pt-1"):
+            ui.button("Cancel", on_click=dialog.close).props("outline dense no-caps").classes("px-3")
+            ui.button(
+                "Confirm Resync",
+                icon="sync",
+                on_click=_confirm_resync,
+            ).props("unelevated dense no-caps color=info").classes("px-3 nd-confirm-resync-btn")
+
+    dialog.open()
+
+
+def render_git_origin_banner(
+    git_sync: dict[str, Any] | None,
+    github_configured: bool,
+    kind_label: str,
+    item_name: str,
+    on_resync: Callable[[], Any] | None = None,
+    can_resync: bool = True,
+) -> None:
+    """Render a compact GitHub Source-of-Truth status & Resync bar inside an entity's Edit Panel."""
+    if not github_configured or not isinstance(git_sync, dict):
+        return
+    is_pending_push = bool(git_sync.get("pending_push"))
+    if is_pending_push:
+        with ui.row().classes(
+            "w-full items-center justify-between gap-2 flex-wrap rounded-xl border "
+            "border-indigo-500/45 bg-indigo-500/10 px-3.5 py-2 nd-git-origin-banner nd-git-pending-push-banner"
+        ):
+            with ui.row().classes("items-center gap-2 flex-wrap min-w-0"):
+                ui.icon("cloud_upload", size="17px").classes("text-indigo-500 shrink-0")
+                nd_badge(
+                    "Needs Push to GitHub",
+                    variant="indigo",
+                    extra_classes="text-[11px] font-semibold",
+                )
+                ui.label(
+                    "Created locally in Redis while GitHub Source of Truth is configured — commit & push from Source of Truth → GitHub."
+                ).classes("text-xs nd-muted")
+        return
+
+    repo_lbl = f"{git_sync.get('repo_full_name', 'GitHub')}@{git_sync.get('branch', 'main')}"
+    is_upd = bool(git_sync.get("updated"))
+    border_cls = (
+        "border-indigo-500/45 bg-indigo-500/10"
+        if is_upd
+        else "border-emerald-500/35 bg-emerald-500/5"
+    )
+    with ui.row().classes(
+        f"w-full items-center justify-between gap-2 flex-wrap rounded-xl border px-3.5 py-2 {border_cls} nd-git-origin-banner"
+    ):
+        with ui.row().classes("items-center gap-2 flex-wrap min-w-0"):
+            ui.icon(
+                "edit_note" if is_upd else "cloud_done",
+                size="17px",
+            ).classes("text-indigo-500 shrink-0" if is_upd else "text-emerald-500 shrink-0")
+            nd_badge(
+                "Updated Locally" if is_upd else "Synced with GitHub",
+                variant="indigo" if is_upd else "emerald",
+                extra_classes="text-[11px] font-semibold",
+            )
+            ui.label(f"{repo_lbl} · {git_sync.get('path', '')}").classes("text-xs font-mono nd-muted truncate")
+        if can_resync and callable(on_resync):
+            ui.button(
+                "Resync from GitHub",
+                icon="sync",
+                on_click=lambda: confirm_resync_dialog(kind_label, item_name, repo_lbl, on_resync),
+            ).props("outline dense no-caps size=sm color=info").classes("px-2.5 shrink-0").tooltip(
+                "Discard local Redis changes and restore the authoritative copy from GitHub."
+            )
+
+
 def next_clone_name(
     source_name: str,
     existing_names: Iterable[str] = (),
@@ -1484,6 +1652,15 @@ def render_saved_redis_sidebar(
                 is_invalid = bool(entry.get("is_invalid"))
                 invalid_reasons = [str(r) for r in (entry.get("invalid_reasons") or []) if str(r)]
                 status_icon = entry.get("status_icon") if isinstance(entry.get("status_icon"), dict) else None
+                icon_svg = str(entry.get("icon_svg") or "")
+                is_git_updated = bool(entry.get("is_git_updated"))
+                is_git_pending_push = bool(entry.get("is_git_pending_push"))
+                git_repo_label = str(entry.get("git_repo_label") or "GitHub")
+                on_resync = entry.get("on_resync")
+                resync_tooltip = str(
+                    entry.get("resync_tooltip")
+                    or f"Resync from GitHub ({git_repo_label}) — discard local changes and restore Git copy"
+                )
                 impact_cb = entry.get("get_delete_impact")
 
                 with ui.row().classes(
@@ -1493,6 +1670,10 @@ def render_saved_redis_sidebar(
                     if callable(on_select):
                         click_row.on("click", lambda _, cb=on_select: cb())
                     with click_row:
+                        if icon_svg:
+                            ui.html(icon_svg, sanitize=False).classes(
+                                "inline-flex items-center justify-center shrink-0 nd-entry-github-svg"
+                            )
                         if type_badge:
                             nd_badge(type_badge, variant=type_variant, extra_classes="nd-type-pill shrink-0")
                         if is_invalid:
@@ -1510,6 +1691,16 @@ def render_saved_redis_sidebar(
                             )
                             if status_icon.get("tooltip"):
                                 s_ic.tooltip(str(status_icon["tooltip"]))
+                        if is_git_pending_push:
+                            ui.icon("cloud_upload", size="15px").classes(
+                                "text-indigo-500 dark:text-indigo-400 shrink-0 nd-entry-git-updated-icon nd-entry-git-pending-icon"
+                            ).tooltip("New local entry — needs to be pushed to GitHub")
+                        elif is_git_updated:
+                            ui.icon("edit_note", size="16px").classes(
+                                "text-indigo-500 dark:text-indigo-400 shrink-0 nd-entry-git-updated-icon"
+                            ).tooltip(
+                                f"Updated locally in Redis since pulled from GitHub ({git_repo_label})"
+                            )
                         name_lbl = ui.label(title).classes("text-xs font-semibold truncate flex-1 min-w-0")
                         tip_text = f"{title} — {subtitle}" if subtitle else title
                         if tip_text:
@@ -1523,6 +1714,18 @@ def render_saved_redis_sidebar(
                             ).props("flat dense round size=xs").classes("nd-saved-action-btn").tooltip(
                                 f"Copy REST endpoint: {copy_ep}"
                             )
+                        if callable(on_resync):
+                            ui.button(
+                                icon="sync",
+                                on_click=lambda _, dk=del_kind, nm=title, rl=git_repo_label, cb=on_resync: confirm_resync_dialog(
+                                    dk,
+                                    nm,
+                                    rl,
+                                    cb,
+                                ),
+                            ).props("flat dense round size=xs color=info").classes(
+                                "nd-saved-action-btn nd-entry-resync-btn"
+                            ).tooltip(resync_tooltip)
                         if callable(on_graph):
                             ui.button(
                                 icon="account_tree",
@@ -1597,6 +1800,7 @@ def page_title_bar(
     icon: str,
     badge_text: str = "API v5.7",
     actions: Callable[[], None] | None = None,
+    icon_svg: str = "",
 ) -> None:
     """Render a consistent top-of-section title banner."""
     with ui.row().classes("w-full items-center justify-between gap-4 mb-4"):
@@ -1604,7 +1808,10 @@ def page_title_bar(
             with ui.element("div").classes(
                 "w-10 h-10 rounded-xl flex items-center justify-center bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
             ):
-                ui.icon(icon, size="22px")
+                if icon_svg:
+                    ui.html(icon_svg, sanitize=False).classes("inline-flex items-center justify-center scale-125")
+                else:
+                    ui.icon(icon, size="22px")
             with ui.column().classes("gap-0"):
                 with ui.row().classes("items-center gap-2"):
                     ui.label(title).classes("text-xl font-bold tracking-tight")
