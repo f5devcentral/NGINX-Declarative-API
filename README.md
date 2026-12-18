@@ -141,6 +141,8 @@ Configure HTTP and Layer 4 (`stream`) upstreams, active health checks, cookie-ba
 
 ### NGINX Declarative Studio (Web UI)
 
+**NGINX Declarative Studio** ([`/contrib/webui`](/contrib/webui)) is a lightweight, Redis-backed web application for visually authoring reusable security, traffic, TLS, and `njs` profiles, exploring interactive deployment dependency graphs, and composing validated NGINX Declarative API payloads.
+
 <p align="center">
   <img src="contrib/webui/docs/1.png" alt="NGINX Declarative Studio Web UI — Interactive API Gateway Deployment Layout Graph and Live Declaration Builder" width="100%">
 </p>
