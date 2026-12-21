@@ -8,7 +8,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-RUN groupadd --gid 1000 appuser \
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends njs \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 1000 appuser \
     && useradd --uid 1000 --gid 1000 --create-home --shell /bin/sh appuser
 
 COPY requirements.txt ./

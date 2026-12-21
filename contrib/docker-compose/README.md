@@ -108,7 +108,7 @@ $ docker-compose -f docker-compose.dev.yaml up -d
 1. **Run Web UI locally:**
 
 ```bash
-$ cd ../../webui
+$ cd ../webui
 $ pip install -r requirements.txt  # first time only
 $ REDIS_HOST=localhost REDIS_PORT=6379 DAPI_BASE_URL=http://localhost:5000 uvicorn app.main:app --host 0.0.0.0 --port 3000 --reload
 ```
@@ -122,8 +122,8 @@ If you started the backend with custom Redis or Declarative API ports (e.g., `-a
 ```bash
 $ ./nginx-dapi.sh -c start -m dev -a 8088 -r 6380
 
-# Then in the webui directory:
-$ cd ../../webui
+# Then in the contrib/webui directory:
+$ cd ../webui
 $ REDIS_HOST=localhost REDIS_PORT=6380 DAPI_BASE_URL=http://localhost:8088 uvicorn app.main:app --host 0.0.0.0 --port 3000 --reload
 ```
 

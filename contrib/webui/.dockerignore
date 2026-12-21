@@ -9,3 +9,5 @@ tests
 coverage.xml
 .env
 .env.local
+docs
+README.md

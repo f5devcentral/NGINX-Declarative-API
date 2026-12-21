@@ -1,8 +1,8 @@
 """NGINX Declarative API v5.7 Pydantic models and semantic cross-reference validator.
 
 Mirrors ``src/V5_7_NginxConfigDeclaration.py`` and the cross-reference checks in
-``src/V5_7_ConfigBuilder.py`` / ``src/v5_7/NIMNAPUtils.py`` so that ``webui`` can run
-as a self-contained container (build context ``webui/.``) while guaranteeing 100%
+``src/V5_7_ConfigBuilder.py`` / ``src/v5_7/NIMNAPUtils.py`` so that ``contrib/webui`` can run
+as a self-contained container (build context ``contrib/webui/.``) while guaranteeing 100%
 compatibility with the v5.7 Declarative API schema (including ``extra="forbid"``).
 """
 
@@ -818,6 +818,75 @@ class APIGateway(BaseModel, extra="forbid"):
     log: Optional[Log] = None
 
 
+class NjsHook_js_body_filter(BaseModel, extra="forbid"):
+    buffer_type: Optional[str] = ""
+
+
+class NjsHook_js_periodic(BaseModel, extra="forbid"):
+    interval: Optional[str] = ""
+    jitter: Optional[int] = 0
+    worker_affinity: Optional[str] = ""
+
+
+class NjsHook_js_preload_object(BaseModel, extra="forbid"):
+    file: str
+
+
+class NjsHook_js_set(BaseModel, extra="forbid"):
+    variable: str
+
+
+class NjsHookHttpServerDetails(BaseModel, extra="forbid"):
+    type: str
+    js_preload_object: Optional[NjsHook_js_preload_object] = None
+    js_set: Optional[NjsHook_js_set] = None
+
+    @model_validator(mode="after")
+    def check_type(self) -> "NjsHookHttpServerDetails":
+        valid = ["js_preload_object", "js_set"]
+        if self.type not in valid:
+            raise ValueError(f"Invalid hook [{self.type}] must be one of {valid}")
+        return self
+
+
+class NjsHookLocationDetails(BaseModel, extra="forbid"):
+    type: str
+    js_preload_object: Optional[NjsHook_js_preload_object] = None
+    js_set: Optional[NjsHook_js_set] = None
+    js_body_filter: Optional[NjsHook_js_body_filter] = None
+    js_periodic: Optional[NjsHook_js_periodic] = None
+
+    @model_validator(mode="after")
+    def check_type(self) -> "NjsHookLocationDetails":
+        valid = ["js_body_filter", "js_content", "js_header_filter", "js_periodic", "js_preload_object", "js_set"]
+        if self.type not in valid:
+            raise ValueError(f"Invalid hook [{self.type}] must be one of {valid}")
+        return self
+
+
+class NjsHookHttpServer(BaseModel, extra="forbid"):
+    hook: NjsHookHttpServerDetails
+    profile: str
+    function: str
+
+
+class NjsHookLocation(BaseModel, extra="forbid"):
+    hook: NjsHookLocationDetails
+    profile: str
+    function: str
+
+
+class NjsFile(BaseModel, extra="forbid"):
+    name: str
+    file: ObjectFromSourceOfTruth
+
+    @model_validator(mode="after")
+    def check_type(self) -> "NjsFile":
+        if not re.search(ALPHANUM_REGEXP, self.name):
+            raise ValueError(f"Invalid name [{self.name}] should match regexp {ALPHANUM_REGEXP}")
+        return self
+
+
 class Location(BaseModel, extra="forbid"):
     uri: str
     urimatch: Optional[str] = "prefix"
@@ -832,7 +901,7 @@ class Location(BaseModel, extra="forbid"):
     authentication: Optional[LocationAuth] = None
     authorization: Optional[AuthorizationProfileReference] = None
     headers: Optional[LocationHeaders] = None
-    njs: Optional[List[dict]] = Field(default_factory=list)
+    njs: Optional[List[NjsHookLocation]] = Field(default_factory=list)
     cache: Optional[CacheItem] = None
 
     @model_validator(mode="after")
@@ -855,7 +924,7 @@ class Server(BaseModel, extra="forbid"):
     app_protect: Optional[AppProtect] = None
     snippet: Optional[ObjectFromSourceOfTruth] = None
     headers: Optional[LocationHeaders] = None
-    njs: Optional[List[dict]] = Field(default_factory=list)
+    njs: Optional[List[NjsHookHttpServer]] = Field(default_factory=list)
     authentication: Optional[LocationAuth] = None
     authorization: Optional[AuthorizationProfileReference] = None
     cache: Optional[CacheItem] = None
@@ -999,8 +1068,8 @@ class Http(BaseModel, extra="forbid"):
     nginx_plus_api: Optional[NginxPlusApi] = None
     maps: Optional[List[Map]] = Field(default_factory=list)
     snippet: Optional[ObjectFromSourceOfTruth] = None
-    njs: Optional[List[dict]] = Field(default_factory=list)
-    njs_profiles: Optional[List[dict]] = Field(default_factory=list)
+    njs: Optional[List[NjsHookHttpServer]] = Field(default_factory=list)
+    njs_profiles: Optional[List[NjsFile]] = Field(default_factory=list)
     cache: Optional[List[CacheProfile]] = Field(default_factory=list)
     logformats: Optional[List[HttpLogFormat]] = Field(default_factory=list)
     resolver: Optional[str] = ""
@@ -1050,11 +1119,43 @@ def validate_declaration_semantics(declaration_dict: dict[str, Any]) -> list[str
         rate_limits = {r.name for r in (http.rate_limit or [])}
         caches = {c.name for c in (http.cache or [])}
         policies = {p.name for p in (http.policies or [])}
+        njs_profiles = {p.name.replace(" ", "_") for p in (http.njs_profiles or [])}
         log_profiles = {
             lp.app_protect.name
             for lp in (http.log_profiles or [])
             if lp.app_protect and lp.app_protect.name
         }
+
+        for njsp in http.njs_profiles or []:
+            if njsp.file and njsp.file.authentication:
+                for sref in njsp.file.authentication:
+                    if sref.profile and sref.profile not in auth_server:
+                        errors.append(
+                            f"njs profile [{njsp.name}] references unknown server auth [{sref.profile}]"
+                        )
+
+        def _validate_njs_hook(nh: NjsHookHttpServer | NjsHookLocation, scope_label: str) -> None:
+            if not nh.profile or nh.profile not in njs_profiles:
+                errors.append(
+                    f"{scope_label} njs hook references unknown njs profile [{nh.profile}] (available: {sorted(njs_profiles)})"
+                )
+            if not (nh.function or "").strip():
+                errors.append(f"{scope_label} njs hook for profile [{nh.profile}] requires a function name")
+            ht = nh.hook.type
+            if ht == "js_set":
+                if not nh.hook.js_set or not (nh.hook.js_set.variable or "").strip():
+                    errors.append(f"{scope_label} njs js_set hook requires a target variable (e.g. $my_var)")
+            elif ht == "js_preload_object":
+                if nh.hook.js_preload_object is None:
+                    errors.append(f"{scope_label} njs js_preload_object hook requires js_preload_object settings")
+            elif isinstance(nh.hook, NjsHookLocationDetails):
+                if ht == "js_body_filter" and nh.hook.js_body_filter is None:
+                    errors.append(f"{scope_label} njs js_body_filter hook requires js_body_filter settings")
+                elif ht == "js_periodic" and nh.hook.js_periodic is None:
+                    errors.append(f"{scope_label} njs js_periodic hook requires js_periodic settings")
+
+        for nh in http.njs or []:
+            _validate_njs_hook(nh, "HTTP")
 
         if http.resolver and http.resolver not in resolvers:
             errors.append(f"HTTP resolver [{http.resolver}] not defined in .declaration.resolvers")
@@ -1089,8 +1190,12 @@ def validate_declaration_semantics(declaration_dict: dict[str, Any]) -> list[str
                         errors.append(f"Server [{srv.name}] references unknown client auth [{ref.profile}]")
             if srv.authorization and srv.authorization.profile and srv.authorization.profile not in authz:
                 errors.append(f"Server [{srv.name}] references unknown authorization [{srv.authorization.profile}]")
+            for nh in srv.njs or []:
+                _validate_njs_hook(nh, f"Server [{srv.name}]")
 
             for loc in srv.locations or []:
+                for nh in loc.njs or []:
+                    _validate_njs_hook(nh, f"Location [{loc.uri}]")
                 if loc.upstream:
                     netloc = urlparse(loc.upstream).netloc
                     if netloc not in http_upstreams:

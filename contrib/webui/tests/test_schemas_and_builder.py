@@ -18,12 +18,18 @@ from app.builder import (
 )
 from app.store import RedisStore
 from app.ui.apigw_view import default_apigw_state
-from app.ui.profiles_view import SAMPLE_WAF_LOG_PROFILE_JSON, SAMPLE_WAF_POLICY_JSON
+from app.ui.profiles_view import (
+    SAMPLE_NJS_CODE,
+    SAMPLE_PEM_CERT,
+    SAMPLE_PEM_KEY,
+    SAMPLE_WAF_LOG_PROFILE_JSON,
+    SAMPLE_WAF_POLICY_JSON,
+)
 from app.ui.rplb_view import default_rplb_state
 from app.ui.stream_view import default_stream_state
 
 # Import upstream v5.7 Pydantic ConfigDeclaration from repo src/ to prove 100% fidelity
-REPO_SRC = Path(__file__).resolve().parents[2] / "src"
+REPO_SRC = Path(__file__).resolve().parents[3] / "src"
 if str(REPO_SRC) not in sys.path:
     sys.path.insert(0, str(REPO_SRC))
 
@@ -102,12 +108,12 @@ def _seed_all_reusable_profiles(store: RedisStore) -> None:
         (
             "certificates",
             "certificate",
-            {"type": "certificate", "name": "edge_cert", "contents": "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"},
+            {"type": "certificate", "name": "edge_cert", "contents": SAMPLE_PEM_CERT},
         ),
         (
             "certificates",
             "key",
-            {"type": "key", "name": "edge_key", "contents": "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----"},
+            {"type": "key", "name": "edge_key", "contents": SAMPLE_PEM_KEY},
         ),
         (
             "logging",
@@ -378,3 +384,110 @@ def test_stream_tcp_and_udp_deployment_matches_upstream_v57(fake_store: RedisSto
     assert parsed.declaration.layer4.servers[0].log.error.level == "notice"
     assert parsed.declaration.layer4.servers[1].log.access.destination == "/var/log/nginx/stream-audit.log"
     assert {lf.name for lf in parsed.declaration.layer4.logformats} == {"stream_audit_fmt", "stream_json_fmt"}
+
+
+def test_njs_profiles_and_all_six_hooks_match_upstream_v57(fake_store: RedisStore) -> None:
+    """Verify inline & SoT njs_profiles, all 6 hook types across http/server/location scopes, and auto ngx_http_js_module."""
+    _seed_all_reusable_profiles(fake_store)
+
+    # 1. Inline njs profile (auto Base64-encoded)
+    n1_name, n1_sub, n1_clean = validate_reusable_profile(
+        "njs",
+        "njs",
+        {"name": "njs_edge_inline", "file": {"content": SAMPLE_NJS_CODE}},
+    )
+    assert n1_sub == "njs"
+    assert not n1_clean["file"]["content"].startswith("function ")
+    fake_store.save_profile("njs", n1_name, n1_clean, subtype=n1_sub)
+
+    # 2. Remote Source-of-Truth njs profile referencing Upstream/SoT Auth ('gitops_bearer')
+    n2_name, n2_sub, n2_clean = validate_reusable_profile(
+        "njs",
+        "njs",
+        {
+            "name": "njs_remote_sot",
+            "file": {
+                "content": "https://gitops.example.com/njs/filters.js",
+                "authentication": [{"profile": "gitops_bearer"}],
+            },
+        },
+    )
+    assert n2_clean["file"]["authentication"] == [{"profile": "gitops_bearer"}]
+    fake_store.save_profile("njs", n2_name, n2_clean, subtype=n2_sub)
+
+    # 3. Output profile WITHOUT ngx_http_js_module explicitly listed -> compose_full_declaration auto-injects it
+    output_dict = build_and_validate_output(
+        {
+            "type": "nms",
+            "synchronous": True,
+            "nms": {
+                "url": "https://nim.example.com",
+                "username": "admin",
+                "password": "secret",
+                "instancegroup": "njs-prod",
+                "synctime": 0,
+                "modules": [],
+            },
+        }
+    )
+
+    # 4. Reverse Proxy with http, server, and all 6 location njs hooks
+    rp_state = default_rplb_state()
+    rp_state["http_njs"] = [
+        {"type": "js_set", "profile": "njs_edge_inline", "function": "njsSetVariable", "variable": "httpVarNoDollar"},
+        {"type": "js_preload_object", "profile": "njs_edge_inline", "function": "globalCfg", "preload_file": "/etc/nginx/cfg.json"},
+    ]
+    rp_state["http_servers"][0]["njs"] = [
+        {"type": "js_set", "profile": "njs_edge_inline", "function": "njsSetVariable", "variable": "$serverVarSetByNjs"},
+        {"type": "js_preload_object", "profile": "njs_remote_sot", "function": "srvCfg", "preload_file": "/etc/nginx/srv.json"},
+    ]
+    rp_state["http_servers"][0]["locations"][0]["njs"] = [
+        {"type": "js_content", "profile": "njs_edge_inline", "function": "njsSetContent"},
+        {"type": "js_header_filter", "profile": "njs_remote_sot", "function": "injectHeaders"},
+        {"type": "js_body_filter", "profile": "njs_remote_sot", "function": "transformBody", "buffer_type": "string"},
+        {
+            "type": "js_periodic",
+            "profile": "njs_edge_inline",
+            "function": "refreshCache",
+            "interval": "10s",
+            "jitter": 2,
+            "worker_affinity": "0101",
+        },
+        {"type": "js_set", "profile": "njs_edge_inline", "function": "njsSetVariable", "variable": "$locVar"},
+        {"type": "js_preload_object", "profile": "njs_edge_inline", "function": "locCfg", "preload_file": "/etc/nginx/loc.json"},
+    ]
+
+    rp_decl = build_reverse_proxy_declaration(rp_state, fake_store)
+    rp_full = compose_full_declaration(output_dict, rp_decl)
+
+    parsed_rp = upstream_v57.ConfigDeclaration.model_validate(rp_full)
+    assert "ngx_http_js_module" in parsed_rp.output.nms.modules
+    assert {p.name for p in parsed_rp.declaration.http.njs_profiles} == {"njs_edge_inline", "njs_remote_sot"}
+    assert parsed_rp.declaration.authentication.server[0].name == "gitops_bearer"
+    assert parsed_rp.declaration.http.njs[0].hook.js_set.variable == "$httpVarNoDollar"
+    assert parsed_rp.declaration.http.njs[1].hook.js_preload_object.file == "/etc/nginx/cfg.json"
+    assert len(parsed_rp.declaration.http.servers[0].njs) == 2
+    loc_hooks = parsed_rp.declaration.http.servers[0].locations[0].njs
+    assert [h.hook.type for h in loc_hooks] == [
+        "js_content",
+        "js_header_filter",
+        "js_body_filter",
+        "js_periodic",
+        "js_set",
+        "js_preload_object",
+    ]
+    assert loc_hooks[2].hook.js_body_filter.buffer_type == "string"
+    assert loc_hooks[3].hook.js_periodic.interval == "10s"
+    assert loc_hooks[3].hook.js_periodic.jitter == 2
+    assert loc_hooks[3].hook.js_periodic.worker_affinity == "0101"
+
+    # 5. API Gateway deployment with http, server, and location njs hooks
+    agw_state = default_apigw_state()
+    agw_state["http_njs"] = [{"type": "js_set", "profile": "njs_edge_inline", "function": "njsSetVariable", "variable": "$agwHttpVar"}]
+    agw_state["server_njs"] = [{"type": "js_set", "profile": "njs_edge_inline", "function": "njsSetVariable", "variable": "$agwSrvVar"}]
+    agw_state["location_njs"] = [{"type": "js_header_filter", "profile": "njs_remote_sot", "function": "injectHeaders"}]
+    agw_decl = build_api_gateway_declaration(agw_state, fake_store)
+    parsed_agw = upstream_v57.ConfigDeclaration.model_validate(compose_full_declaration(output_dict, agw_decl))
+    assert parsed_agw.declaration.http.njs[0].hook.js_set.variable == "$agwHttpVar"
+    assert parsed_agw.declaration.http.servers[0].njs[0].hook.js_set.variable == "$agwSrvVar"
+    assert parsed_agw.declaration.http.servers[0].locations[0].njs[0].hook.type == "js_header_filter"

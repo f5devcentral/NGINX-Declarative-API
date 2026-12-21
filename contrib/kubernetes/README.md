@@ -84,7 +84,7 @@ NGINX Declarative API can be deployed on Kubernetes using the plain manifests in
     ```
 
     - **REST API & Swagger docs:** `http://nginx-dapi.k8s.example.com/docs` (plus `/redoc` and `/openapi.json`)
-    - **Web UI:** `http://nginx-dapi-webui.k8s.example.com/`
+    - **Web UI:** `http://nginx-dapi-webui.k8s.example.com/` (see [contrib/webui/README.md](/contrib/webui/README.md))
     - **MCP Server (Streamable HTTP):** `http://nginx-dapi-mcp.k8s.example.com/mcp` (see [contrib/mcp/README.md](/contrib/mcp/README.md) for client setup)
 
 ### Option B: Build and push custom images to a private registry

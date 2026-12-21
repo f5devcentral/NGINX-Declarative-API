@@ -8,14 +8,22 @@ from typing import Any, Callable
 from nicegui import events, ui
 
 from app.builder import build_api_gateway_declaration
+from app.github_sync import resync_entity_from_github
 from app.openapi_validator import validate_openapi_source
-from app.store import RedisStore
+from app.store import RedisStore, normalize_deployment_ui_state_to_uuids
+from app.ui.deployment_graph import render_deployment_graph_workspace
 from app.ui.theme import (
     LiveJsonPanel,
+    build_uuid_multiselect_options,
+    build_uuid_select_options,
     cm_theme,
     format_ui_error,
+    get_clone_counters,
     nd_badge,
+    next_clone_name,
     page_title_bar,
+    render_git_origin_banner,
+    render_njs_hooks_editor,
     render_saved_redis_sidebar,
     render_tls_listener_fields,
 )
@@ -171,6 +179,9 @@ def default_apigw_state() -> dict[str, Any]:
         },
         "server_log_profile": "",
         "apigw_log_profile": "",
+        "http_njs": [],
+        "server_njs": [],
+        "location_njs": [],
         "server_log": {
             "access_destination": "",
             "access_format": "combined",
@@ -195,6 +206,7 @@ def render_apigw_view(
     if initial_deployment and initial_deployment.get("use_case") == "api_gateway":
         saved_ui = copy.deepcopy(initial_deployment.get("ui_state") or {})
         if saved_ui:
+            normalize_deployment_ui_state_to_uuids(saved_ui, store)
             for k, v in saved_ui.items():
                 state[k] = v
         state["deployment_id"] = initial_deployment["id"]
@@ -202,7 +214,7 @@ def render_apigw_view(
         state["deployment_description"] = initial_deployment.get("description", "")
 
     spec_report_holder: dict[str, Any] = {"report": None}
-    expansion_state: dict[str, bool] = {"devportal": False, "telemetry": False}
+    expansion_state: dict[str, bool] = {"devportal": False, "telemetry": False, "njs": False}
 
     def _run_spec_validation(notify_user: bool = False) -> dict[str, Any]:
         rep = validate_openapi_source(
@@ -228,10 +240,13 @@ def render_apigw_view(
         saved_container = ui.column().classes("w-full gap-2")
 
     has_initial = bool(initial_deployment and initial_deployment.get("use_case") == "api_gateway")
-    view_mode: dict[str, bool] = {"open": has_initial}
+    view_mode: dict[str, Any] = {"open": has_initial, "graph": False}
+    graph_state: dict[str, Any] = {"selected_node": None, "direction": "lr"}
+    graph_ctrl: dict[str, Any] = {"refresh_graph": None, "refresh_inspector": None}
     right_pane = ui.column().classes("w-full gap-4")
     shell_refs: dict[str, Any] = {
         "mounted": False,
+        "mode": "builder",
         "form_col": None,
         "preview": None,
         "actions_row": None,
@@ -243,6 +258,14 @@ def render_apigw_view(
             return
         row.clear()
         with row:
+            if state.get("deployment_id") and not view_mode.get("graph"):
+                ui.button(
+                    "Layout Graph",
+                    icon="account_tree",
+                    on_click=lambda: _switch_to_graph_mode(),
+                ).props("outline no-caps dense color=secondary").tooltip(
+                    "Open interactive Mermaid-style Deployment Layout Graph"
+                )
             if state.get("deployment_id"):
                 ui.button(
                     "Save as Copy",
@@ -259,12 +282,69 @@ def render_apigw_view(
         shell_refs["actions_row"] = ui.row().classes("items-center gap-2")
         _rebuild_actions()
 
+    def _render_embedded_deployment_editor(host_col: Any) -> None:
+        with host_col:
+            with ui.card().classes("nd-card w-full px-5 py-3"):
+                with ui.row().classes("w-full items-center justify-between gap-3 flex-wrap"):
+                    with ui.row().classes("items-center gap-2"):
+                        ui.icon("hub", size="18px").classes("text-emerald-500")
+                        ui.label(f"Edit API Gateway Deployment: {state.get('deployment_name') or 'Untitled'}").classes(
+                            "text-sm font-bold"
+                        )
+                    _render_actions()
+            with ui.row().classes("w-full items-start gap-5 no-wrap max-xl:flex-wrap"):
+                with ui.column().classes("flex-1 min-w-[340px] gap-4"):
+                    shell_refs["form_col"] = ui.column().classes("w-full gap-4")
+                with ui.column().classes("w-[380px] 2xl:w-[440px] max-xl:w-full shrink-0"):
+                    shell_refs["preview"] = LiveJsonPanel(
+                        title="Live Declaration JSON",
+                        is_dark_getter=is_dark_getter,
+                        register_editor=register_editor,
+                        height_class="h-[560px]",
+                    )
+        _rebuild_form()
+        _refresh_preview()
+
+    def _mount_graph_pane() -> None:
+        shell_refs.update({"mounted": True, "mode": "graph", "form_col": None, "preview": None, "actions_row": None})
+        cur_rec = store.get_deployment(state["deployment_id"]) if state.get("deployment_id") else None
+        ctrls = render_deployment_graph_workspace(
+            container=right_pane,
+            use_case="api_gateway",
+            deployment_name=str(state.get("deployment_name") or ""),
+            deployment_record=cur_rec,
+            ui_state=state,
+            store=store,
+            graph_state=graph_state,
+            on_switch_to_builder=lambda: (
+                view_mode.update({"open": True, "graph": False}),
+                _rebuild_form(),
+                _rebuild_actions(),
+                _refresh_preview(),
+            ),
+            render_deployment_editor_into=_render_embedded_deployment_editor,
+            on_data_changed=on_data_changed,
+            on_graph_profile_saved=lambda: _rebuild_saved_list(),
+            is_dark_getter=is_dark_getter,
+            register_editor=register_editor,
+        )
+        graph_ctrl.update(ctrls)
+
+    def _switch_to_graph_mode() -> None:
+        view_mode["open"] = True
+        view_mode["graph"] = True
+        graph_state["selected_node"] = None
+        _rebuild_saved_list()
+        _mount_graph_pane()
+
     def _ensure_right_pane() -> bool:
         if not view_mode["open"]:
             right_pane.clear()
-            shell_refs.update({"mounted": False, "form_col": None, "preview": None, "actions_row": None})
+            shell_refs.update({"mounted": False, "mode": "builder", "form_col": None, "preview": None, "actions_row": None})
             return False
-        if not shell_refs["mounted"]:
+        if view_mode.get("graph"):
+            return shell_refs.get("form_col") is not None or shell_refs.get("preview") is not None
+        if not shell_refs["mounted"] or shell_refs.get("mode") != "builder":
             right_pane.clear()
             with right_pane:
                 page_title_bar(
@@ -284,30 +364,70 @@ def render_apigw_view(
                             height_class="h-[560px]",
                         )
             shell_refs["mounted"] = True
+            shell_refs["mode"] = "builder"
         return True
 
     def _on_add() -> None:
         state.clear()
         state.update(default_apigw_state())
         expansion_state.update({"devportal": False, "telemetry": False})
-        view_mode["open"] = True
+        view_mode.update({"open": True, "graph": False})
         _run_spec_validation(False)
         _rebuild_saved_list()
         _rebuild_form()
         _rebuild_actions()
         _refresh_preview()
 
-    def _load_saved_deployment(rec: dict[str, Any]) -> None:
-        fresh = store.get_deployment(rec["id"]) or rec
+    def _populate_state_from_deployment(fresh: dict[str, Any]) -> None:
         state.clear()
         state.update(default_apigw_state())
         saved_ui = copy.deepcopy(fresh.get("ui_state") or {})
+        if saved_ui:
+            normalize_deployment_ui_state_to_uuids(saved_ui, store)
         for k, v in saved_ui.items():
             state[k] = v
         state["deployment_id"] = fresh["id"]
         state["deployment_name"] = fresh.get("name", state["deployment_name"])
         state["deployment_description"] = fresh.get("description", "")
-        view_mode["open"] = True
+
+    def _load_saved_deployment(rec: dict[str, Any]) -> None:
+        fresh = store.get_deployment(rec["id"]) or rec
+        _populate_state_from_deployment(fresh)
+        view_mode.update({"open": True, "graph": False})
+        _run_spec_validation(False)
+        _rebuild_saved_list()
+        _rebuild_form()
+        _rebuild_actions()
+        _refresh_preview()
+
+    def _open_saved_deployment_graph(rec: dict[str, Any]) -> None:
+        fresh = store.get_deployment(rec["id"]) or rec
+        _populate_state_from_deployment(fresh)
+        view_mode.update({"open": True, "graph": True})
+        graph_state["selected_node"] = None
+        _run_spec_validation(False)
+        _rebuild_saved_list()
+        _mount_graph_pane()
+
+    def _clone_saved_deployment(rec: dict[str, Any]) -> None:
+        fresh = store.get_deployment(rec["id"]) or rec
+        state.clear()
+        state.update(default_apigw_state())
+        saved_ui = copy.deepcopy(fresh.get("ui_state") or {})
+        if saved_ui:
+            normalize_deployment_ui_state_to_uuids(saved_ui, store)
+        for k, v in saved_ui.items():
+            state[k] = v
+        existing_names = [it.get("name", "") for it in store.list_deployments("api_gateway")]
+        state["deployment_id"] = ""
+        state["deployment_name"] = next_clone_name(
+            fresh.get("name", state["deployment_name"]),
+            existing_names=existing_names,
+            counters=get_clone_counters(saved_container),
+            counter_key=f"agw:{fresh['id']}",
+        )
+        state["deployment_description"] = fresh.get("description", "")
+        view_mode.update({"open": True, "graph": False})
         _run_spec_validation(False)
         _rebuild_saved_list()
         _rebuild_form()
@@ -318,15 +438,51 @@ def render_apigw_view(
         store.delete_deployment(did)
         if state.get("deployment_id") == did:
             state["deployment_id"] = ""
-            view_mode["open"] = False
+            view_mode.update({"open": False, "graph": False})
             _ensure_right_pane()
         ui.notify("API Gateway deployment deleted from Redis.", type="info")
         _rebuild_saved_list()
-        if view_mode["open"]:
+        if view_mode["open"] and not view_mode.get("graph"):
             _rebuild_actions()
             _rebuild_form()
             _refresh_preview()
         on_data_changed()
+
+    def _bulk_delete_deployments(dids: list[str]) -> None:
+        deleted_set = set(dids)
+        for did in dids:
+            store.delete_deployment(did)
+        if state.get("deployment_id") in deleted_set:
+            state["deployment_id"] = ""
+            view_mode.update({"open": False, "graph": False})
+            _ensure_right_pane()
+        ui.notify(f"Deleted {len(dids)} API Gateway deployment(s) from Redis.", type="info")
+        _rebuild_saved_list()
+        if view_mode["open"] and not view_mode.get("graph"):
+            _rebuild_actions()
+            _rebuild_form()
+            _refresh_preview()
+        on_data_changed()
+
+    def _resync_saved_deployment(did: str) -> None:
+        try:
+            restored = resync_entity_from_github(store, entity_type="deployment", entity_id=did)
+            ui.notify(f"Resynced deployment '{restored['name']}' from GitHub.", type="positive")
+            if view_mode["open"] and state.get("deployment_id") == did:
+                _populate_state_from_deployment(restored)
+                _run_spec_validation(False)
+                _rebuild_saved_list()
+                if view_mode.get("graph"):
+                    _mount_graph_pane()
+                else:
+                    _rebuild_form()
+                    _rebuild_actions()
+                    _refresh_preview()
+            else:
+                _rebuild_saved_list()
+            on_data_changed()
+        except Exception as exc:
+            ui.notify(format_ui_error(exc), type="negative")
 
     def _save_deployment(as_copy: bool = False) -> None:
         if not str(state["deployment_name"]).strip():
@@ -350,9 +506,12 @@ def render_apigw_view(
             verb = "Updated" if is_update else "Saved"
             ui.notify(f"{verb} API Gateway deployment '{saved['name']}' (ID: {saved['id'][:8]}...)", type="positive")
             _rebuild_saved_list()
-            _rebuild_form()
-            _rebuild_actions()
-            _refresh_preview()
+            if view_mode.get("graph"):
+                _mount_graph_pane()
+            else:
+                _rebuild_form()
+                _rebuild_actions()
+                _refresh_preview()
             on_data_changed()
             on_saved(saved["id"])
         except Exception as exc:
@@ -371,16 +530,31 @@ def render_apigw_view(
             )
             return
 
+        gh_configured = store.has_github_profiles()
+        gh_enabled = store.is_github_enabled()
         entries: list[dict[str, Any]] = []
         for item in items:
+            gs = item.get("git_sync") if (gh_configured and isinstance(item.get("git_sync"), dict)) else None
+            has_remote_baseline = bool(gs and not gs.get("pending_push") and (gs.get("path") or gs.get("baseline")))
             entries.append(
                 {
+                    "id": item["id"],
                     "title": item["name"],
                     "subtitle": item.get("description") or "",
                     "type_badge": "API GW",
                     "type_variant": "sky",
                     "is_selected": view_mode["open"] and item["id"] == state.get("deployment_id"),
+                    "is_git_updated": bool(gs and gs.get("updated")),
+                    "is_git_pending_push": bool(gs and gs.get("pending_push")),
+                    "git_repo_label": f"{gs.get('repo_full_name', 'GitHub')}@{gs.get('branch', 'main')}" if gs else "",
+                    "on_resync": (lambda did=item["id"]: _resync_saved_deployment(did))
+                    if (gh_enabled and has_remote_baseline)
+                    else None,
                     "on_select": lambda r=item: _load_saved_deployment(r),
+                    "on_graph": lambda r=item: _open_saved_deployment_graph(r),
+                    "graph_tooltip": "Open deployment layout graph",
+                    "on_clone": lambda r=item: _clone_saved_deployment(r),
+                    "clone_tooltip": "Clone Deployment",
                     "copy_endpoint": f"/api/v1/deployments/{item['id']}/declaration",
                     "delete_kind_label": "API Gateway deployment",
                     "on_delete": lambda did=item["id"]: _delete_saved_deployment(did),
@@ -394,6 +568,7 @@ def render_apigw_view(
             empty_message="No API Gateway deployments stored in Redis yet. Click Add above to create one.",
             on_add=_on_add,
             add_tooltip="Add a new API Gateway Deployment",
+            on_bulk_delete=_bulk_delete_deployments,
         )
 
     def _refresh_preview() -> None:
@@ -425,33 +600,45 @@ def render_apigw_view(
         form_col = shell_refs["form_col"]
         form_col.clear()
 
-        # Fetch available reusable profiles from Redis
+        # Fetch available reusable profiles from Redis (keyed by UUID)
         try:
             all_auth = store.list_profiles("authentication")
-            client_auth_names = [p["name"] for p in all_auth if p.get("subtype") == "client"]
-            mtls_auth_names = [
-                p["name"] for p in all_auth if p.get("subtype") == "client" and (p.get("data") or {}).get("type") == "mtls"
+            client_auth_recs = [p for p in all_auth if p.get("subtype") == "client"]
+            mtls_auth_recs = [
+                p for p in all_auth if p.get("subtype") == "client" and (p.get("data") or {}).get("type") == "mtls"
             ]
-            server_auth_names = [p["name"] for p in all_auth if p.get("subtype") == "server"]
-            authz_names = [p["name"] for p in store.list_profiles("authorization")]
-            rl_names = [p["name"] for p in store.list_profiles("rate_limit")]
-            resolver_names = [p["name"] for p in store.list_profiles("resolvers")]
+            server_auth_recs = [p for p in all_auth if p.get("subtype") == "server"]
+            authz_recs = store.list_profiles("authorization")
+            rl_recs = store.list_profiles("rate_limit")
+            resolver_recs = store.list_profiles("resolvers")
             all_waf = store.list_profiles("waf")
-            waf_policy_names = [p["name"] for p in all_waf if p.get("subtype") == "policy"]
-            waf_log_names = [p["name"] for p in all_waf if p.get("subtype") == "log_profile"]
+            waf_policy_recs = [p for p in all_waf if p.get("subtype") == "policy"]
+            waf_log_recs = [p for p in all_waf if p.get("subtype") == "log_profile"]
             all_certs = store.list_profiles("certificates")
-            cert_names = [p["name"] for p in all_certs if p.get("subtype") == "certificate"]
-            key_names = [p["name"] for p in all_certs if p.get("subtype") == "key"]
-            cache_names = [p["name"] for p in store.list_profiles("cache")]
-            http_log_names = [p["name"] for p in store.list_profiles("logging") if p.get("subtype") != "stream"]
+            cert_recs = [p for p in all_certs if p.get("subtype") == "certificate"]
+            key_recs = [p for p in all_certs if p.get("subtype") == "key"]
+            cache_recs = store.list_profiles("cache")
+            http_log_recs = [p for p in store.list_profiles("logging") if p.get("subtype") != "stream"]
+            njs_recs = store.list_profiles("njs")
         except Exception:
-            client_auth_names = mtls_auth_names = server_auth_names = authz_names = rl_names = []
-            resolver_names = waf_policy_names = waf_log_names = cert_names = key_names = cache_names = http_log_names = []
+            client_auth_recs = mtls_auth_recs = server_auth_recs = authz_recs = rl_recs = []
+            resolver_recs = waf_policy_recs = waf_log_recs = cert_recs = key_recs = cache_recs = http_log_recs = njs_recs = []
 
         rep = spec_report_holder.get("report") or _run_spec_validation(False)
         discovered_paths: list[str] = rep.get("paths") or []
 
+        cur_dep_rec = store.get_deployment(state["deployment_id"]) if state.get("deployment_id") else None
+
         with form_col:
+            if cur_dep_rec:
+                render_git_origin_banner(
+                    cur_dep_rec.get("git_sync"),
+                    store.has_github_profiles(),
+                    "API Gateway Deployment",
+                    cur_dep_rec.get("name", ""),
+                    lambda did=cur_dep_rec["id"]: _resync_saved_deployment(did),
+                    can_resync=store.is_github_enabled(),
+                )
             # 1. Deployment Metadata & Virtual Server
             with ui.card().classes("nd-card w-full p-5 gap-3"):
                 with ui.row().classes("w-full items-center justify-between"):
@@ -504,7 +691,10 @@ def render_apigw_view(
                         "Base URL path prefix mounting this API Gateway on NGINX (e.g. /v1, /api, or /)."
                     )
 
-                res_opts = {"": "(None)"} | {r: r for r in resolver_names}
+                res_opts, res_val = build_uuid_select_options(
+                    resolver_recs, state.get("resolver_profile", ""), empty_label="(None)"
+                )
+                state["resolver_profile"] = res_val or ""
                 listener_row = ui.row().classes("w-full gap-3 items-center")
                 tls_holder = ui.column().classes("w-full")
 
@@ -514,9 +704,9 @@ def render_apigw_view(
                         with tls_holder:
                             render_tls_listener_fields(
                                 listen_dict=state["listen"],
-                                cert_names=cert_names,
-                                key_names=key_names,
-                                mtls_names=mtls_auth_names,
+                                cert_names=cert_recs,
+                                key_names=key_recs,
+                                mtls_names=mtls_auth_recs,
                                 on_change=_refresh_preview,
                             )
 
@@ -532,10 +722,10 @@ def render_apigw_view(
                     ui.select(
                         options=res_opts,
                         label="DNS Resolver Profile (from Redis)",
-                        value=state["resolver_profile"] if state["resolver_profile"] in res_opts else "",
+                        value=res_val or "",
                         on_change=lambda e: (state.update({"resolver_profile": e.value or ""}), _refresh_preview()),
                     ).props("outlined dense").classes("flex-1").tooltip(
-                        "Optional DNS Resolver profile from Redis used to resolve dynamic upstream or JWKS/OIDC FQDNs (e.g. coredns_internal)."
+                        "Optional DNS Resolver profile from Redis used to resolve dynamic upstream or JWKS/OIDC FQDNs (referenced by UUID)."
                     )
                     ui.checkbox(
                         "HTTP/2",
@@ -608,15 +798,16 @@ def render_apigw_view(
                     )
 
                     if state["openapi_source_type"] == "url":
-                        sauth_opts = {"": "(None - Public Source)"} | {a: a for a in server_auth_names}
+                        sauth_opts, sauth_val = build_uuid_select_options(
+                            server_auth_recs,
+                            state.get("openapi_server_auth_profile", ""),
+                            empty_label="(None - Public Source)",
+                        )
+                        state["openapi_server_auth_profile"] = sauth_val or ""
                         ui.select(
                             options=sauth_opts,
                             label="Source-of-Truth Auth Profile (Redis)",
-                            value=(
-                                state["openapi_server_auth_profile"]
-                                if state["openapi_server_auth_profile"] in sauth_opts
-                                else ""
-                            ),
+                            value=sauth_val or "",
                             on_change=lambda e: (
                                 state.update({"openapi_server_auth_profile": e.value or ""}),
                                 _refresh_preview(),
@@ -771,16 +962,17 @@ def render_apigw_view(
                 # 4a. Client Authentication
                 auth_cfg = state["authentication"]
                 is_auth_attached = bool(auth_cfg.get("attached") or auth_cfg.get("client_profiles"))
+                client_auth_ids = [p["id"] for p in client_auth_recs]
 
                 def _attach_client_auth(ac: dict[str, Any] = auth_cfg) -> None:
-                    cur_selected = [p for p in (ac.get("client_profiles") or []) if p in client_auth_names]
+                    _, cur_selected = build_uuid_multiselect_options(client_auth_recs, ac.get("client_profiles") or [])
                     if not (ac.get("attached") or cur_selected):
                         ac["attached"] = True
                         ac["enforce_on_paths"] = bool(ac.get("enforce_on_paths", True))
                         ac["paths"] = list(ac.get("paths") or [])
-                        ac["client_profiles"] = [client_auth_names[0]] if client_auth_names else []
+                        ac["client_profiles"] = [client_auth_ids[0]] if client_auth_ids else []
                     else:
-                        next_prof = next((p for p in client_auth_names if p not in cur_selected), None)
+                        next_prof = next((pid for pid in client_auth_ids if pid not in cur_selected), None)
                         if next_prof:
                             ac["client_profiles"] = cur_selected + [next_prof]
                     _rebuild_form()
@@ -797,12 +989,16 @@ def render_apigw_view(
                             "Attach a Client Authentication profile from Redis (JWT, OIDC, or mTLS) to enforce on API Gateway paths."
                         )
                     if is_auth_attached:
+                        ca_opts_map, ca_vals = build_uuid_multiselect_options(
+                            client_auth_recs, auth_cfg.get("client_profiles", [])
+                        )
+                        auth_cfg["client_profiles"] = ca_vals
                         with ui.row().classes("w-full items-center gap-2 flex-wrap"):
                             ui.select(
-                                options=client_auth_names,
+                                options=ca_opts_map,
                                 label="Authentication Profile",
                                 multiple=True,
-                                value=[p for p in auth_cfg.get("client_profiles", []) if p in client_auth_names],
+                                value=ca_vals,
                                 on_change=lambda e: (
                                     auth_cfg.update({"client_profiles": list(e.value or [])}),
                                     _refresh_preview(),
@@ -861,7 +1057,7 @@ def render_apigw_view(
                             on_click=lambda: (
                                 state["authorization_rules"].append(
                                     {
-                                        "profile": authz_names[0] if authz_names else "",
+                                        "profile": authz_recs[0]["id"] if authz_recs else "",
                                         "enforce_on_paths": True,
                                         "paths": [],
                                     }
@@ -873,14 +1069,18 @@ def render_apigw_view(
                             "Attach a JWT Claims Authorization profile from Redis to enforce RBAC on API Gateway paths."
                         )
                     for idx, az_rule in enumerate(state["authorization_rules"]):
+                        az_opts_map, az_val = build_uuid_select_options(
+                            authz_recs, az_rule.get("profile", ""), empty_label=None
+                        )
+                        az_rule["profile"] = az_val or ""
                         with ui.row().classes("w-full items-center gap-2"):
                             ui.select(
-                                options=authz_names,
+                                options=az_opts_map,
                                 label="Authorization Profile",
-                                value=az_rule["profile"] if az_rule["profile"] in authz_names else None,
+                                value=az_val,
                                 on_change=lambda e, r=az_rule: (r.update({"profile": e.value or ""}), _refresh_preview()),
                             ).props("outlined dense").classes("w-52").tooltip(
-                                "JWT Claims Authorization profile from Redis enforcing RBAC claims (e.g. jwt_admin_rbac)."
+                                "JWT Claims Authorization profile from Redis enforcing RBAC claims (referenced by UUID)."
                             )
                             ui.select(
                                 options=discovered_paths,
@@ -919,7 +1119,7 @@ def render_apigw_view(
                             on_click=lambda: (
                                 state["rate_limit_rules"].append(
                                     {
-                                        "profile": rl_names[0] if rl_names else "",
+                                        "profile": rl_recs[0]["id"] if rl_recs else "",
                                         "httpcode": 429,
                                         "burst": 20,
                                         "delay": 0,
@@ -932,14 +1132,18 @@ def render_apigw_view(
                             ),
                         ).props("outline dense no-caps size=sm")
                     for idx, rl_rule in enumerate(state["rate_limit_rules"]):
+                        rl_opts_map, rl_val = build_uuid_select_options(
+                            rl_recs, rl_rule.get("profile", ""), empty_label=None
+                        )
+                        rl_rule["profile"] = rl_val or ""
                         with ui.row().classes("w-full items-center gap-2 flex-wrap"):
                             ui.select(
-                                options=rl_names,
+                                options=rl_opts_map,
                                 label="Rate Limit Profile",
-                                value=rl_rule["profile"] if rl_rule["profile"] in rl_names else None,
+                                value=rl_val,
                                 on_change=lambda e, r=rl_rule: (r.update({"profile": e.value or ""}), _refresh_preview()),
                             ).props("outlined dense").classes("w-48").tooltip(
-                                "Rate Limit zone profile from Redis defining key variable, memory size, and rate (e.g. per_client_100rps)."
+                                "Rate Limit zone profile from Redis defining key variable, memory size, and rate (referenced by UUID)."
                             )
                             ui.number(
                                 "HTTP Code",
@@ -1004,13 +1208,17 @@ def render_apigw_view(
                             ),
                         ).tooltip("Enable F5 App Protect WAF inspection (`app_protect_enable on;`) on this API Gateway location.")
                         if lwaf["enabled"]:
+                            wpol_opts, wpol_val = build_uuid_select_options(
+                                waf_policy_recs, lwaf.get("policy", ""), empty_label=None
+                            )
+                            lwaf["policy"] = wpol_val or ""
                             ui.select(
-                                options=waf_policy_names,
+                                options=wpol_opts,
                                 label="WAF Policy (from Redis) *",
-                                value=lwaf["policy"] if lwaf["policy"] in waf_policy_names else None,
+                                value=wpol_val,
                                 on_change=lambda e: (lwaf.update({"policy": e.value or ""}), _refresh_preview()),
                             ).props("outlined dense").classes("flex-1").tooltip(
-                                "Select a reusable F5 WAF Policy stored in Redis (e.g. strict_api_waf)."
+                                "Select a reusable F5 WAF Policy stored in Redis (referenced by UUID)."
                             )
                             ui.checkbox(
                                 "Security Log",
@@ -1022,17 +1230,21 @@ def render_apigw_view(
                                 ),
                             ).tooltip("Enable streaming WAF security events to a syslog server, file, or stderr.")
                     if lwaf["enabled"] and lwaf["log_enabled"]:
+                        wlog_opts, wlog_val = build_uuid_select_options(
+                            waf_log_recs, lwaf.get("log_profile_name", ""), empty_label="(Default)"
+                        )
+                        lwaf["log_profile_name"] = wlog_val or ""
                         with ui.row().classes("w-full gap-3"):
                             ui.select(
-                                options={"" : "(Default)"} | {n: n for n in waf_log_names},
+                                options=wlog_opts,
                                 label="v5.7 WAF Log Profile",
-                                value=lwaf["log_profile_name"] if lwaf["log_profile_name"] in waf_log_names else "",
+                                value=wlog_val or "",
                                 on_change=lambda e: (
                                     lwaf.update({"log_profile_name": e.value or ""}),
                                     _refresh_preview(),
                                 ),
                             ).props("outlined dense").classes("w-56").tooltip(
-                                "Select a v5.7 WAF Log Profile from Redis or leave Default (e.g. sec_log_all)."
+                                "Select a v5.7 WAF Log Profile from Redis or leave Default (referenced by UUID)."
                             )
                             ui.input(
                                 "Syslog / File Destination",
@@ -1155,14 +1367,21 @@ def render_apigw_view(
 
                     def _render_telemetry_inner() -> None:
                         telemetry_inner.clear()
-                        http_log_opts = {"": "(None)"} | {lp: lp for lp in http_log_names}
+                        srv_log_opts, srv_log_val = build_uuid_select_options(
+                            http_log_recs, state.get("server_log_profile", ""), empty_label="(None)"
+                        )
+                        state["server_log_profile"] = srv_log_val or ""
+                        agw_log_opts, agw_log_val = build_uuid_select_options(
+                            http_log_recs, state.get("apigw_log_profile", ""), empty_label="(None)"
+                        )
+                        state["apigw_log_profile"] = agw_log_val or ""
                         with telemetry_inner:
                             ui.label("Access & Error Log Profiles (from Redis)").classes("text-xs font-semibold")
                             with ui.row().classes("w-full items-center gap-3 flex-wrap"):
                                 ui.select(
-                                    options=http_log_opts,
+                                    options=srv_log_opts,
                                     label="Server Log Profile (from Redis)",
-                                    value=state.get("server_log_profile", "") if state.get("server_log_profile", "") in http_log_opts else "",
+                                    value=srv_log_val or "",
                                     on_change=lambda e: (
                                         state.update({"server_log_profile": e.value or ""}),
                                         _refresh_preview(),
@@ -1171,9 +1390,9 @@ def render_apigw_view(
                                     "Optional HTTP Log Profile from Redis attached at the virtual server level."
                                 )
                                 ui.select(
-                                    options=http_log_opts,
+                                    options=agw_log_opts,
                                     label="API Gateway Log Profile (from Redis)",
-                                    value=state.get("apigw_log_profile", "") if state.get("apigw_log_profile", "") in http_log_opts else "",
+                                    value=agw_log_val or "",
                                     on_change=lambda e: (
                                         state.update({"apigw_log_profile": e.value or ""}),
                                         _refresh_preview(),
@@ -1183,13 +1402,18 @@ def render_apigw_view(
                                 )
                             with ui.row().classes("w-full items-center justify-between"):
                                 ui.label("Per-URI Response Caching").classes("text-xs font-semibold")
-                                if cache_names:
+                                if cache_recs:
                                     ui.button(
                                         "Add Cache Rule",
                                         icon="add",
                                         on_click=lambda: (
                                             state["cache_rules"].append(
-                                                {"profile": cache_names[0], "key": "$scheme$proxy_host$request_uri", "enforce_on_paths": True, "paths": []}
+                                                {
+                                                    "profile": cache_recs[0]["id"],
+                                                    "key": "$scheme$proxy_host$request_uri",
+                                                    "enforce_on_paths": True,
+                                                    "paths": [],
+                                                }
                                             ),
                                             expansion_state.update({"telemetry": True}),
                                             _render_telemetry_inner(),
@@ -1200,16 +1424,20 @@ def render_apigw_view(
                                     ui.label("Create a Cache Profile under Profiles → Cache Profiles to attach per-URI caching").classes(
                                         "text-[11px] nd-muted"
                                     )
-                            if cache_names:
+                            if cache_recs or state["cache_rules"]:
                                 for idx, cr in enumerate(state["cache_rules"]):
+                                    ca_opts_map, ca_val = build_uuid_select_options(
+                                        cache_recs, cr.get("profile", ""), empty_label=None
+                                    )
+                                    cr["profile"] = ca_val or ""
                                     with ui.row().classes("w-full items-center gap-2"):
                                         ui.select(
-                                            options=cache_names,
+                                            options=ca_opts_map,
                                             label="Cache Profile",
-                                            value=cr["profile"] if cr["profile"] in cache_names else None,
+                                            value=ca_val,
                                             on_change=lambda e, r=cr: (r.update({"profile": e.value or ""}), _refresh_preview()),
                                         ).props("outlined dense").classes("w-48").tooltip(
-                                            "Select a Cache Profile configured under Profiles -> Cache Profiles (e.g. edge_response_cache)."
+                                            "Select a Cache Profile configured under Profiles -> Cache Profiles (referenced by UUID)."
                                         )
                                         ui.select(
                                             options=discovered_paths,
@@ -1253,6 +1481,41 @@ def render_apigw_view(
                                     )
 
                     _render_telemetry_inner()
+
+                # 4g. NGINX JavaScript (njs) Custom Hooks
+                with ui.expansion(
+                    "NGINX JavaScript (njs) Custom Hooks",
+                    icon="code",
+                    value=expansion_state["njs"],
+                    on_value_change=lambda e: expansion_state.update({"njs": bool(e.value)}),
+                ).classes("w-full nd-subcard px-2"):
+                    with ui.column().classes("w-full p-2 gap-3"):
+                        render_njs_hooks_editor(
+                            hooks_list=state.setdefault("http_njs", []),
+                            scope="http",
+                            njs_profile_names=njs_recs,
+                            on_change=_refresh_preview,
+                            heading="Global HTTP Scope (http.njs — js_set, js_preload_object)",
+                            add_label="Add HTTP Hook",
+                        )
+                        ui.separator()
+                        render_njs_hooks_editor(
+                            hooks_list=state.setdefault("server_njs", []),
+                            scope="server",
+                            njs_profile_names=njs_recs,
+                            on_change=_refresh_preview,
+                            heading="Virtual Server Scope (servers[].njs — js_set, js_preload_object)",
+                            add_label="Add Server Hook",
+                        )
+                        ui.separator()
+                        render_njs_hooks_editor(
+                            hooks_list=state.setdefault("location_njs", []),
+                            scope="location",
+                            njs_profile_names=njs_recs,
+                            on_change=_refresh_preview,
+                            heading="Gateway Location Scope (locations[].njs — all 6 hooks)",
+                            add_label="Add Location Hook",
+                        )
 
             with ui.row().classes("w-full items-center justify-end gap-2 pt-1"):
                 if state.get("deployment_id"):

@@ -7,3 +7,4 @@
 - [Kubernetes](kubernetes) - to run NGINX Declarative API on Kubernetes
 - [MCP Server](mcp) - Model Context Protocol server to use the NGINX Declarative API with natural language
 - [Postman](postman) - Sample Postman collection to test and run NGINX Declarative API
+- [Web UI](webui) - Browser-based Studio SPA and profile service for authoring and managing NGINX declarations

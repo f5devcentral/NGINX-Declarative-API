@@ -42,8 +42,8 @@ ensure_webui_image() {
   local webui_cmd
   webui_cmd=$(docker image inspect --format '{{join .Config.Cmd " "}}' "$webui_image" 2>/dev/null || true)
   if [[ "$webui_cmd" != *"app.main:app"* ]]; then
-    echo "-> Building Web UI image ($webui_image) from webui/Dockerfile..."
-    docker build -t "$webui_image" -f "$REPO_ROOT/webui/Dockerfile" "$REPO_ROOT/webui"
+    echo "-> Building Web UI image ($webui_image) from contrib/webui/Dockerfile..."
+    docker build -t "$webui_image" -f "$REPO_ROOT/contrib/webui/Dockerfile" "$REPO_ROOT/contrib/webui"
   fi
 }
 
@@ -67,7 +67,7 @@ echo "   NGINX Declarative API port: $DAPI_PORT"
 if [ "$DEPLOY_MODE" = "full" ]; then
   echo "   Web UI port: $WEBUI_PORT"
 else
-  echo "   Web UI: Run locally with 'cd ../../webui && uvicorn app.main:app --host 0.0.0.0 --port 3000 --reload'"
+  echo "   Web UI: Run locally with 'cd ../webui && uvicorn app.main:app --host 0.0.0.0 --port 3000 --reload'"
 fi
 echo "   Developer Portal port: $DEVPORTAL_PORT"
 echo "   Redis port: $REDIS_PORT"
@@ -102,7 +102,7 @@ echo "-> Building NGINX Declarative API Docker images"
 docker build -t ghcr.io/f5devcentral/nginx-declarative-api -f "$REPO_ROOT/Dockerfile" "$REPO_ROOT"
 docker build -t ghcr.io/f5devcentral/nginx-declarative-api-devportal -f "$REPO_ROOT/contrib/devportal/redocly/Dockerfile" "$REPO_ROOT/contrib/devportal/redocly"
 if [ "$DEPLOY_MODE" = "full" ]; then
-  docker build -t ghcr.io/f5devcentral/nginx-declarative-api-webui -f "$REPO_ROOT/webui/Dockerfile" "$REPO_ROOT/webui"
+  docker build -t ghcr.io/f5devcentral/nginx-declarative-api-webui -f "$REPO_ROOT/contrib/webui/Dockerfile" "$REPO_ROOT/contrib/webui"
   docker build -t ghcr.io/f5devcentral/nginx-declarative-api-mcp -f "$REPO_ROOT/contrib/mcp/Dockerfile" "$REPO_ROOT/contrib/mcp"
 fi
 }
