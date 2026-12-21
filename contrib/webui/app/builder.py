@@ -10,6 +10,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 import httpx
+from pydantic import ValidationError
 
 from app.license_inspector import inspect_nginx_license_jwt, normalize_jwt_token
 from app.openapi_validator import validate_openapi_source
@@ -116,7 +117,7 @@ def fetch_sot_text(
         raise ValueError("Source of Truth URL must start with http:// or https://")
     headers: dict[str, str] = {}
     if store and server_auth_profile.strip():
-        rec = store.find_profile_by_name("authentication", server_auth_profile.strip(), subtype="server")
+        rec = store.resolve_profile("authentication", server_auth_profile.strip(), subtype="server")
         if not rec:
             raise ValueError(f"Upstream / SoT authentication profile '{server_auth_profile}' not found in Redis.")
         headers = build_sot_auth_headers(rec.get("data"))
@@ -445,121 +446,200 @@ class _ProfileAccumulator:
         self.http_logformats: dict[str, dict[str, Any]] = {}
         self.l4_logformats: dict[str, dict[str, Any]] = {}
 
-    def include_resolver(self, name: str) -> None:
-        if not name or name in self.resolvers:
-            return
-        rec = self.store.find_profile_by_name("resolvers", name)
-        if not rec:
-            raise ValueError(f"DNS Resolver profile '{name}' was not found in Redis.")
-        self.resolvers[name] = rec["data"]
-
-    def include_client_auth(self, name: str) -> None:
-        if not name or name in self.auth_client:
-            return
-        rec = self.store.find_profile_by_name("authentication", name, subtype="client")
-        if not rec:
-            raise ValueError(f"Client Authentication profile '{name}' was not found in Redis.")
-        self.auth_client[name] = rec["data"]
-
-    def include_server_auth(self, name: str) -> None:
-        if not name or name in self.auth_server:
-            return
-        rec = self.store.find_profile_by_name("authentication", name, subtype="server")
-        if not rec:
-            raise ValueError(f"Server Authentication profile '{name}' was not found in Redis.")
-        self.auth_server[name] = rec["data"]
-
-    def include_authorization(self, name: str) -> None:
-        if not name or name in self.authorization:
-            return
-        rec = self.store.find_profile_by_name("authorization", name)
-        if not rec:
-            raise ValueError(f"Authorization profile '{name}' was not found in Redis.")
-        self.authorization[name] = rec["data"]
-
-    def include_rate_limit(self, name: str) -> None:
-        if not name or name in self.rate_limits:
-            return
-        rec = self.store.find_profile_by_name("rate_limit", name)
-        if not rec:
-            raise ValueError(f"Rate Limiting profile '{name}' was not found in Redis.")
-        self.rate_limits[name] = rec["data"]
-
-    def include_waf_policy(self, name: str) -> None:
-        if not name or name in self.waf_policies:
-            return
-        rec = self.store.find_profile_by_name("waf", name, subtype="policy")
-        if not rec:
-            raise ValueError(f"WAF Policy profile '{name}' was not found in Redis.")
-        pol = rec["data"]
-        self.waf_policies[name] = pol
-        # Also pull in any server auth referenced by WAF policy versions
-        for ver in pol.get("versions") or []:
-            contents = ver.get("contents") or {}
-            for auth_ref in contents.get("authentication") or []:
-                if auth_ref.get("profile"):
-                    self.include_server_auth(auth_ref["profile"])
-
-    def include_waf_log_profile(self, name: str) -> None:
-        if not name or name in self.waf_log_profiles:
-            return
-        rec = self.store.find_profile_by_name("waf", name, subtype="log_profile")
-        if not rec:
-            raise ValueError(f"WAF Log Profile '{name}' was not found in Redis.")
-        self.waf_log_profiles[name] = rec["data"]
-
-    def include_certificate(self, name: str) -> None:
-        if not name or name in self.certificates:
-            return
-        rec = self.store.find_profile_by_name("certificates", name)
-        if rec:
-            cert = rec["data"]
-            self.certificates[f"{cert.get('type', 'cert')}:{name}"] = cert
-            contents = cert.get("contents") or {}
-            for auth_ref in contents.get("authentication") or []:
-                if auth_ref.get("profile"):
-                    self.include_server_auth(auth_ref["profile"])
-
-    def include_cache(self, name: str) -> None:
-        if not name or name in self.caches:
-            return
-        rec = self.store.find_profile_by_name("cache", name)
-        if not rec:
-            raise ValueError(f"Cache profile '{name}' was not found in Redis.")
-        self.caches[name] = rec["data"]
-
-    def include_njs_profile(self, name: str) -> str:
-        clean_name = (name or "").strip()
-        if not clean_name:
+    def include_resolver(self, ref: str) -> str:
+        clean_ref = (ref or "").strip()
+        if not clean_ref:
             return ""
-        rec = self.store.find_profile_by_name("njs", clean_name)
+        rec = self.store.resolve_profile("resolvers", clean_ref)
         if not rec:
-            for cand in self.store.list_profiles("njs"):
-                if str(cand.get("name") or "").replace(" ", "_") == clean_name.replace(" ", "_"):
-                    rec = cand
-                    break
+            raise ValueError(f"DNS Resolver profile '{clean_ref}' was not found in Redis.")
+        d = copy.deepcopy(rec["data"])
+        prof_name = str(rec.get("name") or d.get("name") or clean_ref)
+        d["name"] = prof_name
+        self.resolvers[prof_name] = d
+        return prof_name
+
+    def include_client_auth(self, ref: str) -> str:
+        clean_ref = (ref or "").strip()
+        if not clean_ref:
+            return ""
+        rec = self.store.resolve_profile("authentication", clean_ref, subtype="!server")
         if not rec:
-            raise ValueError(f"NGINX JavaScript (njs) profile '{clean_name}' was not found in Redis.")
-        njs_data = rec["data"]
-        prof_name = str(njs_data.get("name") or clean_name)
-        if prof_name not in self.njs_profiles:
-            self.njs_profiles[prof_name] = njs_data
-            file_obj = njs_data.get("file") or {}
-            for auth_ref in file_obj.get("authentication") or []:
+            raise ValueError(f"Client Authentication profile '{clean_ref}' was not found in Redis.")
+        d = copy.deepcopy(rec["data"])
+        prof_name = str(rec.get("name") or d.get("name") or clean_ref)
+        d["name"] = prof_name
+        meta = rec.get("ui_meta") or {}
+        if isinstance(d.get("mtls"), dict):
+            cc_ref = str(meta.get("mtls_client_cert_id") or d["mtls"].get("client_certificates") or "").strip()
+            if cc_ref:
+                d["mtls"]["client_certificates"] = self.include_certificate(cc_ref, expected_type="certificate")
+            tca_ref = str(meta.get("mtls_trusted_ca_id") or d["mtls"].get("trusted_ca_certificates") or "").strip()
+            if tca_ref:
+                d["mtls"]["trusted_ca_certificates"] = self.include_certificate(tca_ref, expected_type="certificate")
+        self.auth_client[prof_name] = d
+        return prof_name
+
+    def include_server_auth(self, ref: str) -> str:
+        clean_ref = (ref or "").strip()
+        if not clean_ref:
+            return ""
+        rec = self.store.resolve_profile("authentication", clean_ref, subtype="server")
+        if not rec:
+            raise ValueError(f"Server Authentication profile '{clean_ref}' was not found in Redis.")
+        d = copy.deepcopy(rec["data"])
+        prof_name = str(rec.get("name") or d.get("name") or clean_ref)
+        d["name"] = prof_name
+        meta = rec.get("ui_meta") or {}
+        if isinstance(d.get("mtls"), dict):
+            sc_ref = str(meta.get("srv_mtls_cert_id") or d["mtls"].get("certificate") or "").strip()
+            if sc_ref:
+                d["mtls"]["certificate"] = self.include_certificate(sc_ref, expected_type="certificate")
+            sk_ref = str(meta.get("srv_mtls_key_id") or d["mtls"].get("key") or "").strip()
+            if sk_ref:
+                d["mtls"]["key"] = self.include_certificate(sk_ref, expected_type="key")
+        self.auth_server[prof_name] = d
+        return prof_name
+
+    def include_authorization(self, ref: str) -> str:
+        clean_ref = (ref or "").strip()
+        if not clean_ref:
+            return ""
+        rec = self.store.resolve_profile("authorization", clean_ref)
+        if not rec:
+            raise ValueError(f"Authorization profile '{clean_ref}' was not found in Redis.")
+        d = copy.deepcopy(rec["data"])
+        prof_name = str(rec.get("name") or d.get("name") or clean_ref)
+        d["name"] = prof_name
+        self.authorization[prof_name] = d
+        return prof_name
+
+    def include_rate_limit(self, ref: str) -> str:
+        clean_ref = (ref or "").strip()
+        if not clean_ref:
+            return ""
+        rec = self.store.resolve_profile("rate_limit", clean_ref)
+        if not rec:
+            raise ValueError(f"Rate Limiting profile '{clean_ref}' was not found in Redis.")
+        d = copy.deepcopy(rec["data"])
+        prof_name = str(rec.get("name") or d.get("name") or clean_ref)
+        d["name"] = prof_name
+        self.rate_limits[prof_name] = d
+        return prof_name
+
+    def include_waf_policy(self, ref: str) -> str:
+        clean_ref = (ref or "").strip()
+        if not clean_ref:
+            return ""
+        rec = self.store.resolve_profile("waf", clean_ref, subtype="policy")
+        if not rec:
+            raise ValueError(f"WAF Policy profile '{clean_ref}' was not found in Redis.")
+        pol = copy.deepcopy(rec["data"])
+        prof_name = str(rec.get("name") or pol.get("name") or clean_ref)
+        pol["name"] = prof_name
+        ver_auth_ids = (rec.get("ui_meta") or {}).get("version_auth_ids") or []
+        for idx, ver in enumerate(pol.get("versions") or []):
+            contents = ver.get("contents") or {}
+            v_auth_ref = str(ver_auth_ids[idx] if idx < len(ver_auth_ids) else "").strip()
+            if v_auth_ref:
+                resolved_sauth = self.include_server_auth(v_auth_ref)
+                if isinstance(contents, dict):
+                    contents["authentication"] = [{"profile": resolved_sauth}]
+            else:
+                for auth_ref in contents.get("authentication") or []:
+                    if auth_ref.get("profile"):
+                        auth_ref["profile"] = self.include_server_auth(auth_ref["profile"])
+        self.waf_policies[prof_name] = pol
+        return prof_name
+
+    def include_waf_log_profile(self, ref: str) -> str:
+        clean_ref = (ref or "").strip()
+        if not clean_ref:
+            return ""
+        rec = self.store.resolve_profile("waf", clean_ref, subtype="log_profile")
+        if not rec:
+            raise ValueError(f"WAF Log Profile '{clean_ref}' was not found in Redis.")
+        d = copy.deepcopy(rec["data"])
+        prof_name = str(rec.get("name") or (d.get("app_protect") or {}).get("name") or clean_ref)
+        if isinstance(d.get("app_protect"), dict):
+            d["app_protect"]["name"] = prof_name
+        self.waf_log_profiles[prof_name] = d
+        return prof_name
+
+    def include_certificate(self, ref: str, expected_type: str | None = None) -> str:
+        clean_ref = (ref or "").strip()
+        if not clean_ref:
+            return ""
+        rec = (
+            self.store.resolve_profile("certificates", clean_ref, subtype=expected_type)
+            if expected_type
+            else None
+        ) or self.store.resolve_profile("certificates", clean_ref)
+        if not rec:
+            return clean_ref
+        cert = copy.deepcopy(rec["data"])
+        prof_name = str(rec.get("name") or cert.get("name") or clean_ref)
+        cert["name"] = prof_name
+        meta_auth_id = str((rec.get("ui_meta") or {}).get("server_auth_id") or "").strip()
+        contents = cert.get("contents") or {}
+        if meta_auth_id:
+            resolved_sauth = self.include_server_auth(meta_auth_id)
+            if isinstance(contents, dict):
+                contents["authentication"] = [{"profile": resolved_sauth}]
+        else:
+            for auth_ref in contents.get("authentication") or []:
                 if auth_ref.get("profile"):
-                    self.include_server_auth(auth_ref["profile"])
+                    auth_ref["profile"] = self.include_server_auth(auth_ref["profile"])
+        self.certificates[f"{cert.get('type', 'cert')}:{prof_name}"] = cert
+        return prof_name
+
+    def include_cache(self, ref: str) -> str:
+        clean_ref = (ref or "").strip()
+        if not clean_ref:
+            return ""
+        rec = self.store.resolve_profile("cache", clean_ref)
+        if not rec:
+            raise ValueError(f"Cache profile '{clean_ref}' was not found in Redis.")
+        d = copy.deepcopy(rec["data"])
+        prof_name = str(rec.get("name") or d.get("name") or clean_ref)
+        d["name"] = prof_name
+        self.caches[prof_name] = d
+        return prof_name
+
+    def include_njs_profile(self, ref: str) -> str:
+        clean_ref = (ref or "").strip()
+        if not clean_ref:
+            return ""
+        rec = self.store.resolve_profile("njs", clean_ref)
+        if not rec:
+            raise ValueError(f"NGINX JavaScript (njs) profile '{clean_ref}' was not found in Redis.")
+        njs_data = copy.deepcopy(rec["data"])
+        prof_name = str(rec.get("name") or njs_data.get("name") or clean_ref)
+        njs_data["name"] = prof_name
+        if prof_name not in self.njs_profiles:
+            meta_auth_id = str((rec.get("ui_meta") or {}).get("server_auth_id") or "").strip()
+            file_obj = njs_data.get("file") or {}
+            if meta_auth_id:
+                resolved_sauth = self.include_server_auth(meta_auth_id)
+                if isinstance(file_obj, dict):
+                    file_obj["authentication"] = [{"profile": resolved_sauth}]
+            else:
+                for auth_ref in file_obj.get("authentication") or []:
+                    if auth_ref.get("profile"):
+                        auth_ref["profile"] = self.include_server_auth(auth_ref["profile"])
+            self.njs_profiles[prof_name] = njs_data
         return prof_name.replace(" ", "_")
 
-    def resolve_log_profile(self, name: str, target_scope: str = "http") -> dict[str, Any] | None:
-        clean_name = (name or "").strip()
-        if not clean_name:
+    def resolve_log_profile(self, ref: str, target_scope: str = "http") -> dict[str, Any] | None:
+        clean_ref = (ref or "").strip()
+        if not clean_ref:
             return None
         rec = (
-            self.store.find_profile_by_name("logging", clean_name, subtype=target_scope)
-            or self.store.find_profile_by_name("logging", clean_name)
+            self.store.resolve_profile("logging", clean_ref, subtype=target_scope)
+            or self.store.resolve_profile("logging", clean_ref)
         )
         if not rec:
-            raise ValueError(f"Log Profile '{clean_name}' was not found in Redis.")
+            raise ValueError(f"Log Profile '{clean_ref}' was not found in Redis.")
         d = rec.get("data") or {}
         log_block = copy.deepcopy(d.get("log") or {})
         lf = d.get("logformat")
@@ -624,10 +704,10 @@ def _build_listen_block(listen_cfg: dict[str, Any] | None, acc: _ProfileAccumula
         if acme_issuer:
             tls_obj["acme_issuer"] = acme_issuer
         else:
-            tls_obj["certificate"] = cert
-            tls_obj["key"] = key
-            acc.include_certificate(cert)
-            acc.include_certificate(key)
+            cert_name = acc.include_certificate(cert, expected_type="certificate")
+            key_name = acc.include_certificate(key, expected_type="key")
+            tls_obj["certificate"] = cert_name
+            tls_obj["key"] = key_name
         ciphers = str(listen_cfg.get("ciphers") or "").strip()
         if ciphers:
             tls_obj["ciphers"] = ciphers
@@ -636,8 +716,8 @@ def _build_listen_block(listen_cfg: dict[str, Any] | None, acc: _ProfileAccumula
             tls_obj["protocols"] = protocols
         mtls_profile = str(listen_cfg.get("mtls_profile") or "").strip()
         if mtls_profile:
-            acc.include_client_auth(mtls_profile)
-            tls_obj["authentication"] = {"client": [{"profile": mtls_profile}]}
+            mtls_name = acc.include_client_auth(mtls_profile)
+            tls_obj["authentication"] = {"client": [{"profile": mtls_name}]}
         listen_obj["tls"] = tls_obj
     elif not address and not http2:
         return None
@@ -670,15 +750,14 @@ def _build_log_block(log_cfg: dict[str, Any] | None, default_format: str = "comb
 def _build_waf_block(waf_cfg: dict[str, Any] | None, acc: _ProfileAccumulator) -> dict[str, Any] | None:
     if not waf_cfg or not waf_cfg.get("enabled"):
         return None
-    policy = str(waf_cfg.get("policy") or "").strip()
-    if not policy:
+    policy_ref = str(waf_cfg.get("policy") or "").strip()
+    if not policy_ref:
         return None
-    acc.include_waf_policy(policy)
-    ap: dict[str, Any] = {"enabled": True, "policy": policy}
+    pol_name = acc.include_waf_policy(policy_ref)
+    ap: dict[str, Any] = {"enabled": True, "policy": pol_name}
     if waf_cfg.get("log_enabled"):
-        lp_name = str(waf_cfg.get("log_profile_name") or "").strip()
-        if lp_name:
-            acc.include_waf_log_profile(lp_name)
+        lp_ref = str(waf_cfg.get("log_profile_name") or "").strip()
+        lp_name = acc.include_waf_log_profile(lp_ref) if lp_ref else ""
         ap["log"] = {
             "enabled": True,
             "profile_name": lp_name,
@@ -795,9 +874,8 @@ def build_api_gateway_declaration(ui_state: dict[str, Any], store: RedisStore) -
     else:
         server_names = [str(s).strip() for s in raw_names if str(s).strip()]
 
-    resolver_name = str(ui_state.get("resolver_profile") or "").strip()
-    if resolver_name:
-        acc.include_resolver(resolver_name)
+    resolver_ref = str(ui_state.get("resolver_profile") or "").strip()
+    resolver_name = acc.include_resolver(resolver_ref) if resolver_ref else ""
 
     # OpenAPI schema validation & encoding
     source_type = str(ui_state.get("openapi_source_type") or "inline").strip().lower()
@@ -815,8 +893,8 @@ def build_api_gateway_declaration(ui_state: dict[str, Any], store: RedisStore) -
     schema_sot: dict[str, Any] = {"content": spec_check["declaration_content"]}
     schema_auth = str(ui_state.get("openapi_server_auth_profile") or "").strip()
     if source_type == "url" and schema_auth:
-        acc.include_server_auth(schema_auth)
-        schema_sot["authentication"] = [{"profile": schema_auth}]
+        schema_auth_name = acc.include_server_auth(schema_auth)
+        schema_sot["authentication"] = [{"profile": schema_auth_name}]
 
     enforcement = ui_state.get("enforcement") or {}
     agw_settings: dict[str, Any] = {
@@ -840,10 +918,9 @@ def build_api_gateway_declaration(ui_state: dict[str, Any], store: RedisStore) -
     auth_cfg = ui_state.get("authentication") or {}
     client_profiles = [str(p).strip() for p in (auth_cfg.get("client_profiles") or []) if str(p).strip()]
     if client_profiles:
-        for cp in client_profiles:
-            acc.include_client_auth(cp)
+        resolved_cps = [acc.include_client_auth(cp) for cp in client_profiles]
         apigw_obj["authentication"] = {
-            "client": [{"profile": cp} for cp in client_profiles],
+            "client": [{"profile": cp} for cp in resolved_cps],
             "enforceOnPaths": bool(auth_cfg.get("enforce_on_paths", False)),
             "paths": [str(p).strip() for p in (auth_cfg.get("paths") or []) if str(p).strip()],
         }
@@ -855,10 +932,10 @@ def build_api_gateway_declaration(ui_state: dict[str, Any], store: RedisStore) -
         prof = str(rule.get("profile") or "").strip()
         if not prof:
             continue
-        acc.include_authorization(prof)
+        az_name = acc.include_authorization(prof)
         authz_out.append(
             {
-                "profile": prof,
+                "profile": az_name,
                 "enforceOnPaths": bool(rule.get("enforce_on_paths", False)),
                 "paths": [str(p).strip() for p in (rule.get("paths") or []) if str(p).strip()],
             }
@@ -873,10 +950,10 @@ def build_api_gateway_declaration(ui_state: dict[str, Any], store: RedisStore) -
         prof = str(rule.get("profile") or "").strip()
         if not prof:
             continue
-        acc.include_rate_limit(prof)
+        rl_name = acc.include_rate_limit(prof)
         rl_out.append(
             {
-                "profile": prof,
+                "profile": rl_name,
                 "httpcode": int(rule.get("httpcode") or 429),
                 "burst": int(rule.get("burst") or 0),
                 "delay": int(rule.get("delay") or 0),
@@ -894,10 +971,10 @@ def build_api_gateway_declaration(ui_state: dict[str, Any], store: RedisStore) -
         prof = str(rule.get("profile") or "").strip()
         if not prof:
             continue
-        acc.include_cache(prof)
+        ca_name = acc.include_cache(prof)
         cache_out.append(
             {
-                "profile": prof,
+                "profile": ca_name,
                 "key": str(rule.get("key") or "$scheme$proxy_host$request_uri").strip(),
                 "enforceOnPaths": bool(rule.get("enforce_on_paths", True)),
                 "paths": [str(p).strip() for p in (rule.get("paths") or []) if str(p).strip()],
@@ -1050,9 +1127,8 @@ def build_reverse_proxy_declaration(ui_state: dict[str, Any], store: RedisStore)
             u_name = str(u.get("name") or "").strip()
             if not u_name:
                 continue
-            u_res = str(u.get("resolver") or "").strip()
-            if u_res:
-                acc.include_resolver(u_res)
+            u_res_ref = str(u.get("resolver") or "").strip()
+            u_res = acc.include_resolver(u_res_ref) if u_res_ref else ""
             origins_out = []
             for orig in u.get("origins") or []:
                 srv_addr = str(orig.get("server") or "").strip()
@@ -1097,9 +1173,8 @@ def build_reverse_proxy_declaration(ui_state: dict[str, Any], store: RedisStore)
                 if isinstance(raw_names, str)
                 else [str(n).strip() for n in raw_names if str(n).strip()]
             )
-            s_res = str(s.get("resolver") or "").strip()
-            if s_res:
-                acc.include_resolver(s_res)
+            s_res_ref = str(s.get("resolver") or "").strip()
+            s_res = acc.include_resolver(s_res_ref) if s_res_ref else ""
 
             locs_out: list[dict[str, Any]] = []
             for loc in s.get("locations") or []:
@@ -1126,10 +1201,10 @@ def build_reverse_proxy_declaration(ui_state: dict[str, Any], store: RedisStore)
                 # Rate limit
                 rl_prof = str(loc.get("rate_limit_profile") or (loc.get("rate_limit") or {}).get("profile") or "").strip()
                 if rl_prof:
-                    acc.include_rate_limit(rl_prof)
+                    rl_name = acc.include_rate_limit(rl_prof)
                     rl_in = loc.get("rate_limit") or {}
                     loc_obj["rate_limit"] = {
-                        "profile": rl_prof,
+                        "profile": rl_name,
                         "httpcode": int(loc.get("rate_limit_httpcode") or rl_in.get("httpcode") or 429),
                         "burst": int(loc.get("rate_limit_burst") or rl_in.get("burst") or 0),
                         "delay": int(loc.get("rate_limit_delay") or rl_in.get("delay") or 0),
@@ -1141,26 +1216,25 @@ def build_reverse_proxy_declaration(ui_state: dict[str, Any], store: RedisStore)
                 if c_auths or s_auth:
                     loc_auth: dict[str, Any] = {}
                     if c_auths:
-                        for cp in c_auths:
-                            acc.include_client_auth(cp)
-                        loc_auth["client"] = [{"profile": cp} for cp in c_auths]
+                        resolved_c_auths = [acc.include_client_auth(cp) for cp in c_auths]
+                        loc_auth["client"] = [{"profile": cp} for cp in resolved_c_auths]
                     if s_auth:
-                        acc.include_server_auth(s_auth)
-                        loc_auth["server"] = [{"profile": s_auth}]
+                        s_auth_name = acc.include_server_auth(s_auth)
+                        loc_auth["server"] = [{"profile": s_auth_name}]
                     loc_obj["authentication"] = loc_auth
 
                 # Authorization
                 az_prof = str(loc.get("authorization_profile") or "").strip()
                 if az_prof:
-                    acc.include_authorization(az_prof)
-                    loc_obj["authorization"] = {"profile": az_prof}
+                    az_name = acc.include_authorization(az_prof)
+                    loc_obj["authorization"] = {"profile": az_name}
 
                 # Cache
                 ca_prof = str(loc.get("cache_profile") or "").strip()
                 if ca_prof:
-                    acc.include_cache(ca_prof)
+                    ca_name = acc.include_cache(ca_prof)
                     loc_obj["cache"] = {
-                        "profile": ca_prof,
+                        "profile": ca_name,
                         "key": str(loc.get("cache_key") or "$scheme$proxy_host$request_uri").strip(),
                     }
 
@@ -1233,14 +1307,13 @@ def build_reverse_proxy_declaration(ui_state: dict[str, Any], store: RedisStore)
 
             srv_auths = [str(p).strip() for p in (s.get("client_auth_profiles") or []) if str(p).strip()]
             if srv_auths:
-                for cp in srv_auths:
-                    acc.include_client_auth(cp)
-                srv_obj["authentication"] = {"client": [{"profile": cp} for cp in srv_auths]}
+                resolved_srv_auths = [acc.include_client_auth(cp) for cp in srv_auths]
+                srv_obj["authentication"] = {"client": [{"profile": cp} for cp in resolved_srv_auths]}
 
             srv_az = str(s.get("authorization_profile") or "").strip()
             if srv_az:
-                acc.include_authorization(srv_az)
-                srv_obj["authorization"] = {"profile": srv_az}
+                srv_az_name = acc.include_authorization(srv_az)
+                srv_obj["authorization"] = {"profile": srv_az_name}
 
             srv_log_prof = str(s.get("log_profile") or "").strip()
             srv_log = (
@@ -1278,9 +1351,8 @@ def build_reverse_proxy_declaration(ui_state: dict[str, Any], store: RedisStore)
             u_name = str(u.get("name") or "").strip()
             if not u_name:
                 continue
-            u_res = str(u.get("resolver") or "").strip()
-            if u_res:
-                acc.include_resolver(u_res)
+            u_res_ref = str(u.get("resolver") or "").strip()
+            u_res = acc.include_resolver(u_res_ref) if u_res_ref else ""
             origins_out = []
             for orig in u.get("origins") or []:
                 srv_addr = str(orig.get("server") or "").strip()
@@ -1307,9 +1379,8 @@ def build_reverse_proxy_declaration(ui_state: dict[str, Any], store: RedisStore)
             s_name = str(s.get("name") or "").strip()
             if not s_name:
                 continue
-            s_res = str(s.get("resolver") or "").strip()
-            if s_res:
-                acc.include_resolver(s_res)
+            s_res_ref = str(s.get("resolver") or "").strip()
+            s_res = acc.include_resolver(s_res_ref) if s_res_ref else ""
             listen_in = s.get("listen") or {}
             protocol = str(listen_in.get("protocol") or "tcp").strip().lower()
             l4_listen: dict[str, Any] = {
@@ -1319,9 +1390,9 @@ def build_reverse_proxy_declaration(ui_state: dict[str, Any], store: RedisStore)
             if listen_in.get("tls_enabled") and protocol == "tcp":
                 cert = str(listen_in.get("certificate") or "").strip()
                 key = str(listen_in.get("key") or "").strip()
-                acc.include_certificate(cert)
-                acc.include_certificate(key)
-                l4_listen["tls"] = {"certificate": cert, "key": key}
+                cert_name = acc.include_certificate(cert, expected_type="certificate")
+                key_name = acc.include_certificate(key, expected_type="key")
+                l4_listen["tls"] = {"certificate": cert_name, "key": key_name}
 
             s_obj: dict[str, Any] = {
                 "name": s_name,
@@ -1385,9 +1456,8 @@ def build_stream_declaration(ui_state: dict[str, Any], store: RedisStore) -> dic
         u_name = str(u.get("name") or "").strip()
         if not u_name:
             continue
-        u_res = str(u.get("resolver") or "").strip()
-        if u_res:
-            acc.include_resolver(u_res)
+        u_res_ref = str(u.get("resolver") or "").strip()
+        u_res = acc.include_resolver(u_res_ref) if u_res_ref else ""
         origins_out = []
         for orig in u.get("origins") or []:
             srv_addr = str(orig.get("server") or "").strip()
@@ -1413,11 +1483,12 @@ def build_stream_declaration(ui_state: dict[str, Any], store: RedisStore) -> dic
         if not snip_raw and u.get("snippet"):
             snip_raw = str(u.get("snippet") or "").strip()
         if snip_mode != "none" and snip_raw:
-            sauth = str(u.get("snippet_server_auth") or "").strip() if snip_mode == "url" else ""
-            if sauth:
-                acc.include_server_auth(sauth)
-                l4_upstream_server_auths[sauth] = acc.auth_server[sauth]
-            u_obj["snippet"] = _to_sot_object(snip_raw, sauth)
+            sauth_ref = str(u.get("snippet_server_auth") or "").strip() if snip_mode == "url" else ""
+            sauth_name = ""
+            if sauth_ref:
+                sauth_name = acc.include_server_auth(sauth_ref)
+                l4_upstream_server_auths[sauth_name] = acc.auth_server[sauth_name]
+            u_obj["snippet"] = _to_sot_object(snip_raw, sauth_name)
 
         l4_ups_out.append(u_obj)
 
@@ -1426,9 +1497,8 @@ def build_stream_declaration(ui_state: dict[str, Any], store: RedisStore) -> dic
         s_name = str(s.get("name") or "").strip()
         if not s_name:
             continue
-        s_res = str(s.get("resolver") or "").strip()
-        if s_res:
-            acc.include_resolver(s_res)
+        s_res_ref = str(s.get("resolver") or "").strip()
+        s_res = acc.include_resolver(s_res_ref) if s_res_ref else ""
         listen_in = s.get("listen") or {}
         protocol = str(listen_in.get("protocol") or "tcp").strip().lower()
         l4_listen: dict[str, Any] = {
@@ -1438,9 +1508,9 @@ def build_stream_declaration(ui_state: dict[str, Any], store: RedisStore) -> dic
         if listen_in.get("tls_enabled") and protocol == "tcp":
             cert = str(listen_in.get("certificate") or "").strip()
             key = str(listen_in.get("key") or "").strip()
-            acc.include_certificate(cert)
-            acc.include_certificate(key)
-            tls_obj: dict[str, Any] = {"certificate": cert, "key": key}
+            cert_name = acc.include_certificate(cert, expected_type="certificate")
+            key_name = acc.include_certificate(key, expected_type="key")
+            tls_obj: dict[str, Any] = {"certificate": cert_name, "key": key_name}
             ciphers = str(listen_in.get("ciphers") or "").strip()
             if ciphers:
                 tls_obj["ciphers"] = ciphers
@@ -1449,8 +1519,8 @@ def build_stream_declaration(ui_state: dict[str, Any], store: RedisStore) -> dic
                 tls_obj["protocols"] = protos
             mtls_prof = str(listen_in.get("mtls_profile") or "").strip()
             if mtls_prof:
-                acc.include_client_auth(mtls_prof)
-                tls_obj["authentication"] = {"client": [{"profile": mtls_prof}]}
+                mtls_name = acc.include_client_auth(mtls_prof)
+                tls_obj["authentication"] = {"client": [{"profile": mtls_name}]}
             l4_listen["tls"] = tls_obj
 
         s_obj: dict[str, Any] = {
@@ -1466,10 +1536,9 @@ def build_stream_declaration(ui_state: dict[str, Any], store: RedisStore) -> dic
         if not s_snip_raw and s.get("snippet"):
             s_snip_raw = str(s.get("snippet") or "").strip()
         if s_snip_mode != "none" and s_snip_raw:
-            s_auth = str(s.get("snippet_server_auth") or "").strip() if s_snip_mode == "url" else ""
-            if s_auth:
-                acc.include_server_auth(s_auth)
-            s_obj["snippet"] = _to_sot_object(s_snip_raw, s_auth)
+            s_auth_ref = str(s.get("snippet_server_auth") or "").strip() if s_snip_mode == "url" else ""
+            s_auth_name = acc.include_server_auth(s_auth_ref) if s_auth_ref else ""
+            s_obj["snippet"] = _to_sot_object(s_snip_raw, s_auth_name)
 
         s_log_prof = str(s.get("log_profile") or "").strip()
         s_log = (
@@ -1532,11 +1601,6 @@ def build_stream_declaration(ui_state: dict[str, Any], store: RedisStore) -> dic
 def resolve_deployment_declaration(deployment: dict[str, Any], store: RedisStore) -> dict[str, Any]:
     """Re-compile a saved deployment against current Redis profiles when ui_state is present,
     falling back to its persisted ``declaration`` snapshot if needed."""
-    if deployment.get("invalid"):
-        reasons = [str(r) for r in (deployment.get("invalid_reasons") or []) if str(r)]
-        detail = "; ".join(reasons) if reasons else "Referenced profile was deleted."
-        raise ValueError(f"Deployment '{deployment.get('name', deployment.get('id', ''))}' is invalid: {detail}")
-
     ui_state = deployment.get("ui_state")
     use_case = deployment.get("use_case")
     if ui_state and use_case in ("api_gateway", "reverse_proxy", "stream"):

@@ -9,20 +9,17 @@ from nicegui import ui
 
 from app.builder import build_stream_declaration
 from app.github_sync import resync_entity_from_github
-from app.store import RedisStore
-from app.ui.deployment_graph import (
-    collect_deployment_invalid_details,
-    render_deployment_graph_workspace,
-)
+from app.store import RedisStore, normalize_deployment_ui_state_to_uuids
+from app.ui.deployment_graph import render_deployment_graph_workspace
 from app.ui.theme import (
     LiveJsonPanel,
+    build_uuid_select_options,
     format_ui_error,
     get_clone_counters,
     nd_badge,
     next_clone_name,
     page_title_bar,
     render_git_origin_banner,
-    render_invalid_diagnostics_banner,
     render_saved_redis_sidebar,
     render_tls_listener_fields,
 )
@@ -151,6 +148,7 @@ def render_stream_view(
     if initial_deployment and initial_deployment.get("use_case") == "stream":
         saved_ui = copy.deepcopy(initial_deployment.get("ui_state") or {})
         if saved_ui:
+            normalize_deployment_ui_state_to_uuids(saved_ui, store)
             for k, v in saved_ui.items():
                 state[k] = v
         state["deployment_id"] = initial_deployment["id"]
@@ -301,6 +299,8 @@ def render_stream_view(
         state.update(default_stream_state())
         expansion_state.clear()
         saved_ui = copy.deepcopy(fresh.get("ui_state") or {})
+        if saved_ui:
+            normalize_deployment_ui_state_to_uuids(saved_ui, store)
         for k, v in saved_ui.items():
             state[k] = v
         state["deployment_id"] = fresh["id"]
@@ -330,6 +330,8 @@ def render_stream_view(
         state.update(default_stream_state())
         expansion_state.clear()
         saved_ui = copy.deepcopy(fresh.get("ui_state") or {})
+        if saved_ui:
+            normalize_deployment_ui_state_to_uuids(saved_ui, store)
         for k, v in saved_ui.items():
             state[k] = v
         existing_names = [it.get("name", "") for it in store.list_deployments("stream")]
@@ -354,6 +356,22 @@ def render_stream_view(
             view_mode.update({"open": False, "graph": False})
             _ensure_right_pane()
         ui.notify("Stream deployment deleted from Redis.", type="info")
+        _rebuild_saved_list()
+        if view_mode["open"] and not view_mode.get("graph"):
+            _rebuild_actions()
+            _rebuild_form()
+            _refresh_preview()
+        on_data_changed()
+
+    def _bulk_delete_deployments(dids: list[str]) -> None:
+        deleted_set = set(dids)
+        for did in dids:
+            store.delete_deployment(did)
+        if state.get("deployment_id") in deleted_set:
+            state["deployment_id"] = ""
+            view_mode.update({"open": False, "graph": False})
+            _ensure_right_pane()
+        ui.notify(f"Deleted {len(dids)} Stream deployment(s) from Redis.", type="info")
         _rebuild_saved_list()
         if view_mode["open"] and not view_mode.get("graph"):
             _rebuild_actions()
@@ -423,21 +441,8 @@ def render_stream_view(
                 error_message=str(exc),
                 on_add=_on_add,
                 add_tooltip="Add a new Stream Deployment",
-                show_validity_filter=True,
             )
             return
-
-        def _deployment_delete_impact(rec: dict[str, Any]) -> dict[str, Any] | None:
-            comps = store.find_compositions_using_deployment(rec["id"])
-            if not comps:
-                return None
-            return {
-                "warning_message": (
-                    f"Deployment '{rec['name']}' is referenced by {len(comps)} Full Composer entry/entries. "
-                    "If this deployment is removed, all referencing Full Composer entries below will become invalid:"
-                ),
-                "dependents": [{"name": c["name"], "badge": "Full"} for c in comps],
-            }
 
         gh_configured = store.has_github_profiles()
         gh_enabled = store.is_github_enabled()
@@ -447,13 +452,12 @@ def render_stream_view(
             has_remote_baseline = bool(gs and not gs.get("pending_push") and (gs.get("path") or gs.get("baseline")))
             entries.append(
                 {
+                    "id": item["id"],
                     "title": item["name"],
                     "subtitle": item.get("description") or "",
                     "type_badge": "Stream",
                     "type_variant": "sky",
                     "is_selected": view_mode["open"] and item["id"] == state.get("deployment_id"),
-                    "is_invalid": bool(item.get("invalid")),
-                    "invalid_reasons": list(item.get("invalid_reasons") or []),
                     "is_git_updated": bool(gs and gs.get("updated")),
                     "is_git_pending_push": bool(gs and gs.get("pending_push")),
                     "git_repo_label": f"{gs.get('repo_full_name', 'GitHub')}@{gs.get('branch', 'main')}" if gs else "",
@@ -468,7 +472,6 @@ def render_stream_view(
                     "copy_endpoint": f"/api/v1/deployments/{item['id']}/declaration",
                     "delete_kind_label": "Stream deployment",
                     "on_delete": lambda did=item["id"]: _delete_saved_deployment(did),
-                    "get_delete_impact": lambda r=item: _deployment_delete_impact(r),
                 }
             )
 
@@ -479,7 +482,7 @@ def render_stream_view(
             empty_message="No Stream (TCP / UDP) deployments stored in Redis yet. Click Add above to create one.",
             on_add=_on_add,
             add_tooltip="Add a new Stream Deployment",
-            show_validity_filter=True,
+            on_bulk_delete=_bulk_delete_deployments,
         )
 
     def _refresh_preview() -> None:
@@ -539,22 +542,18 @@ def render_stream_view(
 
         try:
             all_auth = store.list_profiles("authentication")
-            client_auth_names = [
-                p["name"] for p in all_auth if p.get("subtype") == "client" and (p.get("data") or {}).get("type") == "mtls"
+            mtls_auth_recs = [
+                p for p in all_auth if p.get("subtype") == "client" and (p.get("data") or {}).get("type") == "mtls"
             ]
-            server_auth_names = [p["name"] for p in all_auth if p.get("subtype") == "server"]
-            resolver_names = [p["name"] for p in store.list_profiles("resolvers")]
+            server_auth_recs = [p for p in all_auth if p.get("subtype") == "server"]
+            resolver_recs = store.list_profiles("resolvers")
             all_certs = store.list_profiles("certificates")
-            cert_names = [p["name"] for p in all_certs if p.get("subtype") == "certificate"]
-            key_names = [p["name"] for p in all_certs if p.get("subtype") == "key"]
-            stream_log_names = [p["name"] for p in store.list_profiles("logging") if p.get("subtype") == "stream"]
+            cert_recs = [p for p in all_certs if p.get("subtype") == "certificate"]
+            key_recs = [p for p in all_certs if p.get("subtype") == "key"]
+            stream_log_recs = [p for p in store.list_profiles("logging") if p.get("subtype") == "stream"]
         except Exception:
-            client_auth_names = server_auth_names = resolver_names = cert_names = key_names = stream_log_names = []
+            mtls_auth_recs = server_auth_recs = resolver_recs = cert_recs = key_recs = stream_log_recs = []
 
-        res_opts = {"": "(None)"} | {r: r for r in resolver_names}
-        log_opts = {"": "(None)"} | {lp: lp for lp in stream_log_names}
-        sauth_opts = {"": "(None - Public URL)"} | {a: a for a in server_auth_names}
-        mtls_opts = {"": "(None)"} | {c: c for c in client_auth_names}
         l4_pool_names = [u.get("name", "") for u in state["layer4_upstreams"] if u.get("name")]
 
         cur_dep_rec = store.get_deployment(state["deployment_id"]) if state.get("deployment_id") else None
@@ -568,11 +567,6 @@ def render_stream_view(
                     cur_dep_rec.get("name", ""),
                     lambda did=cur_dep_rec["id"]: _resync_saved_deployment(did),
                     can_resync=store.is_github_enabled(),
-                )
-            if cur_dep_rec and cur_dep_rec.get("invalid"):
-                render_invalid_diagnostics_banner(
-                    "Stream Deployment",
-                    collect_deployment_invalid_details(cur_dep_rec, state, "stream", store),
                 )
             # 1. Deployment Metadata
             with ui.card().classes("nd-card w-full p-5 gap-3"):
@@ -646,10 +640,14 @@ def render_stream_view(
                             ).props("outlined dense").classes("flex-1 min-w-[200px]").tooltip(
                                 "Unique NGINX stream upstream block identifier referenced by TCP/UDP listeners (e.g. postgres_tcp_pool, dns_udp_pool)."
                             )
+                            up_res_opts, up_res_val = build_uuid_select_options(
+                                resolver_recs, up.get("resolver", ""), empty_label="(None)"
+                            )
+                            up["resolver"] = up_res_val or ""
                             ui.select(
-                                options=res_opts,
+                                options=up_res_opts,
                                 label="DNS Resolver Profile (from Redis)",
-                                value=up.get("resolver", "") if up.get("resolver", "") in res_opts else "",
+                                value=up_res_val or "",
                                 on_change=lambda e, u=up: (u.update({"resolver": e.value or ""}), _refresh_preview()),
                             ).props("outlined dense").classes("w-64").tooltip(
                                 "Optional DNS Resolver profile from Redis enabling dynamic hostname re-resolution on stream origins."
@@ -809,6 +807,12 @@ def render_stream_view(
                                         )
                                     elif u_mode == "url":
                                         with ui.row().classes("w-full gap-2 flex-wrap"):
+                                            up_sauth_opts, up_sauth_val = build_uuid_select_options(
+                                                server_auth_recs,
+                                                u_obj.get("snippet_server_auth", ""),
+                                                empty_label="(None - Public URL)",
+                                            )
+                                            u_obj["snippet_server_auth"] = up_sauth_val or ""
                                             ui.input(
                                                 "Snippet Source of Truth URL *",
                                                 placeholder="https://gitops.example.com/nginx/stream-upstream.conf",
@@ -821,11 +825,9 @@ def render_stream_view(
                                                 "HTTP(S) URL serving raw NGINX stream upstream directives."
                                             )
                                             ui.select(
-                                                options=sauth_opts,
+                                                options=up_sauth_opts,
                                                 label="Upstream / SoT Auth Profile",
-                                                value=u_obj.get("snippet_server_auth", "")
-                                                if u_obj.get("snippet_server_auth", "") in sauth_opts
-                                                else "",
+                                                value=up_sauth_val or "",
                                                 on_change=lambda e, u=u_obj: (
                                                     u.update({"snippet_server_auth": e.value or ""}),
                                                     _refresh_preview(),
@@ -986,26 +988,34 @@ def render_stream_view(
                                 with holder:
                                     render_tls_listener_fields(
                                         listen_dict=s_obj["listen"],
-                                        cert_names=cert_names,
-                                        key_names=key_names,
-                                        mtls_names=client_auth_names,
+                                        cert_names=cert_recs,
+                                        key_names=key_recs,
+                                        mtls_names=mtls_auth_recs,
                                         on_change=_refresh_preview,
                                     )
 
                         with stream_sec_row:
+                            lsrv_res_opts, lsrv_res_val = build_uuid_select_options(
+                                resolver_recs, lsrv.get("resolver", ""), empty_label="(None)"
+                            )
+                            lsrv["resolver"] = lsrv_res_val or ""
+                            lsrv_log_opts, lsrv_log_val = build_uuid_select_options(
+                                stream_log_recs, lsrv.get("log_profile", ""), empty_label="(None)"
+                            )
+                            lsrv["log_profile"] = lsrv_log_val or ""
                             with ui.row().classes("items-center gap-3 flex-wrap"):
                                 ui.select(
-                                    options=res_opts,
+                                    options=lsrv_res_opts,
                                     label="DNS Resolver Profile (from Redis)",
-                                    value=lsrv.get("resolver", "") if lsrv.get("resolver", "") in res_opts else "",
+                                    value=lsrv_res_val or "",
                                     on_change=lambda e, s=lsrv: (s.update({"resolver": e.value or ""}), _refresh_preview()),
                                 ).props("outlined dense").classes("w-60").tooltip(
                                     "Optional DNS Resolver profile from Redis included in this stream server block."
                                 )
                                 ui.select(
-                                    options=log_opts,
+                                    options=lsrv_log_opts,
                                     label="Stream Log Profile (from Redis)",
-                                    value=lsrv.get("log_profile", "") if lsrv.get("log_profile", "") in log_opts else "",
+                                    value=lsrv_log_val or "",
                                     on_change=lambda e, s=lsrv: (s.update({"log_profile": e.value or ""}), _refresh_preview()),
                                 ).props("outlined dense").classes("w-60").tooltip(
                                     "Optional Stream Log Profile from Redis configuring access_log and error_log (plus bundled custom log_format) for this TCP/UDP server."
@@ -1076,6 +1086,12 @@ def render_stream_view(
                                         )
                                     elif s_mode == "url":
                                         with ui.row().classes("w-full gap-2 flex-wrap"):
+                                            srv_sauth_opts, srv_sauth_val = build_uuid_select_options(
+                                                server_auth_recs,
+                                                s_obj.get("snippet_server_auth", ""),
+                                                empty_label="(None - Public URL)",
+                                            )
+                                            s_obj["snippet_server_auth"] = srv_sauth_val or ""
                                             ui.input(
                                                 "Snippet Source of Truth URL *",
                                                 placeholder="https://gitops.example.com/nginx/stream-server.conf",
@@ -1088,11 +1104,9 @@ def render_stream_view(
                                                 "HTTP(S) URL serving raw NGINX stream server directives."
                                             )
                                             ui.select(
-                                                options=sauth_opts,
+                                                options=srv_sauth_opts,
                                                 label="Upstream / SoT Auth Profile",
-                                                value=s_obj.get("snippet_server_auth", "")
-                                                if s_obj.get("snippet_server_auth", "") in sauth_opts
-                                                else "",
+                                                value=srv_sauth_val or "",
                                                 on_change=lambda e, s=s_obj: (
                                                     s.update({"snippet_server_auth": e.value or ""}),
                                                     _refresh_preview(),

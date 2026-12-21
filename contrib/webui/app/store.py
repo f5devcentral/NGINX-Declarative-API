@@ -41,6 +41,36 @@ DEPLOYMENT_USE_CASES: tuple[str, ...] = (
     "stream",
 )
 
+_WEBUI_UUID_NAMESPACE = uuid.UUID("a3f1e5d2-7c9b-4e8a-9d12-5b6c7d8e9f01")
+
+
+def is_valid_uuid(value: str | None) -> bool:
+    """Return True when *value* is a valid RFC 4122 UUID string."""
+    raw = (value or "").strip()
+    if not raw:
+        return False
+    try:
+        uuid.UUID(raw)
+        return True
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
+def ensure_uuid(raw_id: str | None = None, *, namespace_tag: str = "object") -> str:
+    """Return a canonical lowercase RFC 4122 UUID string.
+
+    - Empty or None -> generates a fresh ``uuid4()``.
+    - Valid UUID -> returns canonical lowercase UUID string.
+    - Legacy non-UUID string -> deterministically upgrades via ``uuid5``.
+    """
+    raw = (raw_id or "").strip()
+    if not raw:
+        return str(uuid.uuid4())
+    try:
+        return str(uuid.UUID(raw))
+    except (ValueError, TypeError, AttributeError):
+        return str(uuid.uuid5(_WEBUI_UUID_NAMESPACE, f"{namespace_tag}:{raw}"))
+
 
 def utc_now_iso() -> str:
     """Return current UTC timestamp in ISO-8601 format."""
@@ -72,13 +102,25 @@ def build_entity_git_baseline(entity_kind: str, record: dict[str, Any]) -> dict[
             "ui_meta": copy.deepcopy(record.get("ui_meta") or {}),
         }
     if entity_kind == "profile":
+        norm_data = copy.deepcopy(record.get("data") or {})
+        meta_copy = copy.deepcopy(record.get("ui_meta") or {})
+        # Strip transient resolved server-auth names when UUID foreign keys are tracked in ui_meta
+        meta_copy.pop("server_auth", None)
+        if meta_copy.get("server_auth_id") or meta_copy.get("version_auth_ids"):
+            for ver in norm_data.get("versions") or []:
+                if isinstance(ver.get("contents"), dict):
+                    ver["contents"].pop("authentication", None)
+            if isinstance(norm_data.get("contents"), dict):
+                norm_data["contents"].pop("authentication", None)
+            if isinstance(norm_data.get("file"), dict):
+                norm_data["file"].pop("authentication", None)
         return {
             "category": str(record.get("category") or ""),
             "subtype": str(record.get("subtype") or ""),
             "name": str(record.get("name") or ""),
             "description": str(record.get("description") or ""),
-            "data": copy.deepcopy(record.get("data") or {}),
-            "ui_meta": copy.deepcopy(record.get("ui_meta") or {}),
+            "data": norm_data,
+            "ui_meta": meta_copy,
         }
     if entity_kind == "deployment":
         norm_ui = {
@@ -86,22 +128,26 @@ def build_entity_git_baseline(entity_kind: str, record: dict[str, Any]) -> dict[
             for k, v in copy.deepcopy(record.get("ui_state") or {}).items()
             if k not in ("deployment_id", "deployment_name", "deployment_description")
         }
+        if norm_ui:
+            return {
+                "name": str(record.get("name") or ""),
+                "description": str(record.get("description") or ""),
+                "use_case": str(record.get("use_case") or ""),
+                "ui_state": norm_ui,
+            }
         return {
             "name": str(record.get("name") or ""),
             "description": str(record.get("description") or ""),
             "use_case": str(record.get("use_case") or ""),
             "declaration": copy.deepcopy(record.get("declaration") or {}),
-            "ui_state": norm_ui,
         }
-    # composition / full composer (references license strictly by name, never raw JWT)
+    # composition / full composer (references Output, Deployment, and NGINX License strictly by UUID)
     return {
         "name": str(record.get("name") or ""),
         "description": str(record.get("description") or ""),
         "output_id": str(record.get("output_id") or ""),
-        "output_name": str(record.get("output_name") or ""),
         "deployment_id": str(record.get("deployment_id") or ""),
-        "deployment_name": str(record.get("deployment_name") or ""),
-        "license_name": str(record.get("license_name") or ""),
+        "license_id": str(record.get("license_id") or ""),
         "dapi_url": str(record.get("dapi_url") or ""),
         "config_uid": str(record.get("config_uid") or ""),
     }
@@ -121,7 +167,10 @@ def _recompute_record_git_sync(
       ``updated=True, pending_push=True`` so the user knows they need to be pushed to Git.
     """
     if explicit_git_sync is not None:
-        record["git_sync"] = copy.deepcopy(explicit_git_sync)
+        gs_copy = copy.deepcopy(explicit_git_sync)
+        if not gs_copy.get("updated", False) and "baseline" in gs_copy:
+            gs_copy["baseline"] = build_entity_git_baseline(entity_kind, record)
+        record["git_sync"] = gs_copy
         return
     prev_gs = (existing or {}).get("git_sync")
     if not isinstance(prev_gs, dict):
@@ -241,12 +290,7 @@ class RedisStore:
                     "deployments_api_gateway_updated": 0,
                     "deployments_reverse_proxy_updated": 0,
                     "deployments_stream_updated": 0,
-                    "deployments_invalid_total": 0,
-                    "deployments_api_gateway_invalid": 0,
-                    "deployments_reverse_proxy_invalid": 0,
-                    "deployments_stream_invalid": 0,
                     "compositions": 0,
-                    "compositions_invalid": 0,
                     "compositions_updated": 0,
                     "certificates_expired": 0,
                     "certificates_expiring_soon": 0,
@@ -313,9 +357,6 @@ class RedisStore:
         agw_count = sum(1 for d in deployments if d.get("use_case") == "api_gateway")
         rp_count = sum(1 for d in deployments if d.get("use_case") == "reverse_proxy")
         stream_count = sum(1 for d in deployments if d.get("use_case") == "stream")
-        agw_invalid = sum(1 for d in deployments if d.get("use_case") == "api_gateway" and d.get("invalid"))
-        rp_invalid = sum(1 for d in deployments if d.get("use_case") == "reverse_proxy" and d.get("invalid"))
-        stream_invalid = sum(1 for d in deployments if d.get("use_case") == "stream" and d.get("invalid"))
         agw_updated = sum(
             1 for d in deployments if d.get("use_case") == "api_gateway" and _is_git_dirty(d)
         )
@@ -327,7 +368,6 @@ class RedisStore:
         )
         compositions = self.list_compositions()
         compositions_count = len(compositions)
-        compositions_invalid = sum(1 for c in compositions if c.get("invalid"))
         compositions_updated = sum(1 for c in compositions if _is_git_dirty(c))
 
         all_entities_flat = outputs_list + all_profile_items + deployments + compositions
@@ -385,12 +425,7 @@ class RedisStore:
                 "deployments_api_gateway_updated": agw_updated,
                 "deployments_reverse_proxy_updated": rp_updated,
                 "deployments_stream_updated": stream_updated,
-                "deployments_invalid_total": agw_invalid + rp_invalid + stream_invalid,
-                "deployments_api_gateway_invalid": agw_invalid,
-                "deployments_reverse_proxy_invalid": rp_invalid,
-                "deployments_stream_invalid": stream_invalid,
                 "compositions": compositions_count,
-                "compositions_invalid": compositions_invalid,
                 "compositions_updated": compositions_updated,
                 "certificates_expired": certs_expired,
                 "certificates_expiring_soon": certs_expiring,
@@ -413,7 +448,14 @@ class RedisStore:
         return items
 
     def get_output(self, output_id: str) -> dict[str, Any] | None:
-        raw = self._client.hget(self._outputs_key(), output_id)
+        clean_id = (output_id or "").strip()
+        if not clean_id:
+            return None
+        raw = self._client.hget(self._outputs_key(), clean_id)
+        if not raw:
+            alt_id = ensure_uuid(clean_id, namespace_tag="output")
+            if alt_id != clean_id:
+                raw = self._client.hget(self._outputs_key(), alt_id)
         return json.loads(raw) if raw else None
 
     def save_output(
@@ -425,7 +467,7 @@ class RedisStore:
         output_id: str | None = None,
         git_sync: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        oid = (output_id or "").strip() or str(uuid.uuid4())
+        oid = ensure_uuid(output_id, namespace_tag="output")
         existing = self.get_output(oid)
         now = utc_now_iso()
         resolved_meta = (
@@ -450,25 +492,12 @@ class RedisStore:
             github_configured=self.has_github_profiles(),
         )
         self._client.hset(self._outputs_key(), oid, json.dumps(record))
-        if existing and existing.get("name") != record["name"]:
-            for comp in self.find_compositions_using_output(oid):
-                prev_comp = copy.deepcopy(comp)
-                comp["output_name"] = record["name"]
-                comp["updated_at"] = now
-                _recompute_record_git_sync("composition", comp, prev_comp)
-                self._client.hset(self._compositions_key(), comp["id"], json.dumps(comp))
         return record
 
     def delete_output(self, output_id: str) -> bool:
         existing = self.get_output(output_id)
-        if existing:
-            out_name = existing.get("name", output_id)
-            for comp in self.find_compositions_using_output(output_id):
-                self.mark_composition_invalid(
-                    comp["id"],
-                    f"Referenced Output Profile '{out_name}' was deleted.",
-                )
-        return bool(self._client.hdel(self._outputs_key(), output_id))
+        oid = existing["id"] if existing else ensure_uuid(output_id, namespace_tag="output")
+        return bool(self._client.hdel(self._outputs_key(), oid))
 
     # ------------------------------------------------------------------
     # Reusable Configuration Profiles
@@ -484,7 +513,15 @@ class RedisStore:
         return {cat: self.list_profiles(cat) for cat in PROFILE_CATEGORIES}
 
     def get_profile(self, category: str, profile_id: str) -> dict[str, Any] | None:
-        raw = self._client.hget(self._profiles_key(category), profile_id)
+        clean_id = (profile_id or "").strip()
+        if not clean_id:
+            return None
+        key = self._profiles_key(category)
+        raw = self._client.hget(key, clean_id)
+        if not raw:
+            alt_id = ensure_uuid(clean_id, namespace_tag=f"profile:{category}")
+            if alt_id != clean_id:
+                raw = self._client.hget(key, alt_id)
         return json.loads(raw) if raw else None
 
     def find_profile_by_name(
@@ -493,11 +530,154 @@ class RedisStore:
         profile_name: str,
         subtype: str | None = None,
     ) -> dict[str, Any] | None:
+        target = (profile_name or "").strip()
+        if not target:
+            return None
         for item in self.list_profiles(category):
-            if item.get("name") == profile_name:
-                if subtype is None or item.get("subtype") == subtype:
+            item_name = str(item.get("name") or "").strip()
+            name_matches = item_name == target or (category == "njs" and item_name.replace(" ", "_") == target)
+            if name_matches:
+                if subtype is None:
+                    return item
+                rec_sub = str(item.get("subtype") or "").strip()
+                if category == "certificates":
+                    rec_ctype = str((item.get("data") or {}).get("type") or rec_sub or "certificate").strip()
+                    if rec_ctype == subtype or rec_sub == subtype:
+                        return item
+                elif subtype == "mtls":
+                    if rec_sub != "server" and str((item.get("data") or {}).get("type") or "").strip() == "mtls":
+                        return item
+                elif subtype == "!server":
+                    if rec_sub != "server":
+                        return item
+                elif rec_sub == subtype:
                     return item
         return None
+
+    def resolve_profile(
+        self,
+        category: str,
+        ref: str,
+        subtype: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Resolve a profile reference primarily by its UUID, falling back to name for legacy inputs."""
+        clean_ref = (ref or "").strip()
+        if not clean_ref:
+            return None
+        by_id = self.get_profile(category, clean_ref)
+        if by_id is not None:
+            if subtype is None:
+                return by_id
+            rec_sub = str(by_id.get("subtype") or "").strip()
+            if category == "certificates":
+                rec_ctype = str((by_id.get("data") or {}).get("type") or rec_sub or "certificate").strip()
+                if rec_ctype == subtype or rec_sub == subtype:
+                    return by_id
+            elif subtype == "mtls":
+                if rec_sub != "server" and str((by_id.get("data") or {}).get("type") or "").strip() == "mtls":
+                    return by_id
+            elif subtype == "!server":
+                if rec_sub != "server":
+                    return by_id
+            elif rec_sub == subtype:
+                return by_id
+        return self.find_profile_by_name(category, clean_ref, subtype=subtype)
+
+    def _normalize_profile_cross_refs(
+        self,
+        category: str,
+        data: dict[str, Any],
+        ui_meta: dict[str, Any],
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Ensure profile-to-profile references in *ui_meta* use UUIDs while *data* carries resolved v5.7 names."""
+        clean_data = copy.deepcopy(data or {})
+        clean_meta = copy.deepcopy(ui_meta or {})
+        if category == "authentication" and isinstance(clean_data.get("mtls"), dict):
+            mtls_d = clean_data["mtls"]
+            if "client_certificates" in mtls_d or "trusted_ca_certificates" in mtls_d:
+                cc_ref = str(clean_meta.get("mtls_client_cert_id") or mtls_d.get("client_certificates") or "").strip()
+                if cc_ref:
+                    cc_rec = self.resolve_profile("certificates", cc_ref, subtype="certificate")
+                    if cc_rec:
+                        clean_meta["mtls_client_cert_id"] = cc_rec["id"]
+                        mtls_d["client_certificates"] = cc_rec["name"]
+                tca_ref = str(clean_meta.get("mtls_trusted_ca_id") or mtls_d.get("trusted_ca_certificates") or "").strip()
+                if tca_ref:
+                    tca_rec = self.resolve_profile("certificates", tca_ref, subtype="certificate")
+                    if tca_rec:
+                        clean_meta["mtls_trusted_ca_id"] = tca_rec["id"]
+                        mtls_d["trusted_ca_certificates"] = tca_rec["name"]
+            if "certificate" in mtls_d or "key" in mtls_d:
+                sc_ref = str(clean_meta.get("srv_mtls_cert_id") or mtls_d.get("certificate") or "").strip()
+                if sc_ref:
+                    sc_rec = self.resolve_profile("certificates", sc_ref, subtype="certificate")
+                    if sc_rec:
+                        clean_meta["srv_mtls_cert_id"] = sc_rec["id"]
+                        mtls_d["certificate"] = sc_rec["name"]
+                sk_ref = str(clean_meta.get("srv_mtls_key_id") or mtls_d.get("key") or "").strip()
+                if sk_ref:
+                    sk_rec = self.resolve_profile("certificates", sk_ref, subtype="key")
+                    if sk_rec:
+                        clean_meta["srv_mtls_key_id"] = sk_rec["id"]
+                        mtls_d["key"] = sk_rec["name"]
+
+        if category in ("waf", "certificates", "njs"):
+            raw_auth_ref = str(
+                clean_meta.get("server_auth_id") or clean_meta.get("server_auth") or ""
+            ).strip()
+            # Inspect data-level authentication array if ui_meta was not populated
+            if not raw_auth_ref:
+                for container in (clean_data.get("contents"), clean_data.get("file")):
+                    if isinstance(container, dict):
+                        auth_list = container.get("authentication") or []
+                        if auth_list and isinstance(auth_list[0], dict):
+                            raw_auth_ref = str(auth_list[0].get("profile") or "").strip()
+                            if raw_auth_ref:
+                                break
+            if raw_auth_ref:
+                srv_rec = self.resolve_profile("authentication", raw_auth_ref, subtype="server")
+                auth_uuid = srv_rec["id"] if srv_rec else ensure_uuid(raw_auth_ref, namespace_tag="profile:authentication")
+                auth_name = srv_rec["name"] if srv_rec else raw_auth_ref
+                clean_meta["server_auth_id"] = auth_uuid
+                clean_meta.pop("server_auth", None)
+                for container in (clean_data.get("contents"), clean_data.get("file")):
+                    if isinstance(container, dict):
+                        has_auth_list = isinstance(container.get("authentication"), list) and bool(container["authentication"])
+                        is_url_sot = str(container.get("content") or container.get("url") or "").lower().startswith(
+                            ("http://", "https://")
+                        )
+                        if has_auth_list or is_url_sot:
+                            container["authentication"] = [{"profile": auth_name}]
+            elif "server_auth" in clean_meta:
+                clean_meta["server_auth_id"] = ""
+                clean_meta.pop("server_auth", None)
+
+            if category == "waf" and isinstance(clean_data.get("versions"), list):
+                existing_ver_ids = list(clean_meta.get("version_auth_ids") or [])
+                resolved_ver_ids: list[str] = []
+                any_ver_auth = False
+                for idx, ver in enumerate(clean_data["versions"]):
+                    v_contents = ver.get("contents") if isinstance(ver, dict) else None
+                    v_auth_ref = str(existing_ver_ids[idx] if idx < len(existing_ver_ids) else "").strip()
+                    if not v_auth_ref and isinstance(v_contents, dict):
+                        v_auth_list = v_contents.get("authentication") or []
+                        if v_auth_list and isinstance(v_auth_list[0], dict):
+                            v_auth_ref = str(v_auth_list[0].get("profile") or "").strip()
+                    if v_auth_ref:
+                        any_ver_auth = True
+                        srv_rec = self.resolve_profile("authentication", v_auth_ref, subtype="server")
+                        v_uuid = srv_rec["id"] if srv_rec else ensure_uuid(v_auth_ref, namespace_tag="profile:authentication")
+                        v_name = srv_rec["name"] if srv_rec else v_auth_ref
+                        resolved_ver_ids.append(v_uuid)
+                        if isinstance(v_contents, dict) and "url" in v_contents:
+                            v_contents["authentication"] = [{"profile": v_name}]
+                    else:
+                        resolved_ver_ids.append("")
+                if any_ver_auth:
+                    clean_meta["version_auth_ids"] = resolved_ver_ids
+                else:
+                    clean_meta.pop("version_auth_ids", None)
+        return clean_data, clean_meta
 
     def save_profile(
         self,
@@ -511,7 +691,7 @@ class RedisStore:
         git_sync: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         key = self._profiles_key(category)
-        pid = (profile_id or "").strip() or str(uuid.uuid4())
+        pid = ensure_uuid(profile_id, namespace_tag=f"profile:{category}")
         existing = self.get_profile(category, pid)
 
         # Enforce unique profile name within same (category, subtype)
@@ -524,18 +704,19 @@ class RedisStore:
                     )
 
         now = utc_now_iso()
-        resolved_meta = (
+        raw_meta = (
             dict(ui_meta)
             if ui_meta is not None
             else dict((existing or {}).get("ui_meta") or {})
         )
+        norm_data, resolved_meta = self._normalize_profile_cross_refs(category, data, raw_meta)
         record = {
             "id": pid,
             "category": category,
             "subtype": subtype,
             "name": clean_name,
             "description": description.strip(),
-            "data": data,
+            "data": norm_data,
             "ui_meta": resolved_meta,
             "created_at": existing["created_at"] if existing else now,
             "updated_at": now,
@@ -549,36 +730,35 @@ class RedisStore:
         )
         self._client.hset(key, pid, json.dumps(record))
 
-        if existing and existing.get("name") and existing["name"] != clean_name:
-            self._cascade_profile_rename(category, existing, record)
+        self._refresh_dependents_after_profile_save(category, existing, record)
         return record
 
-    def _cascade_profile_rename(
+    def _refresh_dependents_after_profile_save(
         self,
         category: str,
-        old_rec: dict[str, Any],
+        old_rec: dict[str, Any] | None,
         new_rec: dict[str, Any],
     ) -> None:
-        """Update all Deployments (and dependent SoT Profiles) referencing *old_rec* to use *new_rec*'s name."""
-        old_name = str(old_rec.get("name") or "").strip()
+        """Refresh compiled declaration snapshots on dependent profiles and deployments without mutating UUID keys."""
+        pid = str(new_rec.get("id") or "").strip()
+        old_name = str((old_rec or {}).get("name") or "").strip()
         new_name = str(new_rec.get("name") or "").strip()
-        if not old_name or not new_name or old_name == new_name:
-            return
-        subtype = str(new_rec.get("subtype") or old_rec.get("subtype") or "").strip().lower()
+        subtype = str(new_rec.get("subtype") or (old_rec or {}).get("subtype") or "").strip().lower()
         asset_type = str((new_rec.get("data") or {}).get("type") or subtype or "certificate").strip().lower()
-        now = utc_now_iso()
 
-        # If a server/SoT authentication profile was renamed, also cascade inside WAF/TLS/njs profiles
-        if category == "authentication" and subtype == "server":
+        # If a server/SoT authentication profile was updated/renamed, refresh compiled v5.7 names in dependent profiles
+        if category == "authentication" and subtype == "server" and new_name:
             for dep_cat in ("waf", "certificates", "njs"):
                 for p_rec in self.list_profiles(dep_cat):
-                    prev_p = copy.deepcopy(p_rec)
-                    if _rename_sot_auth_in_profile_record(p_rec, old_name, new_name):
-                        p_rec["updated_at"] = now
-                        _recompute_record_git_sync("profile", p_rec, prev_p)
+                    if _refresh_sot_auth_in_profile_record(p_rec, pid, old_name, new_name):
                         self._client.hset(self._profiles_key(dep_cat), p_rec["id"], json.dumps(p_rec))
 
-        matching_deps = self.find_deployments_using_profile(category, old_rec)
+        # Refresh compiled .declaration snapshot on any Deployment referencing this profile UUID
+        probe_rec = old_rec if (old_rec and old_name and old_name != new_name) else new_rec
+        matching_deps = self.find_deployments_using_profile(category, probe_rec)
+        for extra_dep in self.find_deployments_using_profile(category, new_rec):
+            if all(d["id"] != extra_dep["id"] for d in matching_deps):
+                matching_deps.append(extra_dep)
         if not matching_deps:
             return
 
@@ -591,50 +771,76 @@ class RedisStore:
         for dep in matching_deps:
             ui_s = copy.deepcopy(dep.get("ui_state") or {})
             decl = copy.deepcopy(dep.get("declaration") or {})
-            ui_changed = rename_profile_in_ui_state(ui_s, category, subtype, asset_type, old_name, new_name)
-            decl_changed = rename_profile_in_declaration(decl, category, subtype, asset_type, old_name, new_name)
-            if not ui_changed and not decl_changed:
-                continue
+            changed = False
 
-            if ui_s and not dep.get("invalid"):
+            if ui_s:
                 try:
                     uc = dep.get("use_case")
                     if uc == "api_gateway":
-                        decl = build_api_gateway_declaration(ui_s, self)
+                        new_decl = build_api_gateway_declaration(ui_s, self)
                     elif uc == "stream":
-                        decl = build_stream_declaration(ui_s, self)
-                    elif uc == "reverse_proxy":
-                        decl = build_reverse_proxy_declaration(ui_s, self)
+                        new_decl = build_stream_declaration(ui_s, self)
+                    else:
+                        new_decl = build_reverse_proxy_declaration(ui_s, self)
+                    if new_decl != decl:
+                        decl = new_decl
+                        changed = True
                 except Exception:
-                    pass
+                    if old_name and new_name and old_name != new_name:
+                        if rename_profile_in_declaration(decl, category, subtype, asset_type, old_name, new_name):
+                            changed = True
+            elif old_name and new_name and old_name != new_name:
+                if rename_profile_in_declaration(decl, category, subtype, asset_type, old_name, new_name):
+                    changed = True
 
-            prev_dep = copy.deepcopy(dep)
-            dep["ui_state"] = ui_s
-            dep["declaration"] = decl
-            dep["updated_at"] = now
-            _recompute_record_git_sync("deployment", dep, prev_dep)
-            self._client.hset(self._deployments_key(), dep["id"], json.dumps(dep))
+            if changed:
+                dep["declaration"] = decl
+                self._client.hset(self._deployments_key(), dep["id"], json.dumps(dep))
 
     def delete_profile(self, category: str, profile_id: str) -> bool:
         existing = self.get_profile(category, profile_id)
-        if existing:
-            prof_name = existing.get("name", profile_id)
-            for dep in self.find_deployments_using_profile(category, existing):
-                self.mark_deployment_invalid(
-                    dep["id"],
-                    f"Referenced {category} profile '{prof_name}' was deleted.",
-                )
-        return bool(self._client.hdel(self._profiles_key(category), profile_id))
+        pid = existing["id"] if existing else ensure_uuid(profile_id, namespace_tag=f"profile:{category}")
+        return bool(self._client.hdel(self._profiles_key(category), pid))
 
     def find_deployments_using_profile(
         self,
         category: str,
         profile_rec: dict[str, Any],
     ) -> list[dict[str, Any]]:
-        """Return all saved Deployments referencing *profile_rec* via UI state or compiled declaration."""
+        """Return all saved Deployments referencing *profile_rec* via UUID (or transitive SoT/mTLS profile UUID)."""
+        prof_id = str(profile_rec.get("id") or "").strip()
+        prof_name = str(profile_rec.get("name") or "").strip()
+        subtype = str(profile_rec.get("subtype") or "").strip().lower()
+
+        # Collect transitive dependent profiles (e.g. server auth -> WAF/TLS/njs SoT profiles)
+        transitive_profiles: list[tuple[str, dict[str, Any]]] = []
+        if category == "authentication" and subtype == "server" and (prof_id or prof_name):
+            for dep_cat in ("waf", "certificates", "njs"):
+                for p_rec in self.list_profiles(dep_cat):
+                    p_meta = p_rec.get("ui_meta") or {}
+                    if (
+                        (prof_id and p_meta.get("server_auth_id") == prof_id)
+                        or (prof_id and prof_id in (p_meta.get("version_auth_ids") or []))
+                        or (prof_name and _profile_data_references_server_auth(p_rec, prof_name))
+                    ):
+                        transitive_profiles.append((dep_cat, p_rec))
+        elif category == "certificates" and prof_id:
+            for a_rec in self.list_profiles("authentication"):
+                a_meta = a_rec.get("ui_meta") or {}
+                if prof_id in (
+                    a_meta.get("mtls_client_cert_id"),
+                    a_meta.get("mtls_trusted_ca_id"),
+                    a_meta.get("srv_mtls_cert_id"),
+                    a_meta.get("srv_mtls_key_id"),
+                ):
+                    transitive_profiles.append(("authentication", a_rec))
+
         matched: list[dict[str, Any]] = []
         for dep in self.list_deployments():
             if deployment_uses_profile(dep, category, profile_rec):
+                matched.append(dep)
+                continue
+            if any(deployment_uses_profile(dep, t_cat, t_rec) for t_cat, t_rec in transitive_profiles):
                 matched.append(dep)
         return matched
 
@@ -651,7 +857,14 @@ class RedisStore:
         return items
 
     def get_deployment(self, deployment_id: str) -> dict[str, Any] | None:
-        raw = self._client.hget(self._deployments_key(), deployment_id)
+        clean_id = (deployment_id or "").strip()
+        if not clean_id:
+            return None
+        raw = self._client.hget(self._deployments_key(), clean_id)
+        if not raw:
+            alt_id = ensure_uuid(clean_id, namespace_tag="deployment")
+            if alt_id != clean_id:
+                raw = self._client.hget(self._deployments_key(), alt_id)
         return json.loads(raw) if raw else None
 
     def save_deployment(
@@ -666,11 +879,12 @@ class RedisStore:
     ) -> dict[str, Any]:
         if use_case not in DEPLOYMENT_USE_CASES:
             raise ValueError(f"Deployment use_case must be one of {DEPLOYMENT_USE_CASES}.")
-        did = (deployment_id or "").strip() or str(uuid.uuid4())
+        did = ensure_uuid(deployment_id, namespace_tag="deployment")
         existing = self.get_deployment(did)
         now = utc_now_iso()
         clean_ui_state = copy.deepcopy(ui_state) if ui_state else {}
         if clean_ui_state:
+            normalize_deployment_ui_state_to_uuids(clean_ui_state, self)
             clean_ui_state["deployment_id"] = did
         record = {
             "id": did,
@@ -679,8 +893,6 @@ class RedisStore:
             "use_case": use_case,
             "declaration": declaration,
             "ui_state": clean_ui_state,
-            "invalid": False,
-            "invalid_reasons": [],
             "created_at": existing["created_at"] if existing else now,
             "updated_at": now,
         }
@@ -692,42 +904,15 @@ class RedisStore:
             github_configured=self.has_github_profiles(),
         )
         self._client.hset(self._deployments_key(), did, json.dumps(record))
-        if existing and existing.get("name") != record["name"]:
-            for comp in self.find_compositions_using_deployment(did):
-                prev_comp = copy.deepcopy(comp)
-                comp["deployment_name"] = record["name"]
-                comp["updated_at"] = now
-                _recompute_record_git_sync("composition", comp, prev_comp)
-                self._client.hset(self._compositions_key(), comp["id"], json.dumps(comp))
         return record
-
-    def mark_deployment_invalid(self, deployment_id: str, reason: str) -> dict[str, Any] | None:
-        """Flag an existing Deployment as invalid in Redis with a descriptive reason."""
-        rec = self.get_deployment(deployment_id)
-        if not rec:
-            return None
-        reasons = list(rec.get("invalid_reasons") or [])
-        if reason and reason not in reasons:
-            reasons.append(reason)
-        rec["invalid"] = True
-        rec["invalid_reasons"] = reasons
-        rec["updated_at"] = utc_now_iso()
-        self._client.hset(self._deployments_key(), deployment_id, json.dumps(rec))
-        return rec
 
     def delete_deployment(self, deployment_id: str) -> bool:
         existing = self.get_deployment(deployment_id)
-        if existing:
-            dep_name = existing.get("name", deployment_id)
-            for comp in self.find_compositions_using_deployment(deployment_id):
-                self.mark_composition_invalid(
-                    comp["id"],
-                    f"Referenced Deployment '{dep_name}' was deleted.",
-                )
-        return bool(self._client.hdel(self._deployments_key(), deployment_id))
+        did = existing["id"] if existing else ensure_uuid(deployment_id, namespace_tag="deployment")
+        return bool(self._client.hdel(self._deployments_key(), did))
 
     # ------------------------------------------------------------------
-    # Saved Composers (.output + .declaration pairs)
+    # Saved Composers (Output UUID + Deployment UUID + License UUID)
     # ------------------------------------------------------------------
 
     def list_compositions(self) -> list[dict[str, Any]]:
@@ -737,7 +922,14 @@ class RedisStore:
         return items
 
     def get_composition(self, composition_id: str) -> dict[str, Any] | None:
-        raw = self._client.hget(self._compositions_key(), composition_id)
+        clean_id = (composition_id or "").strip()
+        if not clean_id:
+            return None
+        raw = self._client.hget(self._compositions_key(), clean_id)
+        if not raw:
+            alt_id = ensure_uuid(clean_id, namespace_tag="composition")
+            if alt_id != clean_id:
+                raw = self._client.hget(self._compositions_key(), alt_id)
         return json.loads(raw) if raw else None
 
     def save_composition(
@@ -748,6 +940,7 @@ class RedisStore:
         description: str = "",
         dapi_url: str = "",
         config_uid: str = "",
+        license_id: str | None = None,
         license_name: str | None = None,
         composition_id: str | None = None,
         git_sync: dict[str, Any] | None = None,
@@ -755,42 +948,56 @@ class RedisStore:
         clean_name = name.strip()
         if not clean_name:
             raise ValueError("Composer name is required.")
-        cid = (composition_id or "").strip() or str(uuid.uuid4())
+        cid = ensure_uuid(composition_id, namespace_tag="composition")
         existing = self.get_composition(cid)
         now = utc_now_iso()
-        oid_clean = output_id.strip()
-        did_clean = deployment_id.strip()
-        out_rec = self.get_output(oid_clean) if oid_clean else None
-        dep_rec = self.get_deployment(did_clean) if did_clean else None
 
-        if license_name is None:
-            resolved_lic_name = str((existing or {}).get("license_name") or "").strip()
+        oid_raw = (output_id or "").strip()
+        out_rec = self.get_output(oid_raw) if oid_raw else None
+        oid_clean = out_rec["id"] if out_rec else (ensure_uuid(oid_raw, namespace_tag="output") if oid_raw else "")
+
+        did_raw = (deployment_id or "").strip()
+        dep_rec = self.get_deployment(did_raw) if did_raw else None
+        did_clean = dep_rec["id"] if dep_rec else (ensure_uuid(did_raw, namespace_tag="deployment") if did_raw else "")
+
+        lic_rec: dict[str, Any] | None = None
+        missing_lic_label = ""
+        if license_id is not None:
+            raw_lic = license_id.strip()
+            if raw_lic:
+                lic_rec = self.get_license(raw_lic)
+                if lic_rec is None and not is_valid_uuid(raw_lic):
+                    lic_rec = self.find_license_by_name(raw_lic)
+                resolved_lic_id = lic_rec["id"] if lic_rec else ensure_uuid(raw_lic, namespace_tag="license")
+                missing_lic_label = raw_lic
+            else:
+                resolved_lic_id = ""
+        elif license_name is not None:
+            raw_lic_name = license_name.strip()
+            if raw_lic_name:
+                lic_rec = self.find_license_by_name(raw_lic_name) or self.get_license(raw_lic_name)
+                resolved_lic_id = lic_rec["id"] if lic_rec else ensure_uuid(raw_lic_name, namespace_tag="license")
+                missing_lic_label = raw_lic_name
+            else:
+                resolved_lic_id = ""
         else:
-            resolved_lic_name = license_name.strip()
+            resolved_lic_id = str((existing or {}).get("license_id") or "").strip()
+            if resolved_lic_id:
+                lic_rec = self.get_license(resolved_lic_id)
+                missing_lic_label = resolved_lic_id
 
-        lic_rec = self.find_license_by_name(resolved_lic_name) if resolved_lic_name else None
-        if resolved_lic_name and lic_rec is None and git_sync is None:
-            raise ValueError(f"NGINX License '{resolved_lic_name}' not found in Redis.")
-
-        invalid_flag = False
-        invalid_reasons: list[str] = []
-        if resolved_lic_name and lic_rec is None:
-            invalid_flag = True
-            invalid_reasons.append(f"Referenced NGINX License '{resolved_lic_name}' does not exist in local Redis.")
+        if resolved_lic_id and lic_rec is None and git_sync is None:
+            raise ValueError(f"NGINX License '{missing_lic_label or resolved_lic_id}' not found in Redis.")
 
         record = {
             "id": cid,
             "name": clean_name,
             "description": description.strip(),
             "output_id": oid_clean,
-            "output_name": out_rec["name"] if out_rec else str((existing or {}).get("output_name") or ""),
             "deployment_id": did_clean,
-            "deployment_name": dep_rec["name"] if dep_rec else str((existing or {}).get("deployment_name") or ""),
-            "license_name": resolved_lic_name,
+            "license_id": resolved_lic_id,
             "dapi_url": dapi_url.strip(),
             "config_uid": config_uid.strip(),
-            "invalid": invalid_flag,
-            "invalid_reasons": invalid_reasons,
             "created_at": existing["created_at"] if existing else now,
             "updated_at": now,
         }
@@ -804,43 +1011,10 @@ class RedisStore:
         self._client.hset(self._compositions_key(), cid, json.dumps(record))
         return record
 
-    def mark_composition_invalid(self, composition_id: str, reason: str) -> dict[str, Any] | None:
-        """Flag an existing Full Composer entry as invalid in Redis with a descriptive reason."""
-        rec = self.get_composition(composition_id)
-        if not rec:
-            return None
-        reasons = list(rec.get("invalid_reasons") or [])
-        if reason and reason not in reasons:
-            reasons.append(reason)
-        rec["invalid"] = True
-        rec["invalid_reasons"] = reasons
-        rec["updated_at"] = utc_now_iso()
-        self._client.hset(self._compositions_key(), composition_id, json.dumps(rec))
-        return rec
-
-    def find_compositions_using_deployment(self, deployment_id: str) -> list[dict[str, Any]]:
-        """Return all Full Composer entries referencing *deployment_id*."""
-        target = (deployment_id or "").strip()
-        if not target:
-            return []
-        return [c for c in self.list_compositions() if c.get("deployment_id") == target]
-
-    def find_compositions_using_output(self, output_id: str) -> list[dict[str, Any]]:
-        """Return all Full Composer entries referencing *output_id*."""
-        target = (output_id or "").strip()
-        if not target:
-            return []
-        return [c for c in self.list_compositions() if c.get("output_id") == target]
-
-    def find_compositions_using_license(self, license_name: str) -> list[dict[str, Any]]:
-        """Return all Full Composer entries referencing *license_name*."""
-        target = (license_name or "").strip()
-        if not target:
-            return []
-        return [c for c in self.list_compositions() if str(c.get("license_name") or "").strip() == target]
-
     def delete_composition(self, composition_id: str) -> bool:
-        return bool(self._client.hdel(self._compositions_key(), composition_id))
+        existing = self.get_composition(composition_id)
+        cid = existing["id"] if existing else ensure_uuid(composition_id, namespace_tag="composition")
+        return bool(self._client.hdel(self._compositions_key(), cid))
 
     # ------------------------------------------------------------------
     # NGINX Licenses (.output.license — Strictly Redis-Only, Never GitHub)
@@ -853,7 +1027,14 @@ class RedisStore:
         return items
 
     def get_license(self, license_id: str) -> dict[str, Any] | None:
-        raw = self._client.hget(self._licenses_key(), license_id)
+        clean_id = (license_id or "").strip()
+        if not clean_id:
+            return None
+        raw = self._client.hget(self._licenses_key(), clean_id)
+        if not raw:
+            alt_id = ensure_uuid(clean_id, namespace_tag="license")
+            if alt_id != clean_id:
+                raw = self._client.hget(self._licenses_key(), alt_id)
         return json.loads(raw) if raw else None
 
     def find_license_by_name(self, license_name: str) -> dict[str, Any] | None:
@@ -864,6 +1045,13 @@ class RedisStore:
             if item.get("name") == target:
                 return item
         return None
+
+    def resolve_license(self, ref: str) -> dict[str, Any] | None:
+        """Resolve an NGINX License reference by UUID first, falling back to name."""
+        clean_ref = (ref or "").strip()
+        if not clean_ref:
+            return None
+        return self.get_license(clean_ref) or self.find_license_by_name(clean_ref)
 
     def save_license(
         self,
@@ -876,7 +1064,7 @@ class RedisStore:
         clean_name = (name or "").strip()
         if not clean_name:
             raise ValueError("License name is required.")
-        lid = (license_id or "").strip() or str(uuid.uuid4())
+        lid = ensure_uuid(license_id, namespace_tag="license")
         existing = self.get_license(lid)
 
         for other in self.list_licenses():
@@ -895,48 +1083,12 @@ class RedisStore:
             "updated_at": now,
         }
         self._client.hset(self._licenses_key(), lid, json.dumps(record))
-
-        # Cascade license name rename to referencing Full Composers
-        if existing and existing.get("name") and existing["name"] != clean_name:
-            old_name = existing["name"]
-            for comp in self.find_compositions_using_license(old_name):
-                prev_comp = copy.deepcopy(comp)
-                comp["license_name"] = clean_name
-                comp["updated_at"] = now
-                _recompute_record_git_sync("composition", comp, prev_comp)
-                self._client.hset(self._compositions_key(), comp["id"], json.dumps(comp))
-
-        # Clear missing-license invalidation on Full Composers that already reference clean_name
-        for comp in self.find_compositions_using_license(clean_name):
-            if comp.get("invalid"):
-                remaining = [
-                    r
-                    for r in (comp.get("invalid_reasons") or [])
-                    if f"NGINX License '{clean_name}'" not in str(r)
-                ]
-                out_ok = bool(comp.get("output_id") and self.get_output(comp["output_id"]))
-                dep_rec = self.get_deployment(comp["deployment_id"]) if comp.get("deployment_id") else None
-                dep_ok = bool(dep_rec and not dep_rec.get("invalid"))
-                if not remaining and out_ok and dep_ok:
-                    comp["invalid"] = False
-                    comp["invalid_reasons"] = []
-                    self._client.hset(self._compositions_key(), comp["id"], json.dumps(comp))
-                elif len(remaining) != len(comp.get("invalid_reasons") or []):
-                    comp["invalid_reasons"] = remaining
-                    self._client.hset(self._compositions_key(), comp["id"], json.dumps(comp))
-
         return record
 
     def delete_license(self, license_id: str) -> bool:
         existing = self.get_license(license_id)
-        if existing:
-            lic_name = existing.get("name", license_id)
-            for comp in self.find_compositions_using_license(lic_name):
-                self.mark_composition_invalid(
-                    comp["id"],
-                    f"Referenced NGINX License '{lic_name}' was deleted.",
-                )
-        return bool(self._client.hdel(self._licenses_key(), license_id))
+        lid = existing["id"] if existing else ensure_uuid(license_id, namespace_tag="license")
+        return bool(self._client.hdel(self._licenses_key(), lid))
 
     # ------------------------------------------------------------------
     # Source of Truth: GitHub Repository Profiles
@@ -959,7 +1111,14 @@ class RedisStore:
         return items
 
     def get_github_profile(self, profile_id: str, mask_secrets: bool = False) -> dict[str, Any] | None:
-        raw = self._client.hget(self._github_profiles_key(), profile_id)
+        clean_id = (profile_id or "").strip()
+        if not clean_id:
+            return None
+        raw = self._client.hget(self._github_profiles_key(), clean_id)
+        if not raw:
+            alt_id = ensure_uuid(clean_id, namespace_tag="github_profile")
+            if alt_id != clean_id:
+                raw = self._client.hget(self._github_profiles_key(), alt_id)
         if not raw:
             return None
         return self._sanitize_github_record(json.loads(raw), mask_secrets)
@@ -1001,7 +1160,7 @@ class RedisStore:
             clean_repo = clean_repo[len(clean_org) + 1 :].strip("/")
         if clean_repo.endswith(".git"):
             clean_repo = clean_repo[:-4]
-        gid = (profile_id or "").strip() or str(uuid.uuid4())
+        gid = ensure_uuid(profile_id, namespace_tag="github_profile")
         existing = self.get_github_profile(gid, mask_secrets=False)
 
         for other in self.list_github_profiles(mask_secrets=False):
@@ -1076,11 +1235,13 @@ class RedisStore:
         if branch is not None and branch.strip():
             rec["branch"] = branch.strip()
         rec["updated_at"] = utc_now_iso()
-        self._client.hset(self._github_profiles_key(), profile_id, json.dumps(rec))
+        self._client.hset(self._github_profiles_key(), rec["id"], json.dumps(rec))
         return rec
 
     def delete_github_profile(self, profile_id: str) -> bool:
-        return bool(self._client.hdel(self._github_profiles_key(), profile_id))
+        existing = self.get_github_profile(profile_id, mask_secrets=False)
+        gid = existing["id"] if existing else ensure_uuid(profile_id, namespace_tag="github_profile")
+        return bool(self._client.hdel(self._github_profiles_key(), gid))
 
 
 def resolve_output_submission_timeout(out_rec: dict[str, Any] | None, default: float = 120.0) -> float:
@@ -1103,18 +1264,168 @@ def resolve_output_submission_timeout(out_rec: dict[str, Any] | None, default: f
     return max(1.0, parsed)
 
 
+def normalize_deployment_ui_state_to_uuids(ui_s: dict[str, Any], store: RedisStore) -> dict[str, Any]:
+    """Normalize every profile reference in *ui_s* in-place to the referenced profile's canonical UUID."""
+    if not ui_s:
+        return ui_s
+
+    def _norm(category: str, val: Any, subtype: str | None = None) -> str:
+        raw = str(val or "").strip()
+        if not raw:
+            return ""
+        rec = store.resolve_profile(category, raw, subtype=subtype)
+        if rec:
+            return str(rec["id"])
+        return raw
+
+    def _norm_list(category: str, items: Any, subtype: str | None = None) -> list[str]:
+        if not isinstance(items, list):
+            return []
+        return [_norm(category, it, subtype=subtype) for it in items if str(it or "").strip()]
+
+    http_servers = ui_s.get("http_servers") or []
+    l4_servers = (ui_s.get("layer4_servers") or []) + (ui_s.get("servers") or [])
+    l4_upstreams = (ui_s.get("layer4_upstreams") or []) + (ui_s.get("upstreams") or [])
+
+    # Resolvers
+    if ui_s.get("resolver_profile"):
+        ui_s["resolver_profile"] = _norm("resolvers", ui_s.get("resolver_profile"))
+    for u in (ui_s.get("http_upstreams") or []) + l4_upstreams:
+        if isinstance(u, dict) and u.get("resolver"):
+            u["resolver"] = _norm("resolvers", u.get("resolver"))
+    for s in http_servers + l4_servers:
+        if isinstance(s, dict) and s.get("resolver"):
+            s["resolver"] = _norm("resolvers", s.get("resolver"))
+
+    # Server Authentication
+    if ui_s.get("openapi_server_auth_profile"):
+        ui_s["openapi_server_auth_profile"] = _norm(
+            "authentication", ui_s.get("openapi_server_auth_profile"), subtype="server"
+        )
+    for s in http_servers:
+        for loc in s.get("locations") or []:
+            if isinstance(loc, dict) and loc.get("server_auth_profile"):
+                loc["server_auth_profile"] = _norm(
+                    "authentication", loc.get("server_auth_profile"), subtype="server"
+                )
+    for it in l4_upstreams + l4_servers:
+        if isinstance(it, dict) and it.get("snippet_server_auth"):
+            it["snippet_server_auth"] = _norm(
+                "authentication", it.get("snippet_server_auth"), subtype="server"
+            )
+
+    # Client Authentication & Listener TLS / mTLS
+    auth_top = ui_s.get("authentication")
+    if isinstance(auth_top, dict) and "client_profiles" in auth_top:
+        auth_top["client_profiles"] = _norm_list("authentication", auth_top.get("client_profiles"), subtype="!server")
+    for s in http_servers:
+        if isinstance(s, dict) and "client_auth_profiles" in s:
+            s["client_auth_profiles"] = _norm_list("authentication", s.get("client_auth_profiles"), subtype="!server")
+        for loc in s.get("locations") or []:
+            if isinstance(loc, dict) and "client_auth_profiles" in loc:
+                loc["client_auth_profiles"] = _norm_list(
+                    "authentication", loc.get("client_auth_profiles"), subtype="!server"
+                )
+
+    for lb in [
+        ui_s.get("listen"),
+        *(s.get("listen") for s in http_servers if isinstance(s, dict)),
+        *(ls.get("listen") for ls in l4_servers if isinstance(ls, dict)),
+    ]:
+        if isinstance(lb, dict):
+            if lb.get("certificate"):
+                lb["certificate"] = _norm("certificates", lb.get("certificate"), subtype="certificate")
+            if lb.get("key"):
+                lb["key"] = _norm("certificates", lb.get("key"), subtype="key")
+            if lb.get("mtls_profile"):
+                lb["mtls_profile"] = _norm("authentication", lb.get("mtls_profile"), subtype="mtls")
+
+    # Authorization
+    for r in ui_s.get("authorization_rules") or []:
+        if isinstance(r, dict) and r.get("profile"):
+            r["profile"] = _norm("authorization", r.get("profile"))
+    for s in http_servers:
+        if isinstance(s, dict) and s.get("authorization_profile"):
+            s["authorization_profile"] = _norm("authorization", s.get("authorization_profile"))
+        for loc in s.get("locations") or []:
+            if isinstance(loc, dict) and loc.get("authorization_profile"):
+                loc["authorization_profile"] = _norm("authorization", loc.get("authorization_profile"))
+
+    # Rate Limit
+    for r in ui_s.get("rate_limit_rules") or []:
+        if isinstance(r, dict) and r.get("profile"):
+            r["profile"] = _norm("rate_limit", r.get("profile"))
+    for s in http_servers:
+        for loc in s.get("locations") or []:
+            if isinstance(loc, dict) and loc.get("rate_limit_profile"):
+                loc["rate_limit_profile"] = _norm("rate_limit", loc.get("rate_limit_profile"))
+
+    # WAF Policies & WAF Log Profiles
+    for w in [
+        ui_s.get("server_waf"),
+        ui_s.get("location_waf"),
+        *(s.get("waf") for s in http_servers if isinstance(s, dict)),
+        *(loc.get("waf") for s in http_servers for loc in (s.get("locations") or []) if isinstance(loc, dict)),
+    ]:
+        if isinstance(w, dict):
+            if w.get("policy"):
+                w["policy"] = _norm("waf", w.get("policy"), subtype="policy")
+            if w.get("log_profile_name"):
+                w["log_profile_name"] = _norm("waf", w.get("log_profile_name"), subtype="log_profile")
+
+    # Cache
+    for r in ui_s.get("cache_rules") or []:
+        if isinstance(r, dict) and r.get("profile"):
+            r["profile"] = _norm("cache", r.get("profile"))
+    for s in http_servers:
+        for loc in s.get("locations") or []:
+            if isinstance(loc, dict) and loc.get("cache_profile"):
+                loc["cache_profile"] = _norm("cache", loc.get("cache_profile"))
+
+    # Logging
+    for fk in ("server_log_profile", "apigw_log_profile"):
+        if ui_s.get(fk):
+            ui_s[fk] = _norm("logging", ui_s.get(fk), subtype="http")
+    for s in http_servers:
+        if isinstance(s, dict) and s.get("log_profile"):
+            s["log_profile"] = _norm("logging", s.get("log_profile"), subtype="http")
+        for loc in s.get("locations") or []:
+            if isinstance(loc, dict) and loc.get("log_profile"):
+                loc["log_profile"] = _norm("logging", loc.get("log_profile"), subtype="http")
+    for ls in l4_servers:
+        if isinstance(ls, dict) and ls.get("log_profile"):
+            ls["log_profile"] = _norm("logging", ls.get("log_profile"), subtype="stream")
+
+    # NGINX JavaScript (njs)
+    for hl in [
+        ui_s.get("http_njs"),
+        ui_s.get("server_njs"),
+        ui_s.get("location_njs"),
+        *(s.get("njs") for s in http_servers if isinstance(s, dict)),
+        *(loc.get("njs") for s in http_servers for loc in (s.get("locations") or []) if isinstance(loc, dict)),
+    ]:
+        for h in hl or []:
+            if isinstance(h, dict) and h.get("profile"):
+                h["profile"] = _norm("njs", h.get("profile"))
+
+    return ui_s
+
+
 def deployment_uses_profile(
     dep: dict[str, Any],
     category: str,
     profile_rec: dict[str, Any],
 ) -> bool:
-    """Return True if *dep* references *profile_rec* in its UI state or compiled ``.declaration``."""
+    """Return True if *dep* references *profile_rec* by UUID in UI state (or by name when UI state is absent)."""
+    prof_id = str(profile_rec.get("id") or "").strip()
     prof_name = str(profile_rec.get("name") or "").strip()
-    if not prof_name:
+    tokens = {t for t in (prof_id, prof_name) if t}
+    if not tokens:
         return False
     subtype = str(profile_rec.get("subtype") or "").strip().lower()
     data = profile_rec.get("data") or {}
     ui_s = dep.get("ui_state") or {}
+    has_ui_s = bool(ui_s)
     decl = dep.get("declaration") or {}
     http_d = decl.get("http") or {}
     l4_d = decl.get("layer4") or {}
@@ -1123,77 +1434,87 @@ def deployment_uses_profile(
     l4_upstreams = ui_s.get("layer4_upstreams") or ui_s.get("upstreams") or []
 
     if category == "resolvers":
-        if ui_s.get("resolver_profile") == prof_name:
+        if ui_s.get("resolver_profile") in tokens:
             return True
-        if any(u.get("resolver") == prof_name for u in (ui_s.get("http_upstreams") or []) + l4_upstreams):
+        if any(u.get("resolver") in tokens for u in (ui_s.get("http_upstreams") or []) + l4_upstreams):
             return True
-        if any(s.get("resolver") == prof_name for s in http_servers + l4_servers):
+        if any(s.get("resolver") in tokens for s in http_servers + l4_servers):
             return True
-        if http_d.get("resolver") == prof_name:
-            return True
-        return any(r.get("name") == prof_name for r in (decl.get("resolvers") or []))
+        if not has_ui_s and prof_name:
+            if http_d.get("resolver") == prof_name:
+                return True
+            return any(r.get("name") == prof_name for r in (decl.get("resolvers") or []))
+        return False
 
     if category == "authentication":
         if subtype == "server":
-            if ui_s.get("openapi_source_type") == "url" and ui_s.get("openapi_server_auth_profile") == prof_name:
+            if ui_s.get("openapi_source_type") == "url" and ui_s.get("openapi_server_auth_profile") in tokens:
                 return True
             if any(
-                loc.get("server_auth_profile") == prof_name
+                loc.get("server_auth_profile") in tokens
                 for s in http_servers
                 for loc in (s.get("locations") or [])
             ):
                 return True
             if any(
-                it.get("snippet_mode") == "url" and it.get("snippet_server_auth") == prof_name
+                it.get("snippet_mode") == "url" and it.get("snippet_server_auth") in tokens
                 for it in l4_upstreams + l4_servers
             ):
                 return True
-            srv_auths = ((decl.get("authentication") or {}).get("server") or []) + (
-                ((l4_d.get("authentication") or {}).get("server") or [])
-            )
-            return any(a.get("name") == prof_name for a in srv_auths)
+            if not has_ui_s and prof_name:
+                srv_auths = ((decl.get("authentication") or {}).get("server") or []) + (
+                    ((l4_d.get("authentication") or {}).get("server") or [])
+                )
+                return any(a.get("name") == prof_name for a in srv_auths)
+            return False
 
         # Client authentication (JWT, mTLS, OIDC)
-        if prof_name in ((ui_s.get("authentication") or {}).get("client_profiles") or []):
+        if any(v in tokens for v in ((ui_s.get("authentication") or {}).get("client_profiles") or [])):
             return True
         listen_top = ui_s.get("listen") or {}
-        if listen_top.get("tls_enabled") and listen_top.get("mtls_profile") == prof_name:
+        if listen_top.get("tls_enabled") and listen_top.get("mtls_profile") in tokens:
             return True
         for s in http_servers:
-            if prof_name in (s.get("client_auth_profiles") or []):
+            if any(v in tokens for v in (s.get("client_auth_profiles") or [])):
                 return True
             sl = s.get("listen") or {}
-            if sl.get("tls_enabled") and sl.get("mtls_profile") == prof_name:
+            if sl.get("tls_enabled") and sl.get("mtls_profile") in tokens:
                 return True
             for loc in s.get("locations") or []:
-                if prof_name in (loc.get("client_auth_profiles") or []):
+                if any(v in tokens for v in (loc.get("client_auth_profiles") or [])):
                     return True
         for ls in l4_servers:
             ll = ls.get("listen") or {}
-            if ll.get("tls_enabled") and ll.get("mtls_profile") == prof_name:
+            if ll.get("tls_enabled") and ll.get("mtls_profile") in tokens:
                 return True
-        return any(a.get("name") == prof_name for a in ((decl.get("authentication") or {}).get("client") or []))
+        if not has_ui_s and prof_name:
+            return any(a.get("name") == prof_name for a in ((decl.get("authentication") or {}).get("client") or []))
+        return False
 
     if category == "authorization":
-        if any(r.get("profile") == prof_name for r in (ui_s.get("authorization_rules") or [])):
+        if any(r.get("profile") in tokens for r in (ui_s.get("authorization_rules") or [])):
             return True
         for s in http_servers:
-            if s.get("authorization_profile") == prof_name:
+            if s.get("authorization_profile") in tokens:
                 return True
-            if any(loc.get("authorization_profile") == prof_name for loc in (s.get("locations") or [])):
+            if any(loc.get("authorization_profile") in tokens for loc in (s.get("locations") or [])):
                 return True
-        return any(a.get("name") == prof_name for a in (decl.get("authorization") or []))
+        if not has_ui_s and prof_name:
+            return any(a.get("name") == prof_name for a in (decl.get("authorization") or []))
+        return False
 
     if category == "rate_limit":
-        if any(r.get("profile") == prof_name for r in (ui_s.get("rate_limit_rules") or [])):
+        if any(r.get("profile") in tokens for r in (ui_s.get("rate_limit_rules") or [])):
             return True
         if any(
-            loc.get("rate_limit_profile") == prof_name
+            loc.get("rate_limit_profile") in tokens
             for s in http_servers
             for loc in (s.get("locations") or [])
         ):
             return True
-        return any(r.get("name") == prof_name for r in (http_d.get("rate_limit") or []))
+        if not has_ui_s and prof_name:
+            return any(r.get("name") == prof_name for r in (http_d.get("rate_limit") or []))
+        return False
 
     if category == "waf":
         waf_blocks = [
@@ -1207,62 +1528,72 @@ def deployment_uses_profile(
                 isinstance(w, dict)
                 and w.get("enabled")
                 and w.get("log_enabled")
-                and w.get("log_profile_name") == prof_name
+                and w.get("log_profile_name") in tokens
                 for w in waf_blocks
             ):
                 return True
-            return any(
-                (lp.get("app_protect") or {}).get("name") == prof_name
-                for lp in (http_d.get("log_profiles") or [])
-            )
-        if any(isinstance(w, dict) and w.get("enabled") and w.get("policy") == prof_name for w in waf_blocks):
+            if not has_ui_s and prof_name:
+                return any(
+                    (lp.get("app_protect") or {}).get("name") == prof_name
+                    for lp in (http_d.get("log_profiles") or [])
+                )
+            return False
+        if any(isinstance(w, dict) and w.get("enabled") and w.get("policy") in tokens for w in waf_blocks):
             return True
-        return any(p.get("name") == prof_name for p in (http_d.get("policies") or []))
+        if not has_ui_s and prof_name:
+            return any(p.get("name") == prof_name for p in (http_d.get("policies") or []))
+        return False
 
     if category == "certificates":
         asset_type = str(data.get("type") or subtype or "certificate").strip().lower()
         field_key = "key" if asset_type == "key" else "certificate"
         listen_top = ui_s.get("listen") or {}
-        if listen_top.get("tls_enabled") and listen_top.get(field_key) == prof_name:
+        if listen_top.get("tls_enabled") and listen_top.get(field_key) in tokens:
             return True
         for s in http_servers:
             sl = s.get("listen") or {}
-            if sl.get("tls_enabled") and sl.get(field_key) == prof_name:
+            if sl.get("tls_enabled") and sl.get(field_key) in tokens:
                 return True
         for ls in l4_servers:
             ll = ls.get("listen") or {}
-            if ll.get("tls_enabled") and ll.get("protocol", "tcp") == "tcp" and ll.get(field_key) == prof_name:
+            if ll.get("tls_enabled") and ll.get("protocol", "tcp") == "tcp" and ll.get(field_key) in tokens:
                 return True
-        return any(
-            c.get("name") == prof_name and str(c.get("type") or asset_type).lower() == asset_type
-            for c in (decl.get("certificates") or [])
-        )
+        if not has_ui_s and prof_name:
+            return any(
+                c.get("name") == prof_name and str(c.get("type") or asset_type).lower() == asset_type
+                for c in (decl.get("certificates") or [])
+            )
+        return False
 
     if category == "cache":
-        if any(r.get("profile") == prof_name for r in (ui_s.get("cache_rules") or [])):
+        if any(r.get("profile") in tokens for r in (ui_s.get("cache_rules") or [])):
             return True
         if any(
-            loc.get("cache_profile") == prof_name
+            loc.get("cache_profile") in tokens
             for s in http_servers
             for loc in (s.get("locations") or [])
         ):
             return True
-        return any(c.get("name") == prof_name for c in (http_d.get("cache") or []))
+        if not has_ui_s and prof_name:
+            return any(c.get("name") == prof_name for c in (http_d.get("cache") or []))
+        return False
 
     if category == "logging":
         if subtype == "stream":
-            return any(ls.get("log_profile") == prof_name for ls in l4_servers)
-        if ui_s.get("server_log_profile") == prof_name or ui_s.get("apigw_log_profile") == prof_name:
+            return any(ls.get("log_profile") in tokens for ls in l4_servers)
+        if ui_s.get("server_log_profile") in tokens or ui_s.get("apigw_log_profile") in tokens:
             return True
         for s in http_servers:
-            if s.get("log_profile") == prof_name:
+            if s.get("log_profile") in tokens:
                 return True
-            if any(loc.get("log_profile") == prof_name for loc in (s.get("locations") or [])):
+            if any(loc.get("log_profile") in tokens for loc in (s.get("locations") or [])):
                 return True
         return False
 
     if category == "njs":
-        norm_njs = prof_name.replace(" ", "_")
+        njs_tokens = set(tokens)
+        if prof_name:
+            njs_tokens.add(prof_name.replace(" ", "_"))
         hook_lists = [
             ui_s.get("http_njs") or [],
             ui_s.get("server_njs") or [],
@@ -1271,39 +1602,76 @@ def deployment_uses_profile(
             *(loc.get("njs") or [] for s in http_servers for loc in (s.get("locations") or [])),
         ]
         if any(
-            isinstance(h, dict) and str(h.get("profile") or "").strip() in (prof_name, norm_njs)
+            isinstance(h, dict) and str(h.get("profile") or "").strip() in njs_tokens
             for hl in hook_lists
             for h in hl
         ):
             return True
-        return any(
-            str(p.get("name") or "").strip() in (prof_name, norm_njs)
-            for p in (http_d.get("njs_profiles") or [])
-        )
+        if not has_ui_s and prof_name:
+            return any(
+                str(p.get("name") or "").strip() in njs_tokens
+                for p in (http_d.get("njs_profiles") or [])
+            )
+        return False
 
     return False
 
 
-def _rename_sot_auth_in_profile_record(rec: dict[str, Any], old_name: str, new_name: str) -> bool:
+def _profile_data_references_server_auth(rec: dict[str, Any], auth_name: str) -> bool:
+    if not auth_name:
+        return False
+    d = rec.get("data") or {}
+    for ver in d.get("versions") or []:
+        if any(ar.get("profile") == auth_name for ar in ((ver.get("contents") or {}).get("authentication") or [])):
+            return True
+    for container in (d.get("contents"), d.get("file")):
+        if isinstance(container, dict):
+            if any(ar.get("profile") == auth_name for ar in (container.get("authentication") or [])):
+                return True
+    return False
+
+
+def _refresh_sot_auth_in_profile_record(
+    rec: dict[str, Any],
+    auth_uuid: str,
+    old_name: str,
+    new_name: str,
+) -> bool:
     changed = False
     d = rec.get("data") or {}
     meta = rec.get("ui_meta") or {}
-    if meta.get("server_auth") == old_name:
-        meta["server_auth"] = new_name
-        changed = True
-    for ver in d.get("versions") or []:
-        for ar in ((ver.get("contents") or {}).get("authentication") or []):
-            if ar.get("profile") == old_name:
-                ar["profile"] = new_name
+    has_uuid_match = bool(auth_uuid and meta.get("server_auth_id") == auth_uuid)
+    ver_auth_ids = meta.get("version_auth_ids") or []
+
+    for idx, ver in enumerate(d.get("versions") or []):
+        ver_contents = ver.get("contents")
+        if not isinstance(ver_contents, dict):
+            continue
+        ver_match = bool(auth_uuid and idx < len(ver_auth_ids) and ver_auth_ids[idx] == auth_uuid)
+        if ver_match and "url" in ver_contents:
+            desired = [{"profile": new_name}]
+            if ver_contents.get("authentication") != desired:
+                ver_contents["authentication"] = desired
                 changed = True
-    for ar in ((d.get("contents") or {}).get("authentication") or []):
-        if ar.get("profile") == old_name:
-            ar["profile"] = new_name
-            changed = True
-    for ar in ((d.get("file") or {}).get("authentication") or []):
-        if ar.get("profile") == old_name:
-            ar["profile"] = new_name
-            changed = True
+        else:
+            for ar in ver_contents.get("authentication") or []:
+                if old_name and ar.get("profile") == old_name:
+                    ar["profile"] = new_name
+                    changed = True
+
+    for container in (d.get("contents"), d.get("file")):
+        if not isinstance(container, dict):
+            continue
+        if has_uuid_match and "url" in container:
+            desired = [{"profile": new_name}]
+            if container.get("authentication") != desired:
+                container["authentication"] = desired
+                changed = True
+        else:
+            for ar in container.get("authentication") or []:
+                if old_name and ar.get("profile") == old_name:
+                    ar["profile"] = new_name
+                    changed = True
     return changed
 
 

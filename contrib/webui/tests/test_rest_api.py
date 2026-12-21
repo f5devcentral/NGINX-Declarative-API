@@ -317,7 +317,7 @@ def test_njs_cli_check_rest_endpoints(fake_store: RedisStore, tmp_path: Path) ->
     assert "00000 FUNCTION" in c_body["stdout"]
 
 
-def test_delete_referenced_profile_and_deployment_marks_dependents_invalid(api_client: TestClient) -> None:
+def test_delete_referenced_objects_has_no_invalid_management_fields(api_client: TestClient) -> None:
     out_id = api_client.post(
         "/api/v1/outputs",
         json={
@@ -335,7 +335,7 @@ def test_delete_referenced_profile_and_deployment_marks_dependents_invalid(api_c
 
     agw_state = default_apigw_state()
     agw_state["rate_limit_rules"] = [
-        {"profile": "rl_shared", "httpcode": 429, "burst": 5, "delay": 0, "enforce_on_paths": False, "paths": []}
+        {"profile": rl_id, "httpcode": 429, "burst": 5, "delay": 0, "enforce_on_paths": False, "paths": []}
     ]
     dep_resp = api_client.post(
         "/api/v1/deployments",
@@ -343,7 +343,8 @@ def test_delete_referenced_profile_and_deployment_marks_dependents_invalid(api_c
     )
     assert dep_resp.status_code == 201
     dep_id = dep_resp.json()["id"]
-    assert dep_resp.json()["invalid"] is False
+    assert "invalid" not in dep_resp.json()
+    assert "invalid_reasons" not in dep_resp.json()
 
     comp_resp = api_client.post(
         "/api/v1/compositions",
@@ -351,40 +352,29 @@ def test_delete_referenced_profile_and_deployment_marks_dependents_invalid(api_c
     )
     assert comp_resp.status_code == 201
     comp_id = comp_resp.json()["id"]
-    assert comp_resp.json()["invalid"] is False
+    assert "invalid" not in comp_resp.json()
+    assert "invalid_reasons" not in comp_resp.json()
 
-    # Deleting rl_shared marks GW Dependent invalid and blocks /declaration until fixed
+    st_counts = api_client.get("/api/v1/status").json()["counts"]
+    assert "deployments_invalid_total" not in st_counts
+    assert "deployments_api_gateway_invalid" not in st_counts
+    assert "compositions_invalid" not in st_counts
+
+    # Deleting rl_shared and GW Dependent leaves zero invalid/invalid_reasons flags anywhere
     assert api_client.delete(f"/api/v1/profiles/rate_limit/{rl_id}").status_code == 200
     dep_after = api_client.get(f"/api/v1/deployments/{dep_id}").json()
-    assert dep_after["invalid"] is True
-    assert any("rl_shared" in r for r in dep_after["invalid_reasons"])
-    assert api_client.get(f"/api/v1/deployments/{dep_id}/declaration").status_code == 422
-    st_counts = api_client.get("/api/v1/status").json()["counts"]
-    assert st_counts["deployments_api_gateway_invalid"] == 1
-    assert st_counts["deployments_invalid_total"] == 1
-    assert st_counts["compositions_invalid"] == 0
+    assert "invalid" not in dep_after
+    assert "invalid_reasons" not in dep_after
 
-    # Updating GW Dependent without the deleted profile clears invalid flag
-    agw_state["rate_limit_rules"] = []
-    repaired = api_client.put(
-        f"/api/v1/deployments/{dep_id}",
-        json={"name": "GW Dependent", "use_case": "api_gateway", "ui_state": agw_state},
-    )
-    assert repaired.status_code == 200
-    assert repaired.json()["invalid"] is False
-    assert repaired.json()["invalid_reasons"] == []
-    assert api_client.get(f"/api/v1/deployments/{dep_id}/declaration").status_code == 200
-    assert api_client.get("/api/v1/status").json()["counts"]["deployments_invalid_total"] == 0
-
-    # Deleting GW Dependent marks Prod Full Composer invalid
     assert api_client.delete(f"/api/v1/deployments/{dep_id}").status_code == 200
     comp_after = api_client.get(f"/api/v1/compositions/{comp_id}").json()
-    assert comp_after["invalid"] is True
-    assert any("GW Dependent" in r for r in comp_after["invalid_reasons"])
-    assert api_client.get("/api/v1/status").json()["counts"]["compositions_invalid"] == 1
+    assert "invalid" not in comp_after
+    assert "invalid_reasons" not in comp_after
 
 
 def test_renaming_profile_and_deployment_cascades_across_references(api_client: TestClient) -> None:
+    import uuid
+
     out_id = api_client.post(
         "/api/v1/outputs",
         json={
@@ -392,45 +382,290 @@ def test_renaming_profile_and_deployment_cascades_across_references(api_client: 
             "output": {"type": "nms", "nms": {"url": "https://nim.example.com", "instancegroup": "ig-casc"}},
         },
     ).json()["id"]
+    assert str(uuid.UUID(out_id)) == out_id
 
     rl_id = api_client.post(
         "/api/v1/profiles/rate_limit",
         json={"data": {"name": "rl_old_name", "key": "$binary_remote_addr", "size": "10m", "rate": "30r/s"}},
     ).json()["id"]
+    assert str(uuid.UUID(rl_id)) == rl_id
 
     agw_s = default_apigw_state()
     agw_s["rate_limit_rules"] = [
-        {"profile": "rl_old_name", "httpcode": 429, "burst": 5, "delay": 0, "enforce_on_paths": False, "paths": []}
+        {"profile": rl_id, "httpcode": 429, "burst": 5, "delay": 0, "enforce_on_paths": False, "paths": []}
     ]
     dep_id = api_client.post(
         "/api/v1/deployments",
         json={"name": "GW Old Name", "use_case": "api_gateway", "ui_state": agw_s},
     ).json()["id"]
+    assert str(uuid.UUID(dep_id)) == dep_id
 
     comp_id = api_client.post(
         "/api/v1/compositions",
         json={"name": "Composer Cascade", "output_id": out_id, "deployment_id": dep_id},
     ).json()["id"]
-    assert api_client.get(f"/api/v1/compositions/{comp_id}").json()["deployment_name"] == "GW Old Name"
+    assert str(uuid.UUID(comp_id)) == comp_id
+    comp_init = api_client.get(f"/api/v1/compositions/{comp_id}").json()
+    assert comp_init["output_id"] == out_id
+    assert comp_init["deployment_id"] == dep_id
+    assert "deployment_name" not in comp_init
+    assert "output_name" not in comp_init
 
-    # 1. Rename profile rl_old_name -> rl_new_name and verify deployment ui_state + declaration cascade
+    # 1. Rename profile rl_old_name -> rl_new_name and verify deployment ui_state keeps rl_id UUID while declaration compiles rl_new_name
     ren_prof = api_client.put(
         f"/api/v1/profiles/rate_limit/{rl_id}",
-        json={"data": {"name": "rl_new_name", "key": "$binary_remote_addr", "size": "10m", "rate": "60r/s"}},
+        json={
+            "description": "Updated rate-limit description",
+            "data": {"name": "rl_new_name", "key": "$binary_remote_addr", "size": "10m", "rate": "60r/s"},
+        },
     )
     assert ren_prof.status_code == 200
     dep_updated = api_client.get(f"/api/v1/deployments/{dep_id}").json()
-    assert dep_updated["ui_state"]["rate_limit_rules"][0]["profile"] == "rl_new_name"
+    assert dep_updated["ui_state"]["rate_limit_rules"][0]["profile"] == rl_id
     assert dep_updated["declaration"]["http"]["rate_limit"][0]["name"] == "rl_new_name"
     assert (
         dep_updated["declaration"]["http"]["servers"][0]["locations"][0]["apigateway"]["rate_limit"][0]["profile"]
         == "rl_new_name"
     )
 
-    # 2. Rename deployment GW Old Name -> GW New Name and verify Full Composer deployment_name cascades
+    # 2. Rename deployment GW Old Name -> GW New Name and Output NIM Cascade Out -> NIM New Name without breaking Full Composer UUID links
     ren_dep = api_client.put(
         f"/api/v1/deployments/{dep_id}",
-        json={"name": "GW New Name", "use_case": "api_gateway", "ui_state": dep_updated["ui_state"]},
+        json={
+            "name": "GW New Name",
+            "description": "Updated deployment description",
+            "use_case": "api_gateway",
+            "ui_state": dep_updated["ui_state"],
+        },
     )
     assert ren_dep.status_code == 200
-    assert api_client.get(f"/api/v1/compositions/{comp_id}").json()["deployment_name"] == "GW New Name"
+    ren_out = api_client.put(
+        f"/api/v1/outputs/{out_id}",
+        json={
+            "name": "NIM New Name",
+            "description": "Updated output description",
+            "output": {"type": "nms", "nms": {"url": "https://nim-v2.example.com", "instancegroup": "ig-casc"}},
+        },
+    )
+    assert ren_out.status_code == 200
+    comp_after = api_client.get(f"/api/v1/compositions/{comp_id}").json()
+    assert comp_after["output_id"] == out_id
+    assert comp_after["deployment_id"] == dep_id
+    full_decl = api_client.get(f"/api/v1/compositions/{comp_id}/declaration").json()
+    assert full_decl["output"]["nms"]["url"] == "https://nim-v2.example.com"
+    assert full_decl["declaration"]["http"]["rate_limit"][0]["name"] == "rl_new_name"
+
+
+def test_universal_uuid_identity_and_rename_description_independence_across_all_six_families(
+    api_client: TestClient,
+) -> None:
+    """Verify every created object across all 6 families receives a valid RFC 4122 UUID, all cross-object
+    references store UUIDs (including profile-to-profile SoT auth, deployment-to-profile, composer-to-output/deployment/license,
+    and git_sync-to-github_profile), and renaming or changing descriptions on any object never breaks dependencies."""
+    import uuid
+
+    from app.license_inspector import build_sample_nginx_license_jwt
+
+    # 1. Source of Truth (GitHub Profile)
+    gh = api_client.post(
+        "/api/v1/github/profiles",
+        json={
+            "name": "GitOps Primary",
+            "description": "Initial GitOps repo",
+            "enabled": False,
+            "organization": "f5-org",
+            "repository": "nginx-repo",
+            "pat": "",
+            "branch": "main",
+        },
+    ).json()
+    gh_id = gh["id"]
+    assert str(uuid.UUID(gh_id)) == gh_id
+
+    # 2. Output Profile
+    out = api_client.post(
+        "/api/v1/outputs",
+        json={
+            "name": "Prod Output v1",
+            "description": "Output desc v1",
+            "output": {"type": "nms", "nms": {"url": "https://nim1.example.com", "instancegroup": "ig1"}},
+        },
+    ).json()
+    out_id = out["id"]
+    assert str(uuid.UUID(out_id)) == out_id
+
+    # 3. NGINX License (Redis-only)
+    sample_jwt = build_sample_nginx_license_jwt(f5_sat=1893456000)
+    lic = api_client.post(
+        "/api/v1/licenses",
+        json={
+            "name": "License v1",
+            "description": "License desc v1",
+            "data": {"endpoint": "product.connect.nginx.com", "token": sample_jwt},
+        },
+    ).json()
+    lic_id = lic["id"]
+    assert str(uuid.UUID(lic_id)) == lic_id
+
+    # 4. Profiles (Server Auth + NJS profile referencing Server Auth by UUID + DNS Resolver)
+    sauth = api_client.post(
+        "/api/v1/profiles/authentication",
+        json={
+            "subtype": "server",
+            "description": "GitOps token v1",
+            "data": {"name": "git_token_v1", "type": "token", "token": {"type": "bearer", "token": "sec-123"}},
+        },
+    ).json()
+    sauth_id = sauth["id"]
+    assert str(uuid.UUID(sauth_id)) == sauth_id
+
+    njs = api_client.post(
+        "/api/v1/profiles/njs",
+        json={
+            "description": "Remote njs v1",
+            "data": {
+                "name": "edge_js_v1",
+                "file": {
+                    "content": "https://gitops.example.com/edge.js",
+                    "authentication": [{"profile": "git_token_v1"}],
+                },
+            },
+        },
+    ).json()
+    njs_id = njs["id"]
+    assert str(uuid.UUID(njs_id)) == njs_id
+    assert njs["ui_meta"]["server_auth_id"] == sauth_id
+
+    dns = api_client.post(
+        "/api/v1/profiles/resolvers",
+        json={
+            "description": "Resolver v1",
+            "data": {"name": "dns_v1", "address": "1.1.1.1", "valid": "10s", "ipv4": True, "ipv6": False, "timeout": "10s"},
+        },
+    ).json()
+    dns_id = dns["id"]
+    assert str(uuid.UUID(dns_id)) == dns_id
+
+    # 5. Deployment referencing DNS + NJS by UUID
+    agw_s = default_apigw_state()
+    agw_s["resolver_profile"] = dns_id
+    agw_s["http_njs"] = [
+        {"profile": njs_id, "function": "onReq", "type": "js_set", "variable": "$edge_v"}
+    ]
+    dep = api_client.post(
+        "/api/v1/deployments",
+        json={
+            "name": "Edge GW v1",
+            "description": "Dep desc v1",
+            "use_case": "api_gateway",
+            "ui_state": agw_s,
+        },
+    ).json()
+    dep_id = dep["id"]
+    assert str(uuid.UUID(dep_id)) == dep_id
+    assert dep["ui_state"]["resolver_profile"] == dns_id
+    assert dep["ui_state"]["http_njs"][0]["profile"] == njs_id
+
+    # 6. Full Composer referencing Output UUID + Deployment UUID + License UUID
+    comp = api_client.post(
+        "/api/v1/compositions",
+        json={
+            "name": "Full Bundle v1",
+            "description": "Comp desc v1",
+            "output_id": out_id,
+            "deployment_id": dep_id,
+            "license_id": lic_id,
+        },
+    ).json()
+    comp_id = comp["id"]
+    assert str(uuid.UUID(comp_id)) == comp_id
+    assert comp["output_id"] == out_id
+    assert comp["deployment_id"] == dep_id
+    assert comp["license_id"] == lic_id
+
+    # Rename & change descriptions on ALL 6 objects -> zero broken dependencies!
+    assert api_client.put(
+        f"/api/v1/github/profiles/{gh_id}",
+        json={
+            "name": "GitOps Renamed",
+            "description": "Updated GitOps desc",
+            "enabled": False,
+            "organization": "f5-org",
+            "repository": "nginx-repo",
+            "pat": "",
+            "branch": "main",
+        },
+    ).status_code == 200
+    assert api_client.put(
+        f"/api/v1/outputs/{out_id}",
+        json={
+            "name": "Prod Output v2",
+            "description": "Output desc v2",
+            "output": {"type": "nms", "nms": {"url": "https://nim2.example.com", "instancegroup": "ig2"}},
+        },
+    ).status_code == 200
+    assert api_client.put(
+        f"/api/v1/licenses/{lic_id}",
+        json={
+            "name": "License v2",
+            "description": "License desc v2",
+            "data": {"endpoint": "product.connect.nginx.com", "token": sample_jwt},
+        },
+    ).status_code == 200
+    assert api_client.put(
+        f"/api/v1/profiles/authentication/{sauth_id}",
+        json={
+            "subtype": "server",
+            "description": "GitOps token v2",
+            "data": {"name": "git_token_v2", "type": "token", "token": {"type": "bearer", "token": "sec-456"}},
+        },
+    ).status_code == 200
+    assert api_client.put(
+        f"/api/v1/profiles/njs/{njs_id}",
+        json={
+            "description": "Remote njs v2",
+            "ui_meta": {"server_auth_id": sauth_id},
+            "data": {"name": "edge_js_v2", "file": {"content": "https://gitops.example.com/edge.js"}},
+        },
+    ).status_code == 200
+    assert api_client.put(
+        f"/api/v1/profiles/resolvers/{dns_id}",
+        json={
+            "description": "Resolver v2",
+            "data": {"name": "dns_v2", "address": "8.8.8.8", "valid": "15s", "ipv4": True, "ipv6": False, "timeout": "10s"},
+        },
+    ).status_code == 200
+    assert api_client.put(
+        f"/api/v1/deployments/{dep_id}",
+        json={
+            "name": "Edge GW v2",
+            "description": "Dep desc v2",
+            "use_case": "api_gateway",
+            "ui_state": agw_s,
+        },
+    ).status_code == 200
+    assert api_client.put(
+        f"/api/v1/compositions/{comp_id}",
+        json={
+            "name": "Full Bundle v2",
+            "description": "Comp desc v2",
+            "output_id": out_id,
+            "deployment_id": dep_id,
+            "license_id": lic_id,
+        },
+    ).status_code == 200
+
+    # Assemble full declaration -> reflects all renamed v5.7 identifiers seamlessly!
+    assembled = api_client.get(f"/api/v1/compositions/{comp_id}/declaration")
+    assert assembled.status_code == 200
+    body = assembled.json()
+    assert body["output"]["nms"]["url"] == "https://nim2.example.com"
+    assert body["output"]["license"]["token"] == sample_jwt
+    assert body["declaration"]["resolvers"][0]["name"] == "dns_v2"
+    assert body["declaration"]["authentication"]["server"][0]["name"] == "git_token_v2"
+    assert body["declaration"]["http"]["njs_profiles"][0]["name"] == "edge_js_v2"
+    assert (
+        body["declaration"]["http"]["njs_profiles"][0]["file"]["authentication"][0]["profile"]
+        == "git_token_v2"
+    )
+    assert body["declaration"]["http"]["njs"][0]["profile"] == "edge_js_v2"

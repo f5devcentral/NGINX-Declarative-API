@@ -177,15 +177,16 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
             user.find(kind=ui.button, content="Save Profile to Redis").click()
             await user.should_see("Update Profile in Redis")
             assert len(fake_store.list_profiles(cat_key)) == 1
-            # Verify compact Saved in Redis row: no ID text, sky-blue type balloon on the left of profile name, and copy/edit/delete icons on same row
+            # Verify compact Available Entries row: selection checkbox, sky-blue type balloon on the left of profile name, and copy/edit/clone/delete icons on same row
             assert not any("ID:" in str(getattr(c, "text", "")) for c in saved_panel.descendants())
             item_row = next(el for el in saved_panel.descendants() if isinstance(el, ui.row) and "nd-saved-item" in el._classes)
-            row_children = list(item_row.default_slot.children)
-            assert len(row_children) == 2
-            left_children = list(row_children[0].default_slot.children)
+            row_children = [c for c in item_row.default_slot.children if not isinstance(c, ui.tooltip)]
+            assert len(row_children) == 3
+            assert isinstance(row_children[0], ui.checkbox) and "nd-entry-select-checkbox" in row_children[0]._classes
+            left_children = list(row_children[1].default_slot.children)
             assert isinstance(left_children[0], ui.badge) and "nd-badge-sky" in left_children[0]._classes
             assert isinstance(left_children[1], ui.label)
-            action_icons = [b._props.get("icon") for b in row_children[1].descendants() if isinstance(b, ui.button)]
+            action_icons = [b._props.get("icon") for b in row_children[2].descendants() if isinstance(b, ui.button)]
             assert action_icons == ["content_copy", "edit", "control_point_duplicate", "delete_outline"]
 
         # Navigate to API Gateway Builder: right side starts empty until Add is clicked
@@ -221,11 +222,14 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
         assert not any(
             s._props.get("label") == "Authentication Profile" for s in user.find(ui.select).elements
         )
+        corp_jwt_rec = fake_store.find_profile_by_name("authentication", "corp_jwt_auth")
+        assert corp_jwt_rec is not None
         user.find(kind=ui.button, content="Attach Authentication Profile").click()
         auth_prof_sel = next(
             s for s in user.find(ui.select).elements if s._props.get("label") == "Authentication Profile"
         )
-        assert auth_prof_sel.value == ["corp_jwt_auth"]
+        assert auth_prof_sel.value == [corp_jwt_rec["id"]]
+        assert auth_prof_sel.options[corp_jwt_rec["id"]] == "corp_jwt_auth"
         auth_row_del_btn = next(
             b for b in auth_prof_sel.parent_slot.parent.descendants()
             if isinstance(b, ui.button) and b._props.get("icon") == "delete_outline"
@@ -238,7 +242,7 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
         auth_prof_sel2 = next(
             s for s in user.find(ui.select).elements if s._props.get("label") == "Authentication Profile"
         )
-        assert auth_prof_sel2.value == ["corp_jwt_auth"]
+        assert auth_prof_sel2.value == [corp_jwt_rec["id"]]
 
         agw_name_inp = next(inp for inp in user.find(ui.input).elements if inp._props.get("label") == "Deployment Name *")
         assert agw_name_inp.value == ""
@@ -355,13 +359,15 @@ async def test_spa_navigation_badges_sot_and_devportal_expansion(fake_store: Red
             if expected_label:
                 await user.should_see(expected_label)
 
+        stream_lp_rec = fake_store.find_profile_by_name("logging", "stream_audit_log", subtype="stream")
+        assert stream_lp_rec is not None
         stream_log_selects = [
             s for s in user.find(ui.select).elements if s._props.get("label") == "Stream Log Profile (from Redis)"
         ]
         assert len(stream_log_selects) == 2
-        assert set(stream_log_selects[0].options.keys()) == {"", "stream_audit_log"}
-        stream_log_selects[0].set_value("stream_audit_log")
-        stream_log_selects[1].set_value("stream_audit_log")
+        assert stream_log_selects[0].options == {"": "(None)", stream_lp_rec["id"]: "stream_audit_log"}
+        stream_log_selects[0].set_value(stream_lp_rec["id"])
+        stream_log_selects[1].set_value(stream_lp_rec["id"])
         st_name_inp = next(inp for inp in user.find(ui.input).elements if inp._props.get("label") == "Deployment Name *")
         assert st_name_inp.value == ""
         st_name_inp.set_value("TCP & UDP Stream Load Balancer")
@@ -577,13 +583,13 @@ async def test_stream_builder_upstream_rename_and_delete_keeps_listeners_synced(
 @pytest.mark.asyncio
 async def test_tls_toggle_all_builders_and_in_place_deployment_update(fake_store: RedisStore) -> None:
     """Verify idle-until-selected, Add button, TLS panels, mTLS-only filter, and in-place Update Deployment."""
-    fake_store.save_profile(
+    jwt_prof = fake_store.save_profile(
         category="authentication",
         name="jwt_only_prof",
         subtype="client",
         data={"name": "jwt_only_prof", "type": "jwt", "jwt": {"realm": "API", "key": "https://idp.example.com/jwks.json"}},
     )
-    fake_store.save_profile(
+    mtls_prof = fake_store.save_profile(
         category="authentication",
         name="mtls_only_prof",
         subtype="client",
@@ -608,8 +614,8 @@ async def test_tls_toggle_all_builders_and_in_place_deployment_update(fake_store
         agw_mtls_sel = next(
             s for s in user.find(ui.select).elements if s._props.get("label") == "Client mTLS Profile (optional)"
         )
-        assert set(agw_mtls_sel.options.keys()) == {"", "mtls_only_prof"}
-        assert "jwt_only_prof" not in agw_mtls_sel.options
+        assert agw_mtls_sel.options == {"": "(None)", mtls_prof["id"]: "mtls_only_prof"}
+        assert jwt_prof["id"] not in agw_mtls_sel.options
         user.find(kind=ui.switch, content="TLS / HTTPS").click()
         dep_name_inp = next(
             inp for inp in user.find(ui.input).elements if inp._props.get("label") == "Deployment Name *"
@@ -656,7 +662,7 @@ async def test_tls_toggle_all_builders_and_in_place_deployment_update(fake_store
         rp_mtls_sel = next(
             s for s in user.find(ui.select).elements if s._props.get("label") == "Client mTLS Profile (optional)"
         )
-        assert set(rp_mtls_sel.options.keys()) == {"", "mtls_only_prof"}
+        assert rp_mtls_sel.options == {"": "(None)", mtls_prof["id"]: "mtls_only_prof"}
 
         # 3. Stream (TCP / UDP): starts empty -> click Add -> TLS panel opens cleanly, mTLS-only filter
         user.find(kind=ui.button, content="Stream (TCP / UDP)").click()
@@ -669,7 +675,7 @@ async def test_tls_toggle_all_builders_and_in_place_deployment_update(fake_store
         st_mtls_sel = next(
             s for s in user.find(ui.select).elements if s._props.get("label") == "Client mTLS Profile (optional)"
         )
-        assert set(st_mtls_sel.options.keys()) == {"", "mtls_only_prof"}
+        assert st_mtls_sel.options == {"": "(None)", mtls_prof["id"]: "mtls_only_prof"}
         await asyncio.sleep(0.05)
 
 
@@ -943,248 +949,257 @@ async def test_njs_profile_authoring_and_hooks_in_rplb_and_apigw(
 
 
 @pytest.mark.asyncio
-async def test_delete_profile_and_deployment_impact_popup_and_invalid_icons(fake_store: RedisStore) -> None:
-    """Verify deletion warning popups (Cancel vs Confirm), invalid flagging, and warning icons in Available Entries."""
-    from app.builder import build_api_gateway_declaration, build_reverse_proxy_declaration
+async def test_multi_select_and_mass_deletion_across_all_sections_and_no_validity_ui(fake_store: RedisStore) -> None:
+    """Verify valid/invalid UI management is completely removed and individual multi-select checkboxes +
+    mass deletion work across Output Profiles, NGINX Licenses, Profiles, Deployments, Full Composers, and GitHub Source of Truth."""
+    from app.builder import (
+        build_api_gateway_declaration,
+        build_reverse_proxy_declaration,
+        build_stream_declaration,
+    )
     from app.ui.apigw_view import default_apigw_state
     from app.ui.rplb_view import default_rplb_state
+    from app.ui.stream_view import default_stream_state
 
-    out_rec = fake_store.save_output(
-        name="NIM Edge Output",
-        output_data={"type": "nms", "nms": {"url": "https://nim.example.com", "instancegroup": "edge"}},
+    # Seed 3 entries in each of the 6 object families
+    out1 = fake_store.save_output(
+        name="Out Alpha",
+        output_data={"type": "nms", "nms": {"url": "https://nim1.example.com", "instancegroup": "ig1"}},
     )
-    rl_rec = fake_store.save_profile(
+    out2 = fake_store.save_output(
+        name="Out Beta",
+        output_data={"type": "nms", "nms": {"url": "https://nim2.example.com", "instancegroup": "ig2"}},
+    )
+    out3 = fake_store.save_output(
+        name="Out Gamma",
+        output_data={"type": "nms", "nms": {"url": "https://nim3.example.com", "instancegroup": "ig3"}},
+    )
+
+    sample_jwt = build_sample_nginx_license_jwt(f5_sat=1893456000)
+    lic1 = fake_store.save_license(name="Lic One", data={"endpoint": "product.connect.nginx.com", "token": sample_jwt})
+    lic2 = fake_store.save_license(name="Lic Two", data={"endpoint": "product.connect.nginx.com", "token": sample_jwt})
+    lic3 = fake_store.save_license(name="Lic Three", data={"endpoint": "product.connect.nginx.com", "token": sample_jwt})
+
+    rl1 = fake_store.save_profile(
         category="rate_limit",
-        name="rl_edge_guard",
-        data={"name": "rl_edge_guard", "key": "$binary_remote_addr", "size": "10m", "rate": "25r/s"},
+        name="rl_batch_1",
+        data={"name": "rl_batch_1", "key": "$binary_remote_addr", "size": "10m", "rate": "10r/s"},
+    )
+    rl2 = fake_store.save_profile(
+        category="rate_limit",
+        name="rl_batch_2",
+        data={"name": "rl_batch_2", "key": "$binary_remote_addr", "size": "10m", "rate": "20r/s"},
+    )
+    rl_keep = fake_store.save_profile(
+        category="rate_limit",
+        name="rl_keep_prod",
+        data={"name": "rl_keep_prod", "key": "$binary_remote_addr", "size": "10m", "rate": "100r/s"},
     )
 
-    agw_s = default_apigw_state()
-    agw_s["rate_limit_rules"] = [
-        {"profile": "rl_edge_guard", "httpcode": 429, "burst": 5, "delay": 0, "enforce_on_paths": False, "paths": []}
-    ]
-    agw_dep = fake_store.save_deployment(
-        name="Orders API GW",
-        use_case="api_gateway",
-        declaration=build_api_gateway_declaration(agw_s, fake_store),
-        ui_state=agw_s,
-    )
+    agw_decl = build_api_gateway_declaration(default_apigw_state(), fake_store)
+    agw1 = fake_store.save_deployment("AGW 1", "api_gateway", agw_decl, ui_state=default_apigw_state())
+    agw2 = fake_store.save_deployment("AGW 2", "api_gateway", agw_decl, ui_state=default_apigw_state())
 
-    rp_used_s = default_rplb_state()
-    rp_used_s["http_servers"][0]["locations"][0]["rate_limit_profile"] = "rl_edge_guard"
-    rp_used_dep = fake_store.save_deployment(
-        name="Checkout Web LB",
-        use_case="reverse_proxy",
-        declaration=build_reverse_proxy_declaration(rp_used_s, fake_store),
-        ui_state=rp_used_s,
-    )
+    rp_decl = build_reverse_proxy_declaration(default_rplb_state(), fake_store)
+    rp1 = fake_store.save_deployment("RP 1", "reverse_proxy", rp_decl, ui_state=default_rplb_state())
+    rp2 = fake_store.save_deployment("RP 2", "reverse_proxy", rp_decl, ui_state=default_rplb_state())
+    rp3 = fake_store.save_deployment("RP 3", "reverse_proxy", rp_decl, ui_state=default_rplb_state())
 
-    rp_clean_s = default_rplb_state()
-    rp_clean_dep = fake_store.save_deployment(
-        name="Static Assets LB",
-        use_case="reverse_proxy",
-        declaration=build_reverse_proxy_declaration(rp_clean_s, fake_store),
-        ui_state=rp_clean_s,
-    )
+    st_decl = build_stream_declaration(default_stream_state(), fake_store)
+    st1 = fake_store.save_deployment("Stream 1", "stream", st_decl, ui_state=default_stream_state())
+    st2 = fake_store.save_deployment("Stream 2", "stream", st_decl, ui_state=default_stream_state())
 
-    comp_rec = fake_store.save_composition(
-        name="Orders Prod Composer",
-        output_id=out_rec["id"],
-        deployment_id=agw_dep["id"],
-    )
+    comp1 = fake_store.save_composition("Comp 1", output_id=out1["id"], deployment_id=agw1["id"], license_id=lic1["id"])
+    comp2 = fake_store.save_composition("Comp 2", output_id=out2["id"], deployment_id=rp1["id"])
+    comp3 = fake_store.save_composition("Comp 3", output_id=out3["id"], deployment_id=st1["id"])
 
-    def _row_has_invalid_icon_on_left(panel: Any, entry_title: str) -> bool:
+    gh1 = fake_store.save_github_profile("GH 1", "org1", "repo1", enabled=False)
+    gh2 = fake_store.save_github_profile("GH 2", "org2", "repo2", enabled=False)
+    gh3 = fake_store.save_github_profile("GH 3", "org3", "repo3", enabled=False)
+
+    def _checkbox_for_entry(panel: Any, title: str) -> ui.checkbox:
         for row in panel.descendants():
-            if "nd-saved-item" in getattr(row, "_classes", []):
+            if isinstance(row, ui.row) and "nd-saved-item" in row._classes:
                 labels = [c.text for c in row.descendants() if isinstance(c, ui.label)]
-                if entry_title in labels:
-                    click_row = list(row.default_slot.children)[0]
-                    children = list(click_row.default_slot.children)
-                    icon_indices = [
-                        idx for idx, ch in enumerate(children) if "nd-entry-invalid-icon" in getattr(ch, "_classes", [])
-                    ]
-                    if not icon_indices:
-                        return False
-                    label_idx = next(
-                        idx for idx, ch in enumerate(children) if isinstance(ch, ui.label) and ch.text == entry_title
+                if title in labels:
+                    return next(
+                        cb for cb in row.descendants() if isinstance(cb, ui.checkbox) and "nd-entry-select-checkbox" in cb._classes
                     )
-                    assert icon_indices[0] < label_idx, "Warning icon must be positioned to the left of the entry name"
-                    return True
-        raise AssertionError(f"Entry row '{entry_title}' not found in Available Entries")
-
-    def _nav_badges_for(drawer: Any, nav_label: str) -> tuple[ui.badge, ui.badge]:
-        btn = next(
-            b for b in drawer.descendants() if isinstance(b, ui.button) and "nd-nav-btn" in b._classes and b.text == nav_label
-        )
-        badge_wrap = next(el for el in btn.descendants() if "nd-nav-badges" in getattr(el, "_classes", []))
-        bdgs = [c for c in badge_wrap.default_slot.children if isinstance(c, ui.badge)]
-        inv_b = next(b for b in bdgs if "nd-nav-invalid-badge" in b._classes)
-        tot_b = next(b for b in bdgs if "nd-nav-badge" in b._classes)
-        assert "nd-badge-amber" in inv_b._classes
-        return inv_b, tot_b
+        raise AssertionError(f"Entry '{title}' not found in Available Entries")
 
     async with user_simulation() as user:
         mount_spa_page(fake_store)
         await user.open("/")
         left_drawer = next(iter(user.find(ui.left_drawer).elements))
         saved_panel = next(el for el in user.find(ui.column).elements if "nd-saved-panel" in el._classes)
+        main_editor = next(el for el in user.find(ui.column).elements if "nd-main-editor" in el._classes)
 
-        # Initially no invalid deployments or composers -> all yellow invalid badges are hidden
-        for lbl in ("API Gateway", "Reverse Proxy / LB", "Stream (TCP / UDP)", "Saved & Full Composer"):
-            inv_b, _ = _nav_badges_for(left_drawer, lbl)
-            assert inv_b.visible is False
+        # Verify NO left-menu invalid badges exist anywhere
+        assert not any("nd-nav-invalid-badge" in getattr(el, "_classes", []) for el in left_drawer.descendants())
 
-        # 1. Open Output Profiles and Rate Limiting: verify valid/invalid search filter is NOT displayed there
-        assert not any(
-            isinstance(s, ui.select) and "nd-entries-validity-filter" in s._classes
-            for s in saved_panel.descendants()
+        # 1. Output Profiles: individually select 2 of 3 entries -> Cancel -> Confirm Mass Deletion
+        await user.should_see("Available Entries (3)")
+        _checkbox_for_entry(saved_panel, "Out Alpha").set_value(True)
+        _checkbox_for_entry(saved_panel, "Out Beta").set_value(True)
+        # Selecting checkboxes must NOT open the right-hand editor
+        _assert_right_editor_empty(main_editor)
+        await user.should_see("2 selected")
+        mass_del_btn = next(b for b in saved_panel.descendants() if isinstance(b, ui.button) and "nd-mass-delete-btn" in b._classes)
+        UserInteraction(user, {mass_del_btn}, ui.button).click()
+        await user.should_see("Confirm Mass Deletion")
+        cancel_btn = next(b for b in user.find(ui.button).elements if "nd-cancel-mass-delete-btn" in b._classes)
+        UserInteraction(user, {cancel_btn}, ui.button).click()
+        assert len(fake_store.list_outputs()) == 3
+
+        mass_del_btn = next(b for b in saved_panel.descendants() if isinstance(b, ui.button) and "nd-mass-delete-btn" in b._classes)
+        UserInteraction(user, {mass_del_btn}, ui.button).click()
+        confirm_btn = next(b for b in user.find(ui.button).elements if "nd-confirm-mass-delete-btn" in b._classes)
+        UserInteraction(user, {confirm_btn}, ui.button).click()
+        assert [o["id"] for o in fake_store.list_outputs()] == [out3["id"]]
+        await user.should_see("Available Entries (1)")
+
+        # 2. NGINX Licenses: open 'Lic One' in editor, then select 'Lic One' & 'Lic Two' -> mass delete closes editor!
+        user.find(kind=ui.button, content="NGINX Licenses").click()
+        await user.should_see("Available Entries (3)")
+        lic1_edit = next(
+            b
+            for r in saved_panel.descendants()
+            if isinstance(r, ui.row)
+            and "nd-saved-item" in r._classes
+            and any(isinstance(l, ui.label) and l.text == "Lic One" for l in r.descendants())
+            for b in r.descendants()
+            if isinstance(b, ui.button) and b._props.get("icon") == "edit"
         )
+        UserInteraction(user, {lic1_edit}, ui.button).click()
+        await user.should_see("Edit NGINX License")
+        _checkbox_for_entry(saved_panel, "Lic One").set_value(True)
+        _checkbox_for_entry(saved_panel, "Lic Two").set_value(True)
+        UserInteraction(
+            user,
+            {next(b for b in saved_panel.descendants() if isinstance(b, ui.button) and "nd-mass-delete-btn" in b._classes)},
+            ui.button,
+        ).click()
+        UserInteraction(
+            user,
+            {next(b for b in user.find(ui.button).elements if "nd-confirm-mass-delete-btn" in b._classes)},
+            ui.button,
+        ).click()
+        assert [l["id"] for l in fake_store.list_licenses()] == [lic3["id"]]
+        _assert_right_editor_empty(main_editor)
+
+        # 3. Profiles (Rate Limiting): filter by 'batch' -> Select all visible (2 of 3) -> mass delete keeps 'rl_keep_prod'!
         user.find(kind=ui.button, content="Rate Limiting").click()
-        await user.should_see("rl_edge_guard")
-        assert not any(
-            isinstance(s, ui.select) and "nd-entries-validity-filter" in s._classes
-            for s in saved_panel.descendants()
+        await user.should_see("Available Entries (3)")
+        search_inp = next(inp for inp in saved_panel.descendants() if isinstance(inp, ui.input) and "nd-entries-search" in inp._classes)
+        search_inp.set_value("batch")
+        await user.should_see("Available Entries (2/3)")
+        sel_all_cb = next(
+            cb for cb in saved_panel.descendants() if isinstance(cb, ui.checkbox) and "nd-select-all-checkbox" in cb._classes
         )
-        del_prof_btn = next(
-            b for b in saved_panel.descendants() if isinstance(b, ui.button) and b._props.get("icon") == "delete_outline"
-        )
-        UserInteraction(user, {del_prof_btn}, ui.button).click()
-        await user.should_see("Confirm Deletion")
-        await user.should_see("will become invalid")
-        await user.should_see("Orders API GW")
-        await user.should_see("Checkout Web LB")
-        await user.should_not_see("Static Assets LB")
+        sel_all_cb.set_value(True)
+        await user.should_see("2 selected")
+        UserInteraction(
+            user,
+            {next(b for b in saved_panel.descendants() if isinstance(b, ui.button) and "nd-mass-delete-btn" in b._classes)},
+            ui.button,
+        ).click()
+        UserInteraction(
+            user,
+            {next(b for b in user.find(ui.button).elements if "nd-confirm-mass-delete-btn" in b._classes)},
+            ui.button,
+        ).click()
+        assert [p["id"] for p in fake_store.list_profiles("rate_limit")] == [rl_keep["id"]]
 
-        # Cancel deletion -> profile remains and deployments stay valid
-        user.find(kind=ui.button, content="Cancel").click()
-        assert fake_store.get_profile("rate_limit", rl_rec["id"]) is not None
-        assert fake_store.get_deployment(agw_dep["id"])["invalid"] is False
-        assert fake_store.get_deployment(rp_used_dep["id"])["invalid"] is False
-
-        # 2. Confirm deletion -> profile deleted, referencing deployments marked invalid + yellow nav badges appear on left
-        del_prof_btn = next(
-            b for b in saved_panel.descendants() if isinstance(b, ui.button) and b._props.get("icon") == "delete_outline"
-        )
-        UserInteraction(user, {del_prof_btn}, ui.button).click()
-        await user.should_see("Orders API GW")
-        user.find(kind=ui.button, content="Delete").click()
-        assert fake_store.get_profile("rate_limit", rl_rec["id"]) is None
-        assert fake_store.get_deployment(agw_dep["id"])["invalid"] is True
-        assert fake_store.get_deployment(rp_used_dep["id"])["invalid"] is True
-        assert fake_store.get_deployment(rp_clean_dep["id"])["invalid"] is False
-
-        agw_inv_b, agw_tot_b = _nav_badges_for(left_drawer, "API Gateway")
-        assert agw_inv_b.visible is True and agw_inv_b.text == "1" and agw_tot_b.text == "1"
-        rp_inv_b, rp_tot_b = _nav_badges_for(left_drawer, "Reverse Proxy / LB")
-        assert rp_inv_b.visible is True and rp_inv_b.text == "1" and rp_tot_b.text == "2"
-        st_inv_b, _ = _nav_badges_for(left_drawer, "Stream (TCP / UDP)")
-        assert st_inv_b.visible is False
-        comp_inv_b, _ = _nav_badges_for(left_drawer, "Saved & Full Composer")
-        assert comp_inv_b.visible is False
-
-        # 3. Open Reverse Proxy / LB: verify warning icon is to the LEFT of Checkout Web LB, and test All/Valid/Invalid search scope
+        # 4. Deployments (Reverse Proxy / LB, API Gateway, Stream): verify NO valid/invalid filter, test Clear Selection + Mass Delete
         user.find(kind=ui.button, content="Reverse Proxy / LB").click()
-        await user.should_see("Checkout Web LB")
-        await user.should_see("Static Assets LB")
-        assert _row_has_invalid_icon_on_left(saved_panel, "Checkout Web LB") is True
-        assert _row_has_invalid_icon_on_left(saved_panel, "Static Assets LB") is False
-
-        validity_sel = next(
-            s for s in saved_panel.descendants() if isinstance(s, ui.select) and "nd-entries-validity-filter" in s._classes
+        await user.should_see("Available Entries (3)")
+        assert not any(isinstance(s, ui.select) and "nd-entries-filter-select" in s._classes for s in saved_panel.descendants())
+        _checkbox_for_entry(saved_panel, "RP 1").set_value(True)
+        clear_sel_btn = next(
+            b for b in saved_panel.descendants() if isinstance(b, ui.button) and "nd-clear-selection-btn" in b._classes
         )
-        search_inp = next(
-            inp for inp in saved_panel.descendants() if isinstance(inp, ui.input) and "nd-entries-search" in inp._classes
-        )
-        assert validity_sel.value == "all"
-
-        # Filter: Only valid entries
-        validity_sel.set_value("valid")
-        await user.should_see("Available Entries (1/2)")
-        await user.should_see("Static Assets LB")
-        await user.should_not_see("Checkout Web LB")
-
-        # Filter: Only invalid entries + real-time text search
-        validity_sel.set_value("invalid")
-        await user.should_see("Available Entries (1/2)")
-        await user.should_see("Checkout Web LB")
-        await user.should_not_see("Static Assets LB")
-
-        search_inp.set_value("static")
-        await user.should_see("Available Entries (0/2)")
-        await user.should_see("No invalid entries matching 'static'.")
-
-        search_inp.set_value("checkout")
-        await user.should_see("Available Entries (1/2)")
-        await user.should_see("Checkout Web LB")
-
-        # Restore All entries
-        search_inp.set_value("")
-        validity_sel.set_value("all")
-        await user.should_see("Available Entries (2)")
+        UserInteraction(user, {clear_sel_btn}, ui.button).click()
+        await user.should_see("Select entries")
+        _checkbox_for_entry(saved_panel, "RP 1").set_value(True)
+        _checkbox_for_entry(saved_panel, "RP 2").set_value(True)
+        UserInteraction(
+            user,
+            {next(b for b in saved_panel.descendants() if isinstance(b, ui.button) and "nd-mass-delete-btn" in b._classes)},
+            ui.button,
+        ).click()
+        UserInteraction(
+            user,
+            {next(b for b in user.find(ui.button).elements if "nd-confirm-mass-delete-btn" in b._classes)},
+            ui.button,
+        ).click()
+        assert [d["id"] for d in fake_store.list_deployments("reverse_proxy")] == [rp3["id"]]
 
         user.find(kind=ui.button, content="API Gateway").click()
-        await user.should_see("Orders API GW")
-        assert _row_has_invalid_icon_on_left(saved_panel, "Orders API GW") is True
+        assert not any(isinstance(s, ui.select) and "nd-entries-filter-select" in s._classes for s in saved_panel.descendants())
+        next(
+            cb for cb in saved_panel.descendants() if isinstance(cb, ui.checkbox) and "nd-select-all-checkbox" in cb._classes
+        ).set_value(True)
+        UserInteraction(
+            user,
+            {next(b for b in saved_panel.descendants() if isinstance(b, ui.button) and "nd-mass-delete-btn" in b._classes)},
+            ui.button,
+        ).click()
+        UserInteraction(
+            user,
+            {next(b for b in user.find(ui.button).elements if "nd-confirm-mass-delete-btn" in b._classes)},
+            ui.button,
+        ).click()
+        assert fake_store.list_deployments("api_gateway") == []
 
-        # Select invalid Orders API GW for editing -> verify collapsible invalid diagnostics banner lists missing profile
-        edit_agw_btn = next(
-            b for b in saved_panel.descendants() if isinstance(b, ui.button) and b._props.get("icon") == "edit"
-        )
-        UserInteraction(user, {edit_agw_btn}, ui.button).click()
-        agw_diag_exp = next(
-            el for el in user.find(ui.expansion).elements if "nd-invalid-diagnostics-banner" in el._classes
-        )
-        assert agw_diag_exp.value is False
-        agw_diag_exp.open()
-        assert agw_diag_exp.value is True
-        await user.should_see("rl_edge_guard")
+        user.find(kind=ui.button, content="Stream (TCP / UDP)").click()
+        _checkbox_for_entry(saved_panel, "Stream 1").set_value(True)
+        UserInteraction(
+            user,
+            {next(b for b in saved_panel.descendants() if isinstance(b, ui.button) and "nd-mass-delete-btn" in b._classes)},
+            ui.button,
+        ).click()
+        UserInteraction(
+            user,
+            {next(b for b in user.find(ui.button).elements if "nd-confirm-mass-delete-btn" in b._classes)},
+            ui.button,
+        ).click()
+        assert [d["id"] for d in fake_store.list_deployments("stream")] == [st2["id"]]
 
-        # 4. Delete Orders API GW while referenced by Orders Prod Composer -> popup lists Orders Prod Composer
-        del_agw_btn = next(
-            b for b in saved_panel.descendants() if isinstance(b, ui.button) and b._props.get("icon") == "delete_outline"
-        )
-        UserInteraction(user, {del_agw_btn}, ui.button).click()
-        await user.should_see("Confirm Deletion")
-        await user.should_see("Full Composer")
-        await user.should_see("will become invalid")
-        await user.should_see("Orders Prod Composer")
-
-        # Cancel first -> deployment and composer stay intact
-        user.find(kind=ui.button, content="Cancel").click()
-        assert fake_store.get_deployment(agw_dep["id"]) is not None
-        assert fake_store.get_composition(comp_rec["id"])["invalid"] is False
-
-        # Confirm deletion -> deployment deleted, Orders Prod Composer marked invalid + yellow badge moves to Composer
-        del_agw_btn = next(
-            b for b in saved_panel.descendants() if isinstance(b, ui.button) and b._props.get("icon") == "delete_outline"
-        )
-        UserInteraction(user, {del_agw_btn}, ui.button).click()
-        await user.should_see("Orders Prod Composer")
-        user.find(kind=ui.button, content="Delete").click()
-        assert fake_store.get_deployment(agw_dep["id"]) is None
-        assert fake_store.get_composition(comp_rec["id"])["invalid"] is True
-
-        agw_inv_after, agw_tot_after = _nav_badges_for(left_drawer, "API Gateway")
-        assert agw_inv_after.visible is False and agw_tot_after.text == "0"
-        comp_inv_after, comp_tot_after = _nav_badges_for(left_drawer, "Saved & Full Composer")
-        assert comp_inv_after.visible is True and comp_inv_after.text == "1" and comp_tot_after.text == "1"
-
+        # 5. Saved & Full Composer: verify NO valid/invalid filter or invalid icons + mass delete 2 of 3 composers
         user.find(kind=ui.button, content="Saved & Full Composer").click()
-        await user.should_see("Orders Prod Composer")
-        assert _row_has_invalid_icon_on_left(saved_panel, "Orders Prod Composer") is True
+        await user.should_see("Available Entries (3)")
+        assert not any(isinstance(s, ui.select) and "nd-entries-filter-select" in s._classes for s in saved_panel.descendants())
+        assert not any("nd-entry-invalid-icon" in getattr(el, "_classes", []) for el in saved_panel.descendants())
+        _checkbox_for_entry(saved_panel, "Comp 1").set_value(True)
+        _checkbox_for_entry(saved_panel, "Comp 2").set_value(True)
+        UserInteraction(
+            user,
+            {next(b for b in saved_panel.descendants() if isinstance(b, ui.button) and "nd-mass-delete-btn" in b._classes)},
+            ui.button,
+        ).click()
+        UserInteraction(
+            user,
+            {next(b for b in user.find(ui.button).elements if "nd-confirm-mass-delete-btn" in b._classes)},
+            ui.button,
+        ).click()
+        assert [c["id"] for c in fake_store.list_compositions()] == [comp3["id"]]
 
-        # Select invalid Orders Prod Composer -> verify collapsible invalid diagnostics banner lists missing deployment
-        edit_comp_btn = next(
-            b for b in saved_panel.descendants() if isinstance(b, ui.button) and b._props.get("icon") == "edit"
-        )
-        UserInteraction(user, {edit_comp_btn}, ui.button).click()
-        comp_diag_exp = next(
-            el for el in user.find(ui.expansion).elements if "nd-invalid-diagnostics-banner" in el._classes
-        )
-        assert comp_diag_exp.value is False
-        comp_diag_exp.open()
-        assert comp_diag_exp.value is True
-        await user.should_see("Orders API GW")
+        # 6. Source of Truth -> GitHub: select 2 of 3 GitHub profiles and mass delete
+        user.find(kind=ui.button, content="GitHub").click()
+        await user.should_see("Available Entries (3)")
+        _checkbox_for_entry(saved_panel, "GH 1").set_value(True)
+        _checkbox_for_entry(saved_panel, "GH 3").set_value(True)
+        UserInteraction(
+            user,
+            {next(b for b in saved_panel.descendants() if isinstance(b, ui.button) and "nd-mass-delete-btn" in b._classes)},
+            ui.button,
+        ).click()
+        UserInteraction(
+            user,
+            {next(b for b in user.find(ui.button).elements if "nd-confirm-mass-delete-btn" in b._classes)},
+            ui.button,
+        ).click()
+        assert [g["id"] for g in fake_store.list_github_profiles()] == [gh2["id"]]
         await asyncio.sleep(0.05)
 
 
@@ -1304,7 +1319,7 @@ async def test_deployment_layout_graph_and_below_graph_profile_navigation(fake_s
     from app.ui.deployment_graph import extract_deployment_graph_model
     from app.ui.profiles_view import SAMPLE_WAF_POLICY_JSON
 
-    fake_store.save_profile(
+    jwt_prof = fake_store.save_profile(
         category="authentication",
         name="corp_jwt_graph",
         subtype="client",
@@ -1406,7 +1421,7 @@ async def test_deployment_layout_graph_and_below_graph_profile_navigation(fake_s
 
         # Simulate dragging corp_jwt_graph to custom coordinates (512, 248) -> must NOT snap back on node click or save
         jwt_node_el = next(
-            el for el in graph_nodes if "corp_jwt_graph" in str(el._props.get("data-node-id") or "")
+            el for el in graph_nodes if jwt_prof["id"] in str(el._props.get("data-node-id") or "")
         )
         jwt_nid = str(jwt_node_el._props["data-node-id"])
         for lst in vp._event_listeners.values():
@@ -1419,7 +1434,7 @@ async def test_deployment_layout_graph_and_below_graph_profile_navigation(fake_s
 
         # Select the 'rl_graph_50' profile leaf node directly in the graph -> below-graph profile editor opens!
         rl_node_el = next(
-            el for el in graph_nodes if "rl_graph_50" in str(el._props.get("data-node-id") or "")
+            el for el in graph_nodes if rl_prof["id"] in str(el._props.get("data-node-id") or "")
         )
         UserInteraction(user, {rl_node_el}, ui.element).trigger("click")
         await user.should_see("Quick Navigate Deployment & Included Profiles:")
@@ -1446,9 +1461,10 @@ async def test_deployment_layout_graph_and_below_graph_profile_navigation(fake_s
         user.find(kind=ui.button, content="Update Profile in Redis").click()
         assert fake_store.get_profile("rate_limit", rl_prof["id"])["name"] == "rl_graph_renamed"
         assert fake_store.get_profile("rate_limit", rl_prof["id"])["data"]["rate"] == "125r/s"
-        # Rename cascaded into the API Gateway deployment in Redis AND re-rendered graph kept dragged coordinates!
+        # Deployment ui_state keeps rl_prof["id"] UUID while compiled declaration reflects rl_graph_renamed AND re-rendered graph kept dragged coordinates!
         updated_dep = fake_store.get_deployment(agw_dep["id"])
-        assert updated_dep["ui_state"]["rate_limit_rules"][0]["profile"] == "rl_graph_renamed"
+        assert updated_dep["ui_state"]["rate_limit_rules"][0]["profile"] == rl_prof["id"]
+        assert updated_dep["declaration"]["http"]["rate_limit"][0]["name"] == "rl_graph_renamed"
         vp_after_save = next(el for el in main_editor.descendants() if "nd-graph-viewport" in getattr(el, "_classes", []))
         jwt_after_save = next(
             el
@@ -1577,11 +1593,11 @@ async def test_cascade_renames_and_tls_certificate_x509_inspection_and_expiry_ic
         user.find(kind=ui.button, content="Update Profile in Redis").click()
         dep_after_prof = fake_store.get_deployment(dep_rec["id"])
         assert (
-            dep_after_prof["ui_state"]["http_servers"][0]["locations"][0]["rate_limit_profile"] == "rl_menu_cascaded"
+            dep_after_prof["ui_state"]["http_servers"][0]["locations"][0]["rate_limit_profile"] == rl_rec["id"]
         )
         assert dep_after_prof["declaration"]["http"]["rate_limit"][0]["name"] == "rl_menu_cascaded"
 
-        # 2. Rename deployment 'RPLB Orig Name' -> 'RPLB Cascaded Name' and verify Full Composer updates
+        # 2. Rename deployment 'RPLB Orig Name' -> 'RPLB Cascaded Name' and verify Full Composer resolves updated name via UUID
         user.find(kind=ui.button, content="Reverse Proxy / LB").click()
         await user.should_see("RPLB Orig Name")
         dep_row = next(
@@ -1602,7 +1618,8 @@ async def test_cascade_renames_and_tls_certificate_x509_inspection_and_expiry_ic
         )
         dep_name_inp.set_value("RPLB Cascaded Name")
         user.find(kind=ui.button, content="Update Deployment").click()
-        assert fake_store.get_composition(comp_rec["id"])["deployment_name"] == "RPLB Cascaded Name"
+        assert fake_store.get_composition(comp_rec["id"])["deployment_id"] == dep_rec["id"]
+        assert "deployment_name" not in fake_store.get_composition(comp_rec["id"])
 
         user.find(kind=ui.button, content="Saved & Full Composer").click()
         await user.should_see("Edge NIM Target → RPLB Cascaded Name")
@@ -1780,7 +1797,7 @@ async def test_graph_pan_persistence_non_overlapping_layout_and_tls_validation_a
             el
             for el in vp.descendants()
             if "nd-graph-node" in getattr(el, "_classes", [])
-            and "rl_pan_test" in str(el._props.get("data-node-id") or "")
+            and rl_rec["id"] in str(el._props.get("data-node-id") or "")
         )
         UserInteraction(user, {rl_node}, ui.element).trigger("click")
         await user.should_see("Edit Profile")
@@ -1805,7 +1822,7 @@ async def test_graph_pan_persistence_non_overlapping_layout_and_tls_validation_a
         await user.should_see("edge_tls_key")
 
         tls_filter_sel = next(
-            sel for sel in saved_panel.descendants() if isinstance(sel, ui.select) and "nd-entries-validity-filter" in sel._classes
+            sel for sel in saved_panel.descendants() if isinstance(sel, ui.select) and "nd-entries-filter-select" in sel._classes
         )
         assert tls_filter_sel.options == {
             "all": "All entries",
@@ -1971,9 +1988,10 @@ async def test_github_source_of_truth_ui_pull_updated_badges_resync_and_multi_re
             assert any("nd-nav-github-svg" in getattr(el, "_classes", []) for el in gh_nav_btn.descendants())
             user.find(kind=ui.button, content="GitHub").click()
 
-            # 1. Create Staging GitHub profile via UI
+            # 1. Create Staging GitHub profile via UI (verifying Repo & PAT modal BEFORE saving!)
             _click_sidebar_add(user, saved_panel)
             await user.should_see("Create GitHub Profile")
+            await user.should_see("Verify Repo & PAT")
             next(
                 inp for inp in main_editor.descendants() if isinstance(inp, ui.input) and inp._props.get("label") == "GitHub Profile Name *"
             ).set_value("Staging Repo")
@@ -1986,6 +2004,26 @@ async def test_github_source_of_truth_ui_pull_updated_badges_resync_and_multi_re
             next(
                 inp for inp in main_editor.descendants() if isinstance(inp, ui.input) and inp._props.get("label") == "Personal Access Token (PAT) *"
             ).set_value("ghp_ui_staging_pat_1111")
+
+            # Click 'Verify Repo & PAT' while creating -> opens 4-stage Verify modal with logs & Close button
+            user.find(kind=ui.button, content="Verify Repo & PAT").click()
+            await user.should_see("GitHub Connection Verified")
+            await user.should_see("Connecting")
+            await user.should_see("Authentication")
+            await user.should_see("Checking Branch")
+            await user.should_see("Checking Subdirectory & Layout")
+            verify_logs_ta = next(
+                ta for ta in user.find(ui.textarea).elements if "nd-github-verify-logs" in ta._classes
+            )
+            assert "[CONNECT]" in str(verify_logs_ta.value)
+            assert "[AUTH]" in str(verify_logs_ta.value)
+            assert "[CHECK]" in str(verify_logs_ta.value)
+            verify_close_btn = next(
+                b for b in user.find(ui.button).elements if "nd-github-verify-modal-close-btn" in b._classes
+            )
+            assert verify_close_btn.visible is True
+            UserInteraction(user, {verify_close_btn}, ui.button).click()
+
             user.find(kind=ui.button, content="Save GitHub Profile").click()
             await user.should_see("Synchronize Repository & Local Redis")
             assert any("nd-entry-github-svg" in getattr(el, "_classes", []) for el in saved_panel.descendants())
@@ -2167,6 +2205,16 @@ async def test_github_source_of_truth_ui_pull_updated_badges_resync_and_multi_re
             ).set_value("envs/prod")
             user.find(kind=ui.button, content="Save GitHub Profile").click()
 
+            # Trigger failing 'Verify Repo & PAT' while editing -> modal displays Error & Diagnostic Evidence + HTTP 401 Bad credentials + Close button!
+            user.find(kind=ui.button, content="Verify Repo & PAT").click()
+            await user.should_see("GitHub Connection Failed")
+            await user.should_see("Error & Diagnostic Evidence")
+            await user.should_see("Bad credentials")
+            verify_err_close_btn = next(
+                b for b in user.find(ui.button).elements if "nd-github-verify-modal-close-btn" in b._classes
+            )
+            UserInteraction(user, {verify_err_close_btn}, ui.button).click()
+
             # Trigger failing pull -> Confirm Pull -> Pull modal displays Error & Diagnostic Evidence + HTTP 401 Bad credentials + Close button!
             user.find(kind=ui.button, content="Pull from GitHub").click()
             await user.should_see("Confirm Pull from GitHub")
@@ -2295,10 +2343,11 @@ async def test_spa_nginx_licenses_jwt_expiry_and_composer_injection(fake_store: 
         await user.should_see("NGINX Licenses (Redis only)")
         _assert_right_editor_empty(main_editor)
 
-        # Click Add and paste the JWT token -> verify decoded expiration date (@1783900800 -> Mon, 13 Jul 2026 00:00:00 UTC)
+        # Click Add and paste the JWT token -> verify no 'Load Sample JWT' button and decoded expiration date (@1783900800 -> Mon, 13 Jul 2026 00:00:00 UTC)
         _click_sidebar_add(user, saved_panel)
         await user.should_see("Create NGINX License")
         await user.should_see("Redis Only · Never Pushed to GitHub")
+        await user.should_not_see("Load Sample JWT")
 
         lic_name_inp = next(
             inp for inp in main_editor.descendants() if isinstance(inp, ui.input) and inp._props.get("label") == "License Name *"
@@ -2322,6 +2371,7 @@ async def test_spa_nginx_licenses_jwt_expiry_and_composer_injection(fake_store: 
 
         user.find(kind=ui.button, content="Save License to Redis").click()
         await user.should_see("Update License in Redis")
+        await user.should_not_see("Load Sample JWT")
         assert len(fake_store.list_licenses()) == 1
         assert "git_sync" not in fake_store.list_licenses()[0]
 
@@ -2337,12 +2387,14 @@ async def test_spa_nginx_licenses_jwt_expiry_and_composer_injection(fake_store: 
         )
         comp_name_inp.set_value("Licensed Petstore Full Config")
 
+        saved_lic = fake_store.list_licenses()[0]
         lic_select = next(
             sel
             for sel in main_editor.descendants()
-            if isinstance(sel, ui.select) and sel._props.get("label") == "Select NGINX License (by Name — Redis Only)"
+            if isinstance(sel, ui.select) and sel._props.get("label") == "Select NGINX License (Unique ID — Redis Only)"
         )
-        lic_select.set_value("Prod NGINX Plus JWT")
+        assert lic_select.options[saved_lic["id"]].startswith("Prod NGINX Plus JWT")
+        lic_select.set_value(saved_lic["id"])
 
         # Verify live preview injects .output.license
         cm_editor = next(ed for ed in main_editor.descendants() if isinstance(ed, ui.codemirror))
@@ -2352,19 +2404,20 @@ async def test_spa_nginx_licenses_jwt_expiry_and_composer_injection(fake_store: 
         assert preview_obj["output"]["nms"]["instancegroup"] == out_rec["output"]["nms"]["instancegroup"]
         assert preview_obj["declaration"]["http"]["servers"][0]["name"] == dep_rec["declaration"]["http"]["servers"][0]["name"]
 
-        # Save Full Composer -> Redis record references license by name ONLY (no raw JWT token)
+        # Save Full Composer -> Redis record references license by UUID ONLY (no raw JWT token)
         user.find(kind=ui.button, content="Save Composer to Redis").click()
         await user.should_see("Update Composer")
         saved_comps = fake_store.list_compositions()
         assert len(saved_comps) == 1
-        assert saved_comps[0]["license_name"] == "Prod NGINX Plus JWT"
+        assert saved_comps[0]["license_id"] == saved_lic["id"]
+        assert "license_name" not in saved_comps[0]
         assert sample_jwt not in json.dumps(saved_comps[0])
 
-        # Return to NGINX Licenses -> click Delete -> verify dependency warning modal lists 'Licensed Petstore Full Config'
+        # Return to NGINX Licenses -> click Delete -> verify clean Confirm Deletion modal (no valid/invalid impact warning)
         user.find(kind=ui.button, content="NGINX Licenses").click()
         del_btn = next(
             b for b in saved_panel.descendants() if isinstance(b, ui.button) and b._props.get("icon") == "delete_outline"
         )
         UserInteraction(user, {del_btn}, ui.button).click()
         await user.should_see("Confirm Deletion")
-        await user.should_see("Licensed Petstore Full Config")
+        await user.should_not_see("will become invalid")

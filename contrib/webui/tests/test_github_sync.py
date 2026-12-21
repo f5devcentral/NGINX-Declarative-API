@@ -429,8 +429,13 @@ def test_github_pull_local_edit_flagging_resync_and_multi_repo_push(
     counts = fake_store.summary()["counts"]
     assert counts["outputs_updated"] == 1
     assert counts["profiles_updated_by_category"]["rate_limit"] == 1
-    # Cascaded rename on Petstore Git GW also marked the referencing deployment as updated!
-    assert counts["deployments_api_gateway_updated"] == 1
+    # Because Petstore Git GW references rl_rec by UUID, renaming rl_git_100 -> rl_git_mistake
+    # does NOT break or dirty Petstore Git GW in git_sync while compiling the updated name cleanly!
+    assert counts["deployments_api_gateway_updated"] == 0
+    dep_after_rl_edit = fake_store.get_deployment("dep-git-1")
+    assert dep_after_rl_edit is not None
+    assert dep_after_rl_edit["ui_state"]["rate_limit_rules"][0]["profile"] == rl_rec["id"]
+    assert dep_after_rl_edit["declaration"]["http"]["rate_limit"][0]["name"] == "rl_git_mistake"
 
     # 3. Resync rl_git_mistake from GitHub -> restores rl_git_100 AND cascades revert back to Petstore Git GW!
     resynced_rl = resync_entity_from_github(fake_store, "profile", rl_rec["id"], category="rate_limit")

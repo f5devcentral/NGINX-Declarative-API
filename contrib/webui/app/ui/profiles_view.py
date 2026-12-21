@@ -22,6 +22,7 @@ from app.schemas_v57 import is_base64
 from app.store import RedisStore
 from app.ui.theme import (
     LiveJsonPanel,
+    build_uuid_select_options,
     cm_theme,
     format_ui_error,
     get_clone_counters,
@@ -147,6 +148,7 @@ def render_profiles_view(
     *,
     embedded: bool = False,
     initial_record: dict[str, Any] | None = None,
+    initial_missing_id: str = "",
     initial_missing_name: str = "",
     initial_subtype: str = "",
     on_profile_saved: Callable[[dict[str, Any]], None] | None = None,
@@ -228,7 +230,7 @@ def render_profiles_view(
     def _compile_profile() -> tuple[str, str, str, dict[str, Any]]:
         """Return ``(effective_category, name, subtype, validated_dict)``."""
         eff_cat = state.get("effective_category", category)
-        raw_data, subtype = _extract_data_and_subtype(eff_cat, state)
+        raw_data, subtype = _extract_data_and_subtype(eff_cat, state, store=store)
         prof_name, resolved_sub, clean_data = validate_reusable_profile(eff_cat, subtype, raw_data)
         return eff_cat, prof_name, resolved_sub, clean_data
 
@@ -300,11 +302,15 @@ def render_profiles_view(
                     ui_meta = {
                         "source_mode": "url",
                         "url": sot_url,
-                        "server_auth": str(state.get("lp_server_auth") or ""),
+                        "server_auth_id": str(state.get("lp_server_auth") or "").strip(),
                         "fetch_on_save": bool(state.get("lp_fetch_on_save", True)),
                     }
                 else:
                     ui_meta = {"source_mode": "inline", "raw_json": state.get("lp_json", "")}
+            elif eff_cat == "waf":
+                ver_auth_ids = [str(v.get("server_auth") or "").strip() for v in (state.get("versions") or [])]
+                if any(ver_auth_ids):
+                    ui_meta = {"version_auth_ids": ver_auth_ids}
             elif eff_cat == "certificates":
                 asset_kind = str(state.get("asset_kind") or "certificate").strip().lower()
                 if state.get("cert_source_mode") == "url":
@@ -339,10 +345,11 @@ def render_profiles_view(
                             type="negative",
                         )
                         return
+                    cert_auth_id = str(state.get("cert_server_auth") or "").strip()
                     if asset_kind == "certificate":
-                        ui_meta = {"cert_info": cached_info}
+                        ui_meta = {"cert_info": cached_info, "server_auth_id": cert_auth_id}
                     else:
-                        ui_meta = {"key_info": cached_info}
+                        ui_meta = {"key_info": cached_info, "server_auth_id": cert_auth_id}
                 else:
                     tls_err = _evaluate_tls_profile_error(state)
                     if tls_err:
@@ -356,8 +363,13 @@ def render_profiles_view(
                     else:
                         parsed_ki = inspect_pem_private_key(str(state.get("cert_pem") or ""))
                         ui_meta = {"key_info": parsed_ki}
+            elif eff_cat == "njs" and state.get("njs_source_mode") == "url":
+                njs_auth_id = str(state.get("njs_server_auth") or "").strip()
+                if njs_auth_id:
+                    ui_meta = {"server_auth_id": njs_auth_id}
 
             eff_cat, prof_name, resolved_sub, clean_data = _compile_profile()
+            target_prof_id = state.get("id") or state.get("_recreate_id") or None
             saved = store.save_profile(
                 category=eff_cat,
                 name=prof_name,
@@ -365,9 +377,10 @@ def render_profiles_view(
                 subtype=resolved_sub,
                 description=state.get("description", ""),
                 ui_meta=ui_meta,
-                profile_id=state.get("id") or None,
+                profile_id=target_prof_id,
             )
             state["id"] = saved["id"]
+            state.pop("_recreate_id", None)
             ui.notify(f"Saved '{saved['name']}' to Redis ({eff_cat})", type="positive")
             _rebuild_list()
             _rebuild_editor()
@@ -391,6 +404,21 @@ def render_profiles_view(
             _refresh_preview()
         on_data_changed()
 
+    def _bulk_delete_items(pids: list[str]) -> None:
+        deleted_set = set(pids)
+        for pid in pids:
+            store.delete_profile(category, pid)
+        if state.get("id") in deleted_set:
+            state["id"] = ""
+            view_mode["open"] = False
+            _ensure_right_pane()
+        ui.notify(f"Deleted {len(pids)} profile(s) from Redis.", type="info")
+        _rebuild_list()
+        if view_mode["open"]:
+            _rebuild_editor()
+            _refresh_preview()
+        on_data_changed()
+
     def _resync_item(cat_key: str, pid: str) -> None:
         try:
             restored = resync_entity_from_github(
@@ -401,7 +429,7 @@ def render_profiles_view(
             )
             ui.notify(f"Resynced profile '{restored['name']}' from GitHub.", type="positive")
             if view_mode["open"] and state.get("id") == pid:
-                _populate_state_from_record(category, state, restored)
+                _populate_state_from_record(category, state, restored, store=store)
                 _rebuild_list()
                 _rebuild_editor()
                 _refresh_preview()
@@ -414,7 +442,7 @@ def render_profiles_view(
             ui.notify(format_ui_error(exc), type="negative")
 
     def _load_item(rec: dict[str, Any]) -> None:
-        _populate_state_from_record(category, state, rec)
+        _populate_state_from_record(category, state, rec, store=store)
         view_mode["open"] = True
         _rebuild_list()
         _rebuild_editor()
@@ -422,7 +450,7 @@ def render_profiles_view(
 
     def _clone_item(rec: dict[str, Any]) -> None:
         fresh = store.get_profile(rec["category"], rec["id"]) or rec
-        _populate_state_from_record(category, state, fresh)
+        _populate_state_from_record(category, state, fresh, store=store)
         existing_names = [it.get("name", "") for it in store.list_profiles(category)]
         state["id"] = ""
         _set_active_profile_name(
@@ -480,29 +508,6 @@ def render_profiles_view(
                 return "njs · url" if raw_c.lower().startswith(("http://", "https://")) else "njs"
             return sub_k or cat_k
 
-        def _profile_delete_impact(rec: dict[str, Any]) -> dict[str, Any] | None:
-            deps = store.find_deployments_using_profile(rec["category"], rec)
-            if not deps:
-                return None
-
-            def _dep_badge(uc: str) -> str:
-                if uc == "api_gateway":
-                    return "API GW"
-                if uc == "stream":
-                    return "Stream"
-                return "LB / RP"
-
-            return {
-                "warning_message": (
-                    f"Profile '{rec['name']}' is referenced by {len(deps)} deployment(s). "
-                    "If this profile is removed, all referencing deployments below will become invalid:"
-                ),
-                "dependents": [
-                    {"name": d["name"], "badge": _dep_badge(str(d.get("use_case") or ""))}
-                    for d in deps
-                ],
-            }
-
         def _tls_entry_status_icon(rec: dict[str, Any]) -> dict[str, str] | None:
             if rec.get("category") != "certificates":
                 return None
@@ -534,6 +539,7 @@ def render_profiles_view(
             has_remote_baseline = bool(gs and not gs.get("pending_push") and (gs.get("path") or gs.get("baseline")))
             entries.append(
                 {
+                    "id": item["id"],
                     "title": item["name"],
                     "subtitle": item.get("description") or "",
                     "type_badge": _compact_profile_type(item),
@@ -555,7 +561,6 @@ def render_profiles_view(
                     "copy_endpoint": f"/api/v1/profiles/{item['category']}/{item['id']}",
                     "delete_kind_label": "Profile",
                     "on_delete": lambda ck=item["category"], pid=item["id"]: _delete_item(ck, pid),
-                    "get_delete_impact": lambda r=item: _profile_delete_impact(r),
                 }
             )
 
@@ -581,6 +586,7 @@ def render_profiles_view(
                 if category == "certificates"
                 else ""
             ),
+            on_bulk_delete=_bulk_delete_items,
         )
 
     def _rebuild_editor() -> None:
@@ -621,33 +627,33 @@ def render_profiles_view(
                 elif category == "resolvers":
                     _render_resolver_fields(state, _refresh_preview)
                 elif category == "waf":
-                    server_auth_names = [
-                        p["name"]
+                    server_auth_recs = [
+                        p
                         for p in store.list_profiles("authentication")
                         if p.get("subtype") == "server"
                     ]
-                    _render_waf_fields(state, store, server_auth_names, _rebuild_editor, _refresh_preview)
+                    _render_waf_fields(state, store, server_auth_recs, _rebuild_editor, _refresh_preview)
                 elif category == "certificates":
-                    server_auth_names = [
-                        p["name"]
+                    server_auth_recs = [
+                        p
                         for p in store.list_profiles("authentication")
                         if p.get("subtype") == "server"
                     ]
-                    _render_tls_fields(state, store, server_auth_names, _rebuild_editor, _refresh_preview)
+                    _render_tls_fields(state, store, server_auth_recs, _rebuild_editor, _refresh_preview)
                 elif category == "cache":
                     _render_cache_fields(state, _refresh_preview)
                 elif category == "logging":
                     _render_logging_fields(state, _rebuild_editor, _refresh_preview)
                 elif category == "njs":
-                    server_auth_names = [
-                        p["name"]
+                    server_auth_recs = [
+                        p
                         for p in store.list_profiles("authentication")
                         if p.get("subtype") == "server"
                     ]
                     _render_njs_fields(
                         state,
                         store,
-                        server_auth_names,
+                        server_auth_recs,
                         is_dark_getter,
                         register_editor,
                         _rebuild_editor,
@@ -673,8 +679,10 @@ def render_profiles_view(
 
     if embedded:
         if initial_record is not None:
-            _populate_state_from_record(category, state, initial_record)
+            _populate_state_from_record(category, state, initial_record, store=store)
         else:
+            if initial_missing_id.strip():
+                state["_recreate_id"] = initial_missing_id.strip()
             if initial_subtype:
                 if category == "certificates":
                     state["asset_kind"] = "key" if initial_subtype == "key" else "certificate"
@@ -851,7 +859,22 @@ def _default_state_for(category: str) -> dict[str, Any]:
     }
 
 
-def _extract_data_and_subtype(eff_cat: str, s: dict[str, Any]) -> tuple[dict[str, Any], str]:
+def _resolve_server_auth_name(store: RedisStore | None, ref: str) -> str:
+    clean = (ref or "").strip()
+    if not clean:
+        return ""
+    if store is not None:
+        rec = store.resolve_profile("authentication", clean, subtype="server")
+        if rec:
+            return str(rec["name"])
+    return clean
+
+
+def _extract_data_and_subtype(
+    eff_cat: str,
+    s: dict[str, Any],
+    store: RedisStore | None = None,
+) -> tuple[dict[str, Any], str]:
     if eff_cat == "authentication":
         if s["subtype"] == "client":
             ctype = s["client_type"]
@@ -962,19 +985,20 @@ def _extract_data_and_subtype(eff_cat: str, s: dict[str, Any]) -> tuple[dict[str
         versions_out = []
         for v in s.get("versions") or []:
             mode = v.get("source_mode", "inline")
+            resolved_v_auth = _resolve_server_auth_name(store, str(v.get("server_auth") or ""))
             if mode == "url":
                 raw_url = str(v.get("url") or "").strip()
                 if not raw_url.lower().startswith(("http://", "https://")):
                     raise ValueError(f"Version '{v.get('tag', '')}' Source-of-Truth URL must start with http:// or https://")
                 sot: dict[str, Any] = {"content": raw_url}
-                if str(v.get("server_auth") or "").strip():
-                    sot["authentication"] = [{"profile": str(v["server_auth"]).strip()}]
+                if resolved_v_auth:
+                    sot["authentication"] = [{"profile": resolved_v_auth}]
             else:
                 raw_inline = str(v.get("content") or "").strip()
                 # Also handle if user pasted a URL directly while in inline mode
                 sot = {"content": raw_inline}
-                if raw_inline.lower().startswith(("http://", "https://")) and str(v.get("server_auth") or "").strip():
-                    sot["authentication"] = [{"profile": str(v["server_auth"]).strip()}]
+                if raw_inline.lower().startswith(("http://", "https://")) and resolved_v_auth:
+                    sot["authentication"] = [{"profile": resolved_v_auth}]
             versions_out.append(
                 {
                     "tag": str(v.get("tag") or "").strip(),
@@ -1037,20 +1061,21 @@ def _extract_data_and_subtype(eff_cat: str, s: dict[str, Any]) -> tuple[dict[str
 
     if eff_cat == "njs":
         mode = s.get("njs_source_mode", "inline")
+        resolved_njs_auth = _resolve_server_auth_name(store, str(s.get("njs_server_auth") or ""))
         if mode == "url":
             njs_url = str(s.get("njs_url") or "").strip()
             if not njs_url.lower().startswith(("http://", "https://")):
                 raise ValueError("njs Source-of-Truth URL must start with http:// or https://")
             file_sot: dict[str, Any] = {"content": njs_url}
-            if str(s.get("njs_server_auth") or "").strip():
-                file_sot["authentication"] = [{"profile": str(s["njs_server_auth"]).strip()}]
+            if resolved_njs_auth:
+                file_sot["authentication"] = [{"profile": resolved_njs_auth}]
         else:
             raw_code = str(s.get("njs_code") or "").strip()
             if not raw_code:
                 raise ValueError("JavaScript code cannot be empty.")
             file_sot = {"content": raw_code}
-            if raw_code.lower().startswith(("http://", "https://")) and str(s.get("njs_server_auth") or "").strip():
-                file_sot["authentication"] = [{"profile": str(s["njs_server_auth"]).strip()}]
+            if raw_code.lower().startswith(("http://", "https://")) and resolved_njs_auth:
+                file_sot["authentication"] = [{"profile": resolved_njs_auth}]
         return {
             "name": str(s.get("name") or "").strip(),
             "file": file_sot,
@@ -1058,20 +1083,21 @@ def _extract_data_and_subtype(eff_cat: str, s: dict[str, Any]) -> tuple[dict[str
 
     # TLS certificates & private keys
     mode = s.get("cert_source_mode", "inline")
+    resolved_cert_auth = _resolve_server_auth_name(store, str(s.get("cert_server_auth") or ""))
     if mode == "url":
         c_url = str(s.get("cert_url") or "").strip()
         if not c_url.lower().startswith(("http://", "https://")):
             raise ValueError("TLS Source-of-Truth URL must start with http:// or https://")
         cert_sot: dict[str, Any] = {"content": c_url}
-        if str(s.get("cert_server_auth") or "").strip():
-            cert_sot["authentication"] = [{"profile": str(s["cert_server_auth"]).strip()}]
+        if resolved_cert_auth:
+            cert_sot["authentication"] = [{"profile": resolved_cert_auth}]
     else:
         raw_pem = str(s.get("cert_pem") or "").strip()
         if not raw_pem:
             raise ValueError("PEM content cannot be empty.")
         cert_sot = {"content": raw_pem}
-        if raw_pem.lower().startswith(("http://", "https://")) and str(s.get("cert_server_auth") or "").strip():
-            cert_sot["authentication"] = [{"profile": str(s["cert_server_auth"]).strip()}]
+        if raw_pem.lower().startswith(("http://", "https://")) and resolved_cert_auth:
+            cert_sot["authentication"] = [{"profile": resolved_cert_auth}]
     return {
         "type": s["asset_kind"],
         "name": s["cert_name"].strip(),
@@ -1079,13 +1105,19 @@ def _extract_data_and_subtype(eff_cat: str, s: dict[str, Any]) -> tuple[dict[str
     }, s["asset_kind"]
 
 
-def _populate_state_from_record(view_cat: str, s: dict[str, Any], rec: dict[str, Any]) -> None:
+def _populate_state_from_record(
+    view_cat: str,
+    s: dict[str, Any],
+    rec: dict[str, Any],
+    store: RedisStore | None = None,
+) -> None:
     s.clear()
     s.update(_default_state_for(view_cat))
     s["id"] = rec["id"]
     s["description"] = rec.get("description", "")
     s["effective_category"] = rec["category"]
     d = rec.get("data") or {}
+    rec_meta = rec.get("ui_meta") or {}
 
     if rec["category"] == "authentication":
         s["subtype"] = rec.get("subtype") or "client"
@@ -1101,9 +1133,19 @@ def _populate_state_from_record(view_cat: str, s: dict[str, Any], rec: dict[str,
                 s["jwt_token_location"] = j.get("token_location", "")
             elif d.get("mtls"):
                 m = d["mtls"]
+                cc_rec = (
+                    store.get_profile("certificates", str(rec_meta.get("mtls_client_cert_id") or ""))
+                    if store and rec_meta.get("mtls_client_cert_id")
+                    else None
+                )
+                tca_rec = (
+                    store.get_profile("certificates", str(rec_meta.get("mtls_trusted_ca_id") or ""))
+                    if store and rec_meta.get("mtls_trusted_ca_id")
+                    else None
+                )
                 s["mtls_enabled"] = m.get("enabled", "on")
-                s["mtls_client_cert"] = m.get("client_certificates", "")
-                s["mtls_trusted_ca"] = m.get("trusted_ca_certificates", "")
+                s["mtls_client_cert"] = cc_rec["name"] if cc_rec else m.get("client_certificates", "")
+                s["mtls_trusted_ca"] = tca_rec["name"] if tca_rec else m.get("trusted_ca_certificates", "")
                 s["mtls_ocsp_enabled"] = (m.get("ocsp") or {}).get("enabled", "off")
                 s["mtls_ocsp_responder"] = (m.get("ocsp") or {}).get("responder", "")
             elif d.get("oidc"):
@@ -1128,8 +1170,18 @@ def _populate_state_from_record(view_cat: str, s: dict[str, Any], rec: dict[str,
                 s["token_username"] = t.get("username", "")
                 s["token_password"] = t.get("password", "")
             elif d.get("mtls"):
-                s["srv_mtls_cert"] = d["mtls"].get("certificate", "")
-                s["srv_mtls_key"] = d["mtls"].get("key", "")
+                sc_rec = (
+                    store.get_profile("certificates", str(rec_meta.get("srv_mtls_cert_id") or ""))
+                    if store and rec_meta.get("srv_mtls_cert_id")
+                    else None
+                )
+                sk_rec = (
+                    store.get_profile("certificates", str(rec_meta.get("srv_mtls_key_id") or ""))
+                    if store and rec_meta.get("srv_mtls_key_id")
+                    else None
+                )
+                s["srv_mtls_cert"] = sc_rec["name"] if sc_rec else d["mtls"].get("certificate", "")
+                s["srv_mtls_key"] = sk_rec["name"] if sk_rec else d["mtls"].get("key", "")
 
     elif rec["category"] == "authorization":
         s["name"] = d.get("name", "")
@@ -1190,20 +1242,25 @@ def _populate_state_from_record(view_cat: str, s: dict[str, Any], rec: dict[str,
                     "lp_source_mode": ui_meta.get("source_mode", "inline"),
                     "lp_json": reconstructed_json,
                     "lp_url": ui_meta.get("url", "https://gitops.example.com/waf/sec_log_all.json"),
-                    "lp_server_auth": ui_meta.get("server_auth", ""),
+                    "lp_server_auth": ui_meta.get("server_auth_id") or ui_meta.get("server_auth") or "",
                     "lp_fetch_on_save": bool(ui_meta.get("fetch_on_save", True)),
                 }
             )
         else:
             s["name"] = d.get("name", "")
             s["active_tag"] = d.get("active_tag", "")
+            ver_auth_ids = ui_meta.get("version_auth_ids") or []
             loaded_versions = []
-            for v in d.get("versions") or []:
+            for idx, v in enumerate(d.get("versions") or []):
                 raw_c = (v.get("contents") or {}).get("content", "")
                 s_auth = (
-                    (v.get("contents") or {}).get("authentication", [{}])[0].get("profile", "")
-                    if (v.get("contents") or {}).get("authentication")
-                    else ""
+                    str(ver_auth_ids[idx])
+                    if idx < len(ver_auth_ids) and ver_auth_ids[idx]
+                    else (
+                        (v.get("contents") or {}).get("authentication", [{}])[0].get("profile", "")
+                        if (v.get("contents") or {}).get("authentication")
+                        else ""
+                    )
                 )
                 is_remote = raw_c.lower().startswith(("http://", "https://"))
                 loaded_versions.append(
@@ -1223,7 +1280,8 @@ def _populate_state_from_record(view_cat: str, s: dict[str, Any], rec: dict[str,
         s["asset_kind"] = d.get("type", "certificate")
         s["cert_name"] = d.get("name", "")
         raw_cert_c = (d.get("contents") or {}).get("content", "")
-        cert_auth = (
+        meta_rec = rec.get("ui_meta") or {}
+        cert_auth = str(meta_rec.get("server_auth_id") or "").strip() or (
             (d.get("contents") or {}).get("authentication", [{}])[0].get("profile", "")
             if (d.get("contents") or {}).get("authentication")
             else ""
@@ -1237,7 +1295,6 @@ def _populate_state_from_record(view_cat: str, s: dict[str, Any], rec: dict[str,
         )
         s["cert_url"] = raw_cert_c if is_remote_cert else "https://gitops.example.com/certs/edge.crt"
         s["cert_server_auth"] = cert_auth
-        meta_rec = rec.get("ui_meta") or {}
         s["cert_fetched_info"] = (
             (meta_rec.get("key_info") if s["asset_kind"] == "key" else meta_rec.get("cert_info"))
             if is_remote_cert
@@ -1291,7 +1348,8 @@ def _populate_state_from_record(view_cat: str, s: dict[str, Any], rec: dict[str,
         s["name"] = d.get("name", "")
         file_d = d.get("file") or {}
         raw_njs_c = str(file_d.get("content") or "")
-        njs_auth = (
+        njs_meta = rec.get("ui_meta") or {}
+        njs_auth = str(njs_meta.get("server_auth_id") or "").strip() or (
             file_d["authentication"][0].get("profile", "")
             if file_d.get("authentication")
             else ""
@@ -1720,11 +1778,10 @@ def _render_resolver_fields(s: dict[str, Any], refresh: Callable[[], None]) -> N
 def _render_waf_fields(
     s: dict[str, Any],
     store: RedisStore,
-    server_auth_names: list[str],
+    server_auth_recs: list[dict[str, Any]],
     rebuild: Callable[[], None],
     refresh: Callable[[], None],
 ) -> None:
-    auth_opts = {"": "(None - Public / Unauthenticated URL)"} | {a: a for a in server_auth_names}
 
     ui.toggle(
         {
@@ -1813,6 +1870,12 @@ def _render_waf_fields(
                             ).props("flat dense round color=negative")
 
                     if v_mode == "url":
+                        v_auth_opts, v_auth_val = build_uuid_select_options(
+                            server_auth_recs,
+                            ver.get("server_auth", ""),
+                            empty_label="(None - Public / Unauthenticated URL)",
+                        )
+                        ver["server_auth"] = v_auth_val or ""
                         with ui.row().classes("w-full items-center gap-3 flex-wrap"):
                             ui.input(
                                 "Source of Truth URL (http:// or https://) *",
@@ -1823,9 +1886,9 @@ def _render_waf_fields(
                                 "HTTP(S) URL returning the F5 WAF policy JSON document (e.g. https://gitops.example.com/waf/strict_api_waf.json)."
                             )
                             ui.select(
-                                options=auth_opts,
+                                options=v_auth_opts,
                                 label="Upstream / SoT Authentication Profile",
-                                value=ver.get("server_auth", "") if ver.get("server_auth", "") in auth_opts else "",
+                                value=v_auth_val or "",
                                 on_change=lambda e, v=ver: (v.update({"server_auth": e.value or ""}), refresh()),
                             ).props("outlined dense").classes("w-72").tooltip(
                                 "Optional Upstream/SoT authentication profile from Redis (Bearer, Header, Basic, mTLS) used to fetch the policy URL."
@@ -1889,6 +1952,12 @@ def _render_waf_fields(
                     except Exception as exc:
                         ui.notify(f"Fetch failed: {exc}", type="negative")
 
+                lp_auth_opts, lp_auth_val = build_uuid_select_options(
+                    server_auth_recs,
+                    s.get("lp_server_auth", ""),
+                    empty_label="(None - Public / Unauthenticated URL)",
+                )
+                s["lp_server_auth"] = lp_auth_val or ""
                 with ui.row().classes("w-full items-center gap-3 flex-wrap"):
                     ui.input(
                         "Source of Truth URL (http:// or https://) *",
@@ -1899,9 +1968,9 @@ def _render_waf_fields(
                         "HTTP(S) URL serving the F5 WAF security log profile JSON (e.g. https://gitops.example.com/waf/sec_log_all.json)."
                     )
                     ui.select(
-                        options=auth_opts,
+                        options=lp_auth_opts,
                         label="Upstream / SoT Authentication Profile",
-                        value=s.get("lp_server_auth", "") if s.get("lp_server_auth", "") in auth_opts else "",
+                        value=lp_auth_val or "",
                         on_change=lambda e: s.update({"lp_server_auth": e.value or ""}),
                     ).props("outlined dense").classes("w-72").tooltip(
                         "Optional Upstream/SoT authentication profile from Redis used when downloading the log profile JSON."
@@ -2085,11 +2154,10 @@ def _render_private_key_info_panel(container: Any, key_info: dict[str, Any] | No
 def _render_tls_fields(
     s: dict[str, Any],
     store: RedisStore,
-    server_auth_names: list[str],
+    server_auth_recs: list[dict[str, Any]],
     rebuild: Callable[[], None],
     refresh: Callable[[], None],
 ) -> None:
-    auth_opts = {"": "(None - Public / Unauthenticated URL)"} | {a: a for a in server_auth_names}
 
     def _switch_kind(e: Any) -> None:
         new_kind = e.value
@@ -2197,10 +2265,16 @@ def _render_tls_fields(
                 ).props("outlined dense").classes("flex-1 min-w-[240px]").tooltip(
                     "HTTP(S) URL returning the PEM-encoded certificate or private key (e.g. https://vault.example.com/pki/edge.crt)."
                 )
+                cert_auth_opts, cert_auth_val = build_uuid_select_options(
+                    server_auth_recs,
+                    s.get("cert_server_auth", ""),
+                    empty_label="(None - Public / Unauthenticated URL)",
+                )
+                s["cert_server_auth"] = cert_auth_val or ""
                 ui.select(
-                    options=auth_opts,
+                    options=cert_auth_opts,
                     label="Upstream / SoT Authentication Profile",
-                    value=s.get("cert_server_auth", "") if s.get("cert_server_auth", "") in auth_opts else "",
+                    value=cert_auth_val or "",
                     on_change=lambda e: (
                         s.update({"cert_server_auth": e.value or "", "cert_fetched_info": None}),
                         sot_info_box.clear() if sot_info_box is not None else None,
@@ -2484,13 +2558,12 @@ def _render_logging_fields(s: dict[str, Any], rebuild: Callable[[], None], refre
 def _render_njs_fields(
     s: dict[str, Any],
     store: RedisStore,
-    server_auth_names: list[str],
+    server_auth_recs: list[dict[str, Any]],
     is_dark_getter: Callable[[], bool],
     register_editor: Callable[[Any], None],
     rebuild: Callable[[], None],
     refresh: Callable[[], None],
 ) -> None:
-    auth_opts = {"": "(None - Public URL)"} | {a: a for a in server_auth_names}
 
     async def _handle_njs_upload(e: events.UploadEventArguments) -> None:
         text = await e.file.text()
@@ -2531,10 +2604,16 @@ def _render_njs_fields(
                 ).props("outlined dense").classes("flex-1 min-w-[240px]").tooltip(
                     "HTTP(S) URL returning the NGINX JavaScript (.js) module file (e.g. https://gitops.example.com/njs/edge_handlers.js)."
                 )
+                njs_auth_opts, njs_auth_val = build_uuid_select_options(
+                    server_auth_recs,
+                    s.get("njs_server_auth", ""),
+                    empty_label="(None - Public URL)",
+                )
+                s["njs_server_auth"] = njs_auth_val or ""
                 ui.select(
-                    options=auth_opts,
+                    options=njs_auth_opts,
                     label="Upstream / SoT Authentication Profile",
-                    value=s.get("njs_server_auth", "") if s.get("njs_server_auth", "") in auth_opts else "",
+                    value=njs_auth_val or "",
                     on_change=lambda e: (s.update({"njs_server_auth": e.value or ""}), refresh()),
                 ).props("outlined dense").classes("w-72").tooltip(
                     "Optional Upstream/SoT authentication profile from Redis used by NGINX Declarative API to fetch the remote JavaScript URL."

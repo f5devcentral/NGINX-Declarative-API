@@ -21,7 +21,6 @@ from app.builder import (
 from app.github_sync import resync_entity_from_github
 from app.license_inspector import get_license_record_expiry_status
 from app.store import RedisStore, resolve_output_submission_timeout
-from app.ui.deployment_graph import collect_composition_invalid_details
 from app.ui.theme import (
     LiveJsonPanel,
     copy_to_clipboard,
@@ -31,7 +30,6 @@ from app.ui.theme import (
     next_clone_name,
     page_title_bar,
     render_git_origin_banner,
-    render_invalid_diagnostics_banner,
     render_saved_redis_sidebar,
     set_nd_badge_variant,
 )
@@ -65,7 +63,7 @@ def render_deployments_view(
                 if any(d["id"] == selected_deployment_id for d in deployments)
                 else (deployments[0]["id"] if deployments else "")
             ),
-            "license_name": "",
+            "license_id": "",
             "dapi_url": store.settings.dapi_base_url,
             "config_uid": "",
         }
@@ -144,9 +142,9 @@ def render_deployments_view(
             return
 
         full_ep = f"/api/v1/declarations/full?output_id={oid}&deployment_id={did}"
-        lic_name = str(composer_state.get("license_name") or "").strip()
-        if lic_name:
-            full_ep = f"{full_ep}&license_name={quote(lic_name)}"
+        lic_id = str(composer_state.get("license_id") or "").strip()
+        if lic_id:
+            full_ep = f"{full_ep}&license_id={quote(lic_id)}"
         try:
             out_rec = store.get_output(oid)
             dep_rec = store.get_deployment(did)
@@ -158,12 +156,12 @@ def render_deployments_view(
                 )
                 return
             lic_dict: dict[str, Any] | None = None
-            if lic_name:
-                lic_rec = store.find_license_by_name(lic_name)
+            if lic_id:
+                lic_rec = store.resolve_license(lic_id)
                 if not lic_rec:
                     preview.update_preview(
                         payload=None,
-                        error=f"Selected NGINX License '{lic_name}' no longer exists in Redis.",
+                        error=f"Selected NGINX License (UUID: {lic_id}) no longer exists in Redis.",
                         endpoint_url=full_ep,
                     )
                     return
@@ -188,12 +186,12 @@ def render_deployments_view(
             ui.notify("Missing Output Profile or Deployment.", type="negative")
             return
 
-        lic_name = str(composer_state.get("license_name") or "").strip()
+        lic_id = str(composer_state.get("license_id") or "").strip()
         lic_dict: dict[str, Any] | None = None
-        if lic_name:
-            lic_rec = store.find_license_by_name(lic_name)
+        if lic_id:
+            lic_rec = store.resolve_license(lic_id)
             if not lic_rec:
-                ui.notify(f"Selected NGINX License '{lic_name}' no longer exists in Redis.", type="negative")
+                ui.notify(f"Selected NGINX License (UUID: {lic_id}) no longer exists in Redis.", type="negative")
                 return
             lic_dict = lic_rec.get("data") or {}
 
@@ -586,7 +584,7 @@ def render_deployments_view(
                 "description": fresh.get("description", ""),
                 "output_id": fresh.get("output_id", ""),
                 "deployment_id": fresh.get("deployment_id", ""),
-                "license_name": fresh.get("license_name", ""),
+                "license_id": fresh.get("license_id", ""),
                 "dapi_url": fresh.get("dapi_url") or store.settings.dapi_base_url,
                 "config_uid": fresh.get("config_uid", ""),
             }
@@ -613,7 +611,7 @@ def render_deployments_view(
                 "description": fresh.get("description", ""),
                 "output_id": fresh.get("output_id", ""),
                 "deployment_id": fresh.get("deployment_id", ""),
-                "license_name": fresh.get("license_name", ""),
+                "license_id": fresh.get("license_id", ""),
                 "dapi_url": fresh.get("dapi_url") or store.settings.dapi_base_url,
                 "config_uid": fresh.get("config_uid", ""),
             }
@@ -642,7 +640,7 @@ def render_deployments_view(
                 description=composer_state["description"],
                 dapi_url=composer_state["dapi_url"],
                 config_uid=composer_state["config_uid"],
-                license_name=composer_state.get("license_name", ""),
+                license_id=composer_state.get("license_id", ""),
                 composition_id=target_id,
             )
             composer_state["id"] = saved["id"]
@@ -664,6 +662,22 @@ def render_deployments_view(
             view_mode["open"] = False
             _ensure_right_pane()
         ui.notify("Composer deleted from Redis.", type="info")
+        _rebuild_saved_list()
+        if view_mode["open"]:
+            _rebuild_left()
+            _rebuild_actions()
+            _refresh_composer_preview()
+        on_data_changed()
+
+    def _bulk_delete_compositions(cids: list[str]) -> None:
+        deleted_set = set(cids)
+        for cid in cids:
+            store.delete_composition(cid)
+        if composer_state.get("id") in deleted_set:
+            composer_state["id"] = ""
+            view_mode["open"] = False
+            _ensure_right_pane()
+        ui.notify(f"Deleted {len(cids)} Composer(s) from Redis.", type="info")
         _rebuild_saved_list()
         if view_mode["open"]:
             _rebuild_left()
@@ -693,7 +707,6 @@ def render_deployments_view(
                 error_message=str(exc),
                 on_add=_on_add,
                 add_tooltip="Add a new Composer",
-                show_validity_filter=True,
             )
             return
 
@@ -701,31 +714,32 @@ def render_deployments_view(
         gh_enabled = store.is_github_enabled()
         out_by_id = {o["id"]: o["name"] for o in store.list_outputs()}
         dep_by_id = {d["id"]: d["name"] for d in store.list_deployments()}
+        lic_by_id = {l["id"]: l["name"] for l in store.list_licenses()}
         entries: list[dict[str, Any]] = []
         for comp in items:
             oid = comp.get("output_id", "")
             did = comp.get("deployment_id", "")
-            lic_nm = str(comp.get("license_name") or "").strip()
-            resolved_out_name = out_by_id.get(oid) or comp.get("output_name") or ""
-            resolved_dep_name = dep_by_id.get(did) or comp.get("deployment_name") or ""
+            lid = str(comp.get("license_id") or "").strip()
+            resolved_out_name = out_by_id.get(oid) or ""
+            resolved_dep_name = dep_by_id.get(did) or ""
+            resolved_lic_name = lic_by_id.get(lid) or (f"{lid[:8]}…" if lid else "")
             pairing_summary = " → ".join(p for p in (resolved_out_name, resolved_dep_name) if p)
-            lic_summary = f"License: {lic_nm}" if lic_nm else ""
+            lic_summary = f"License: {resolved_lic_name}" if resolved_lic_name else ""
             raw_desc = str(comp.get("description") or "").strip()
             sub_txt = " · ".join(p for p in (pairing_summary, lic_summary, raw_desc) if p)
             gs = comp.get("git_sync") if (gh_configured and isinstance(comp.get("git_sync"), dict)) else None
             has_remote_baseline = bool(gs and not gs.get("pending_push") and (gs.get("path") or gs.get("baseline")))
             copy_ep = f"/api/v1/declarations/full?output_id={oid}&deployment_id={did}"
-            if lic_nm:
-                copy_ep = f"{copy_ep}&license_name={quote(lic_nm)}"
+            if lid:
+                copy_ep = f"{copy_ep}&license_id={quote(lid)}"
             entries.append(
                 {
+                    "id": comp["id"],
                     "title": comp["name"],
                     "subtitle": sub_txt,
                     "type_badge": "Full",
                     "type_variant": "sky",
                     "is_selected": view_mode["open"] and comp["id"] == composer_state.get("id"),
-                    "is_invalid": bool(comp.get("invalid")),
-                    "invalid_reasons": list(comp.get("invalid_reasons") or []),
                     "is_git_updated": bool(gs and gs.get("updated")),
                     "is_git_pending_push": bool(gs and gs.get("pending_push")),
                     "git_repo_label": f"{gs.get('repo_full_name', 'GitHub')}@{gs.get('branch', 'main')}" if gs else "",
@@ -748,7 +762,7 @@ def render_deployments_view(
             empty_message="No composers stored in Redis yet. Click Add above to combine an Output Profile and a Deployment.",
             on_add=_on_add,
             add_tooltip="Add a new Composer",
-            show_validity_filter=True,
+            on_bulk_delete=_bulk_delete_compositions,
         )
 
     def _rebuild_left() -> None:
@@ -776,17 +790,23 @@ def render_deployments_view(
             for d in curr_deps
         }
         lic_opts: dict[str, str] = {"": "(None — preserve instance license)"}
+        lic_name_to_id: dict[str, str] = {}
         for lic in curr_licenses:
+            l_id = lic["id"]
             l_name = lic["name"]
+            lic_name_to_id[l_name] = l_id
             l_ep = str((lic.get("data") or {}).get("endpoint") or "product.connect.nginx.com")
             l_jwt = get_license_record_expiry_status(lic)
             if l_jwt and l_jwt.get("valid_jwt") and l_jwt.get("expiration_date"):
-                lic_opts[l_name] = f"{l_name} ({l_ep} · Exp: {l_jwt['expiration_date']})"
+                lic_opts[l_id] = f"{l_name} ({l_ep} · {l_id[:8]} · Exp: {l_jwt['expiration_date']})"
             else:
-                lic_opts[l_name] = f"{l_name} ({l_ep})"
-        cur_lic_name = str(composer_state.get("license_name") or "").strip()
-        if cur_lic_name and cur_lic_name not in lic_opts:
-            lic_opts[cur_lic_name] = f"{cur_lic_name} (missing in Redis)"
+                lic_opts[l_id] = f"{l_name} ({l_ep} · {l_id[:8]})"
+        cur_lic_id = str(composer_state.get("license_id") or "").strip()
+        if cur_lic_id and cur_lic_id not in lic_opts and cur_lic_id in lic_name_to_id:
+            cur_lic_id = lic_name_to_id[cur_lic_id]
+            composer_state["license_id"] = cur_lic_id
+        if cur_lic_id and cur_lic_id not in lic_opts:
+            lic_opts[cur_lic_id] = f"{cur_lic_id[:8]}… (missing in Redis)"
         selected_dep_rec = next((d for d in curr_deps if d["id"] == composer_state["deployment_id"]), None)
         cur_comp_rec = store.get_composition(composer_state["id"]) if composer_state.get("id") else None
 
@@ -800,21 +820,22 @@ def render_deployments_view(
                     lambda cid_val=cur_comp_rec["id"]: _resync_composition(cid_val),
                     can_resync=store.is_github_enabled(),
                 )
-            if cur_comp_rec and cur_comp_rec.get("invalid"):
-                render_invalid_diagnostics_banner(
-                    "Full Composer",
-                    collect_composition_invalid_details(
-                        cur_comp_rec,
-                        str(composer_state.get("output_id") or ""),
-                        str(composer_state.get("deployment_id") or ""),
-                        store,
-                        license_name=str(composer_state.get("license_name") or ""),
-                    ),
-                )
             with ui.card().classes("nd-card w-full p-5 gap-3"):
-                ui.label("Full Declarative JSON Composer").classes(
-                    "text-sm font-bold uppercase tracking-wider text-emerald-500"
-                )
+                with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
+                    ui.label("Full Declarative JSON Composer").classes(
+                        "text-sm font-bold uppercase tracking-wider text-emerald-500"
+                    )
+                    if composer_state.get("id"):
+                        with ui.row().classes("items-center gap-1"):
+                            nd_badge(
+                                f"ID: {composer_state['id']}",
+                                variant="emerald",
+                                extra_classes="font-mono text-xs",
+                            )
+                            ui.button(
+                                icon="content_copy",
+                                on_click=lambda: copy_to_clipboard(composer_state["id"], "Composer ID copied"),
+                            ).props(f'flat dense round size=xs data-nd-copy="{composer_state["id"]}"')
                 with ui.row().classes("w-full gap-3 flex-wrap"):
                     ui.input(
                         "Profile / Composer Name *",
@@ -870,22 +891,22 @@ def render_deployments_view(
                 with ui.row().classes("w-full gap-3 flex-wrap items-center"):
                     ui.select(
                         options=lic_opts,
-                        label="Select NGINX License (by Name — Redis Only)",
-                        value=cur_lic_name if cur_lic_name in lic_opts else "",
+                        label="Select NGINX License (Unique ID — Redis Only)",
+                        value=cur_lic_id if cur_lic_id in lic_opts else "",
                         on_change=lambda e: (
-                            composer_state.update({"license_name": str(e.value or "")}),
+                            composer_state.update({"license_id": str(e.value or "")}),
                             _rebuild_left(),
                             _refresh_composer_preview(),
                         ),
                     ).props("outlined dense").classes("w-full").tooltip(
-                        "Optional NGINX Plus license from Redis to inject into the composed declaration. Saved Composer JSONs reference the license strictly by name so raw JWT tokens never leave Redis."
+                        "Optional NGINX Plus license from Redis to inject into the composed payload. Saved Composer JSONs reference the license strictly by UUID so raw JWT tokens never leave Redis."
                     )
 
                 oid = composer_state["output_id"] or "<output_id>"
                 did = composer_state["deployment_id"] or "<deployment_id>"
                 full_json_path = f"/api/v1/declarations/full?output_id={oid}&deployment_id={did}"
-                if cur_lic_name:
-                    full_json_path = f"{full_json_path}&license_name={quote(cur_lic_name)}"
+                if cur_lic_id:
+                    full_json_path = f"{full_json_path}&license_id={quote(cur_lic_id)}"
                 with ui.column().classes("w-full nd-subcard p-3 gap-2"):
                     ui.label("Programmatic REST API Endpoints").classes("text-xs font-semibold nd-muted")
                     _endpoint_copy_row(

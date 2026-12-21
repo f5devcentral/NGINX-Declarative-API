@@ -166,22 +166,23 @@ def test_licenses_rest_api_composer_injection_rename_and_delete(api_client: Test
     assert dep_resp.status_code == 201
     dep_id = dep_resp.json()["id"]
 
-    # Create Saved & Full Composer referencing the license strictly by name
+    # Create Saved & Full Composer referencing the license strictly by UUID
     comp_resp = api_client.post(
         "/api/v1/compositions",
         json={
             "name": "Prod Petstore Full Bundle",
             "output_id": out_id,
             "deployment_id": dep_id,
-            "license_name": "Prod NGINX Plus Subscription",
+            "license_id": lic_id,
         },
     )
     assert comp_resp.status_code == 201
     comp_id = comp_resp.json()["id"]
 
-    # Full Composer metadata JSON must reference license by name ONLY and NEVER contain the actual JWT token
+    # Full Composer metadata JSON must reference license by UUID ONLY and NEVER contain the actual JWT token
     comp_meta = api_client.get(f"/api/v1/compositions/{comp_id}").json()
-    assert comp_meta["license_name"] == "Prod NGINX Plus Subscription"
+    assert comp_meta["license_id"] == lic_id
+    assert "license_name" not in comp_meta
     assert secret_jwt not in json.dumps(comp_meta)
 
     # Composed full declaration dynamically injects .output.license from Redis
@@ -199,48 +200,50 @@ def test_licenses_rest_api_composer_injection_rename_and_delete(api_client: Test
         "proxy_password": "proxy-secret-pw",
     }
 
-    # Query endpoint /api/v1/declarations/full with license_name also injects .output.license
+    # Query endpoint /api/v1/declarations/full with license_id also injects .output.license
     query_full = api_client.get(
         "/api/v1/declarations/full",
         params={
             "output_id": out_id,
             "deployment_id": dep_id,
-            "license_name": "Prod NGINX Plus Subscription",
+            "license_id": lic_id,
         },
     )
     assert query_full.status_code == 200
     assert query_full.json()["output"]["license"]["token"] == secret_jwt
 
-    # Renaming the license cascades to the Full Composer
+    # Renaming the license and changing its description preserves UUID references without breaking dependencies
     ren_resp = api_client.put(
         f"/api/v1/licenses/{lic_id}",
         json={
             "name": "Enterprise R33 License Renamed",
-            "description": "Renamed license",
+            "description": "Renamed license description",
             "data": lic_decl.json(),
         },
     )
     assert ren_resp.status_code == 200
     comp_after_rename = api_client.get(f"/api/v1/compositions/{comp_id}").json()
-    assert comp_after_rename["license_name"] == "Enterprise R33 License Renamed"
+    assert comp_after_rename["license_id"] == lic_id
+    assert "license_name" not in comp_after_rename
     assert secret_jwt not in json.dumps(comp_after_rename)
+    assert api_client.get(f"/api/v1/compositions/{comp_id}/declaration").status_code == 200
 
-    # Deleting the license marks the referencing Full Composer invalid
+    # Deleting the license removes it cleanly without valid/invalid state fields on Composer
     del_resp = api_client.delete(f"/api/v1/licenses/{lic_id}")
     assert del_resp.status_code == 200
     comp_after_del = api_client.get(f"/api/v1/compositions/{comp_id}").json()
-    assert comp_after_del["invalid"] is True
-    assert any("Enterprise R33 License Renamed" in r for r in comp_after_del["invalid_reasons"])
+    assert "invalid" not in comp_after_del
+    assert "invalid_reasons" not in comp_after_del
     assert api_client.get(f"/api/v1/compositions/{comp_id}/declaration").status_code == 422
 
-    # Recreating the missing license auto-heals the Full Composer
+    # Recreating the missing license with its UUID restores full declaration assembly
     recreate = api_client.post(
         "/api/v1/licenses",
-        json={"name": "Enterprise R33 License Renamed", "data": lic_decl.json()},
+        json={"id": lic_id, "name": "Enterprise R33 License Restored", "data": lic_decl.json()},
     )
     assert recreate.status_code == 201
     comp_healed = api_client.get(f"/api/v1/compositions/{comp_id}").json()
-    assert comp_healed["invalid"] is False
+    assert "invalid" not in comp_healed
     assert api_client.get(f"/api/v1/compositions/{comp_id}/declaration").status_code == 200
 
 
@@ -312,8 +315,10 @@ def test_licenses_strictly_redis_only_and_never_pushed_to_github(fake_store: Red
             name="Prod Full Composer",
             output_id=out["id"],
             deployment_id=dep["id"],
-            license_name="Confidential NGINX License",
+            license_id=saved_lic["id"],
         )
+        assert comp["license_id"] == saved_lic["id"]
+        assert "license_name" not in comp
         assert secret_jwt not in json.dumps(comp)
 
         push_res = push_redis_changes_to_github(fake_store, gh_prof["id"], include_all_local=True)
@@ -324,7 +329,8 @@ def test_licenses_strictly_redis_only_and_never_pushed_to_github(fake_store: Red
         serialized_repo = json.dumps(remote_files)
         assert secret_jwt not in serialized_repo
         assert "FNI-SUPER-SECRET-SUBSCRIPTION" not in serialized_repo
-        assert remote_files["composers/Prod_Full_Composer.json"]["license_name"] == "Confidential NGINX License"
+        assert remote_files["composers/Prod_Full_Composer.json"]["license_id"] == saved_lic["id"]
+        assert "license_name" not in remote_files["composers/Prod_Full_Composer.json"]
         assert "full_declaration" not in remote_files["composers/Prod_Full_Composer.json"]
 
         # Pull into a fresh Redis instance where the license hasn't been added yet
@@ -341,16 +347,17 @@ def test_licenses_strictly_redis_only_and_never_pushed_to_github(fake_store: Red
         assert fresh_store.list_licenses() == []
 
         pulled_comp = fresh_store.list_compositions()[0]
-        assert pulled_comp["license_name"] == "Confidential NGINX License"
-        assert pulled_comp["invalid"] is True
+        assert pulled_comp["license_id"] == saved_lic["id"]
+        assert "invalid" not in pulled_comp
         assert pulled_comp["git_sync"]["updated"] is False
 
-        # Once the operator adds 'Confidential NGINX License' to local Redis, the Composer becomes valid
+        # Once the operator adds the license with its UUID to local Redis, it resolves cleanly
         fresh_store.save_license(
             name="Confidential NGINX License",
             data=saved_lic["data"],
+            license_id=saved_lic["id"],
         )
         healed_comp = fresh_store.get_composition(pulled_comp["id"])
-        assert healed_comp is not None and healed_comp["invalid"] is False
+        assert healed_comp is not None and "invalid" not in healed_comp
     finally:
         set_github_http_transport_for_tests(None)

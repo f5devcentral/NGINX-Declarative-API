@@ -7,7 +7,7 @@ from typing import Any, Callable
 
 from nicegui import ui
 
-from app.store import RedisStore, rename_profile_in_ui_state
+from app.store import RedisStore, is_valid_uuid, normalize_deployment_ui_state_to_uuids
 from app.ui.profiles_view import CATEGORY_META, render_profiles_view
 from app.ui.theme import nd_badge, page_title_bar
 
@@ -33,35 +33,26 @@ USE_CASE_META: dict[str, tuple[str, str]] = {
 def _resolve_profile_in_store(
     store: RedisStore,
     category: str,
-    prof_name: str,
+    prof_ref: str,
     subtype_hint: str = "",
 ) -> dict[str, Any] | None:
-    clean = (prof_name or "").strip()
+    clean = (prof_ref or "").strip()
     if not clean:
         return None
-    if category == "njs":
-        rec = store.find_profile_by_name("njs", clean)
-        if not rec:
-            norm = clean.replace(" ", "_")
-            for cand in store.list_profiles("njs"):
-                if str(cand.get("name") or "").replace(" ", "_") == norm:
-                    return cand
-        return rec
-    if category == "certificates" and subtype_hint in ("certificate", "key"):
-        for cand in store.list_profiles("certificates"):
-            c_type = str((cand.get("data") or {}).get("type") or cand.get("subtype") or "certificate").lower()
-            if cand.get("name") == clean and c_type == subtype_hint:
-                return cand
-        return store.find_profile_by_name("certificates", clean)
-    if subtype_hint:
-        return store.find_profile_by_name(category, clean, subtype=subtype_hint) or store.find_profile_by_name(
-            category, clean
-        )
-    return store.find_profile_by_name(category, clean)
+    eff_sub: str | None
+    if subtype_hint == "client":
+        eff_sub = "!server"
+    elif subtype_hint:
+        eff_sub = subtype_hint
+    else:
+        eff_sub = None
+    if eff_sub:
+        return store.resolve_profile(category, clean, subtype=eff_sub) or store.resolve_profile(category, clean)
+    return store.resolve_profile(category, clean)
 
 
-def _canonical_profile_node_id(category: str, subtype: str, name: str) -> str:
-    """Build a stable graph node ID independent of internal default subtype aliases."""
+def _canonical_profile_node_id(category: str, subtype: str, key_or_uuid: str) -> str:
+    """Build a stable graph node ID keyed by the profile's immutable UUID."""
     sub = (subtype or "").strip().lower()
     if category == "certificates":
         bucket = "key" if sub == "key" else "certificate"
@@ -73,36 +64,51 @@ def _canonical_profile_node_id(category: str, subtype: str, name: str) -> str:
         bucket = "stream" if sub == "stream" else "http"
     else:
         bucket = "profile"
-    return f"prof:{category}:{bucket}:{name}"
+    return f"prof:{category}:{bucket}:{key_or_uuid}"
 
 
 def _extract_sot_server_auth_refs(category: str, rec: dict[str, Any] | None) -> list[str]:
-    """Return any Source-of-Truth ``authentication`` (server) profile names referenced inside *rec*."""
+    """Return any Source-of-Truth ``authentication`` (server) profile UUIDs (or names) referenced inside *rec*."""
     if not rec:
         return []
     data = rec.get("data") or {}
+    meta = rec.get("ui_meta") or {}
     refs: list[str] = []
     if category == "waf":
         if rec.get("subtype") == "log_profile":
-            srv_a = str((rec.get("ui_meta") or {}).get("server_auth") or "").strip()
+            srv_a = str(meta.get("server_auth_id") or meta.get("server_auth") or "").strip()
             if srv_a:
                 refs.append(srv_a)
         else:
-            for ver in data.get("versions") or []:
-                for ar in ((ver.get("contents") or {}).get("authentication") or []):
-                    p = str(ar.get("profile") or "").strip()
-                    if p and p not in refs:
-                        refs.append(p)
+            ver_ids = meta.get("version_auth_ids") or []
+            for idx, ver in enumerate(data.get("versions") or []):
+                vid = str(ver_ids[idx] if idx < len(ver_ids) else "").strip()
+                if vid:
+                    if vid not in refs:
+                        refs.append(vid)
+                else:
+                    for ar in ((ver.get("contents") or {}).get("authentication") or []):
+                        p = str(ar.get("profile") or "").strip()
+                        if p and p not in refs:
+                            refs.append(p)
     elif category == "certificates":
-        for ar in ((data.get("contents") or {}).get("authentication") or []):
-            p = str(ar.get("profile") or "").strip()
-            if p and p not in refs:
-                refs.append(p)
+        srv_a = str(meta.get("server_auth_id") or "").strip()
+        if srv_a:
+            refs.append(srv_a)
+        else:
+            for ar in ((data.get("contents") or {}).get("authentication") or []):
+                p = str(ar.get("profile") or "").strip()
+                if p and p not in refs:
+                    refs.append(p)
     elif category == "njs":
-        for ar in ((data.get("file") or {}).get("authentication") or []):
-            p = str(ar.get("profile") or "").strip()
-            if p and p not in refs:
-                refs.append(p)
+        srv_a = str(meta.get("server_auth_id") or "").strip()
+        if srv_a:
+            refs.append(srv_a)
+        else:
+            for ar in ((data.get("file") or {}).get("authentication") or []):
+                p = str(ar.get("profile") or "").strip()
+                if p and p not in refs:
+                    refs.append(p)
     return refs
 
 
@@ -120,7 +126,6 @@ def extract_deployment_graph_model(
     deployment_name: str,
     ui_state: dict[str, Any],
     store: RedisStore,
-    is_invalid: bool = False,
 ) -> dict[str, Any]:
     """Build the Deployment Layout DAG: root = Deployment, middle = Listeners/Servers/Routes/Upstreams, leaves = Profiles."""
     uc_label, uc_icon = USE_CASE_META.get(use_case, ("Deployment", "layers"))
@@ -131,11 +136,10 @@ def extract_deployment_graph_model(
         "id": root_id,
         "kind": "deployment",
         "title": (deployment_name or "").strip() or f"Untitled {uc_label}",
-        "subtitle": "Invalid — missing references" if is_invalid else uc_label,
+        "subtitle": uc_label,
         "description": dep_desc,
         "badge": "API GW" if use_case == "api_gateway" else ("Stream" if use_case == "stream" else "LB / RP"),
         "icon": uc_icon,
-        "is_invalid": is_invalid,
         "missing": False,
         "layer": 0,
     }
@@ -156,7 +160,6 @@ def extract_deployment_graph_model(
                 "description": "",
                 "badge": badge,
                 "icon": icon,
-                "is_invalid": False,
                 "missing": False,
                 "layer": layer,
             }
@@ -194,19 +197,25 @@ def extract_deployment_graph_model(
     def _add_profile(
         source_id: str,
         category: str,
-        prof_name: str,
+        prof_ref: str,
         edge_label: str,
         subtype_hint: str = "",
         context_label: str = "",
     ) -> None:
-        clean_name = (prof_name or "").strip()
-        if not clean_name:
+        clean_ref = (prof_ref or "").strip()
+        if not clean_ref:
             return
-        rec = _resolve_profile_in_store(store, category, clean_name, subtype_hint=subtype_hint)
+        rec = _resolve_profile_in_store(store, category, clean_ref, subtype_hint=subtype_hint)
         resolved_sub = str((rec or {}).get("subtype") or subtype_hint or "").strip()
-        canonical_name = str((rec or {}).get("name") or clean_name)
+        prof_id = str(rec["id"]) if rec else (clean_ref if is_valid_uuid(clean_ref) else "")
+        canonical_name = (
+            str(rec.get("name") or clean_ref)
+            if rec
+            else (f"Missing ({clean_ref[:8]}…)" if is_valid_uuid(clean_ref) else clean_ref)
+        )
         prof_desc = str((rec or {}).get("description") or "").strip()
-        pid = _canonical_profile_node_id(category, resolved_sub, canonical_name)
+        node_key = prof_id or canonical_name
+        pid = _canonical_profile_node_id(category, resolved_sub, node_key)
 
         if pid not in profile_nodes:
             short_cat, cat_icon = PROFILE_CATEGORY_BADGE.get(category, (category, "tune"))
@@ -225,10 +234,11 @@ def extract_deployment_graph_model(
                 "icon": cat_icon,
                 "category": category,
                 "subtype": resolved_sub,
+                "profile_id": prof_id,
+                "raw_ref": clean_ref,
                 "profile_name": canonical_name,
                 "record": rec,
                 "missing": rec is None,
-                "is_invalid": rec is None,
                 "contexts": [],
             }
         if context_label and context_label not in profile_nodes[pid]["contexts"]:
@@ -246,11 +256,11 @@ def extract_deployment_graph_model(
                 }
             )
 
-        for sot_auth_name in _extract_sot_server_auth_refs(category, rec):
+        for sot_auth_ref in _extract_sot_server_auth_refs(category, rec):
             _add_profile(
                 source_id,
                 "authentication",
-                sot_auth_name,
+                sot_auth_ref,
                 f"sot auth ({canonical_name})",
                 subtype_hint="server",
                 context_label=f"SoT auth for {category} '{canonical_name}'",
@@ -493,75 +503,6 @@ def extract_deployment_graph_model(
         "profiles": ordered_profiles,
         "root": root_node,
     }
-
-
-def collect_deployment_invalid_details(
-    dep_rec: dict[str, Any] | None,
-    ui_state: dict[str, Any],
-    use_case: str,
-    store: RedisStore,
-) -> list[str]:
-    """Collect persisted invalidation reasons plus live missing-profile diagnostics for an invalid deployment."""
-    reasons: list[str] = []
-    for r in (dep_rec or {}).get("invalid_reasons") or []:
-        if str(r).strip() and str(r).strip() not in reasons:
-            reasons.append(str(r).strip())
-
-    model = extract_deployment_graph_model(
-        use_case=use_case,
-        deployment_name=str((dep_rec or {}).get("name") or ""),
-        ui_state=ui_state,
-        store=store,
-        is_invalid=bool((dep_rec or {}).get("invalid")),
-    )
-    for prof in model["profiles"]:
-        if prof["missing"]:
-            cat_title = CATEGORY_META.get(prof["category"], {}).get("title", prof["category"]).rstrip("s")
-            where = ", ".join(prof.get("contexts") or [])
-            detail = (
-                f"Missing {cat_title} '{prof['profile_name']}' in Redis"
-                + (f" (referenced by: {where})." if where else ".")
-            )
-            if detail not in reasons:
-                reasons.append(detail)
-    return reasons
-
-
-def collect_composition_invalid_details(
-    comp_rec: dict[str, Any] | None,
-    output_id: str,
-    deployment_id: str,
-    store: RedisStore,
-    license_name: str = "",
-) -> list[str]:
-    """Collect persisted invalidation reasons plus live missing Output/Deployment/License diagnostics for a Composer."""
-    reasons: list[str] = []
-    for r in (comp_rec or {}).get("invalid_reasons") or []:
-        if str(r).strip() and str(r).strip() not in reasons:
-            reasons.append(str(r).strip())
-
-    oid = (output_id or "").strip()
-    did = (deployment_id or "").strip()
-    lic_name = (license_name or str((comp_rec or {}).get("license_name") or "")).strip()
-    out_rec = store.get_output(oid) if oid else None
-    dep_rec = store.get_deployment(did) if did else None
-    if not oid or out_rec is None:
-        msg = f"Referenced Output Profile (ID: {oid or 'none'}) no longer exists in Redis."
-        if msg not in reasons:
-            reasons.append(msg)
-    if not did or dep_rec is None:
-        msg = f"Referenced Deployment (ID: {did or 'none'}) no longer exists in Redis."
-        if msg not in reasons:
-            reasons.append(msg)
-    elif dep_rec.get("invalid"):
-        dep_reasons = "; ".join(dep_rec.get("invalid_reasons") or ["missing profile reference"])
-        msg = f"Referenced Deployment '{dep_rec.get('name', did)}' is itself invalid ({dep_reasons})."
-        if msg not in reasons:
-            reasons.append(msg)
-    if lic_name and store.find_license_by_name(lic_name) is None:
-        if not any(f"NGINX License '{lic_name}'" in r for r in reasons):
-            reasons.append(f"Referenced NGINX License '{lic_name}' no longer exists in Redis.")
-    return reasons
 
 
 def _count_adjacent_crossings(
@@ -1190,18 +1131,11 @@ def render_deployment_graph_workspace(
     def _render_graph_canvas() -> dict[str, Any]:
         direction = str(graph_state.get("direction") or "lr")
         custom_pos = (graph_state.get("custom_positions") or {}).get(direction) or {}
-        fresh_dep = (
-            store.get_deployment(str(deployment_record["id"]))
-            if (deployment_record and deployment_record.get("id"))
-            else deployment_record
-        )
-        is_inv = bool((fresh_dep or {}).get("invalid"))
         raw_model = extract_deployment_graph_model(
             use_case=use_case,
             deployment_name=deployment_name,
             ui_state=ui_state,
             store=store,
-            is_invalid=is_inv,
         )
         laid_out = compute_graph_layout(raw_model, direction=direction, custom_positions=custom_pos)
         nodes_by_id = {n["id"]: n for n in laid_out["nodes"]}
@@ -1221,9 +1155,9 @@ def render_deployment_graph_workspace(
                         extra_classes="text-[11px] font-mono",
                     )
                     missing_cnt = sum(1 for p in laid_out["profiles"] if p["missing"])
-                    if missing_cnt > 0 or is_inv:
+                    if missing_cnt > 0:
                         nd_badge(
-                            f"{missing_cnt} Missing" if missing_cnt else "Invalid",
+                            f"{missing_cnt} Missing",
                             variant="amber",
                             extra_classes="text-[11px] font-mono",
                         )
@@ -1341,7 +1275,7 @@ def render_deployment_graph_workspace(
                             if kind == "deployment"
                             else ("nd-graph-node-scope" if kind == "scope" else "nd-graph-node-profile")
                         )
-                        if nd.get("missing") or (kind == "deployment" and nd.get("is_invalid")):
+                        if nd.get("missing"):
                             extra_cls += " nd-graph-node-missing"
                         if nid == sel_now:
                             extra_cls += " nd-graph-node-selected"
@@ -1365,7 +1299,7 @@ def render_deployment_graph_workspace(
                         with node_el:
                             with ui.row().classes("w-full items-center justify-between no-wrap gap-1.5"):
                                 with ui.row().classes("items-center gap-1.5 no-wrap min-w-0"):
-                                    if nd.get("missing") or (kind == "deployment" and nd.get("is_invalid")):
+                                    if nd.get("missing"):
                                         ui.icon("warning_amber", size="15px").classes("text-amber-500 shrink-0")
                                     else:
                                         icon_col = (
@@ -1375,11 +1309,7 @@ def render_deployment_graph_workspace(
                                         )
                                         ui.icon(nd["icon"], size="15px").classes(f"{icon_col} shrink-0")
                                     ui.label(nd["title"]).classes("text-xs font-bold truncate")
-                                b_var = (
-                                    "amber"
-                                    if (nd.get("missing") or (kind == "deployment" and nd.get("is_invalid")))
-                                    else ("emerald" if kind == "deployment" else "sky")
-                                )
+                                b_var = "amber" if nd.get("missing") else ("emerald" if kind == "deployment" else "sky")
                                 nd_badge(nd["badge"], variant=b_var, extra_classes="nd-type-pill shrink-0")
                             ui.label(nd["subtitle"]).classes("text-[11px] nd-muted truncate mt-0.5 w-full")
                             if str(nd.get("description") or "").strip():
@@ -1403,20 +1333,14 @@ def render_deployment_graph_workspace(
     ) -> None:
         cat = str(saved.get("category") or old_node["category"])
         sub = str(saved.get("subtype") or old_node.get("subtype") or "")
-        asset_type = str((saved.get("data") or {}).get("type") or sub or "certificate").lower()
-        old_name = str(old_node.get("profile_name") or "")
-        new_name = str(saved.get("name") or old_name)
-
-        # Keep the open deployment's in-memory ui_state synced if the profile was renamed
-        if old_name and new_name and old_name != new_name:
-            rename_profile_in_ui_state(ui_state, cat, sub, asset_type, old_name, new_name)
-            old_pid = old_node["id"]
-            new_pid = _canonical_profile_node_id(cat, sub, new_name)
+        saved_uuid = str(saved.get("id") or "")
+        normalize_deployment_ui_state_to_uuids(ui_state, store)
+        old_pid = old_node["id"]
+        new_pid = _canonical_profile_node_id(cat, sub, saved_uuid or str(saved.get("name") or ""))
+        if old_pid != new_pid:
             for dir_pos in (graph_state.get("custom_positions") or {}).values():
                 if isinstance(dir_pos, dict) and old_pid in dir_pos and new_pid not in dir_pos:
                     dir_pos[new_pid] = dir_pos.pop(old_pid)
-        else:
-            new_pid = _canonical_profile_node_id(cat, sub, new_name)
 
         graph_state["selected_node"] = new_pid
         on_graph_profile_saved()
@@ -1424,17 +1348,11 @@ def render_deployment_graph_workspace(
         _render_inspector()
 
     def _render_inspector() -> None:
-        fresh_dep = (
-            store.get_deployment(str(deployment_record["id"]))
-            if (deployment_record and deployment_record.get("id"))
-            else deployment_record
-        )
         model = extract_deployment_graph_model(
             use_case=use_case,
             deployment_name=deployment_name,
             ui_state=ui_state,
             store=store,
-            is_invalid=bool((fresh_dep or {}).get("invalid")),
         )
         nodes_by_id = {n["id"]: n for n in model["nodes"]}
         sel_id = _effective_selected_id(nodes_by_id)
@@ -1499,10 +1417,11 @@ def render_deployment_graph_workspace(
                     render_deployment_editor_into(editor_host)
                 else:
                     cat = str(sel_node["category"])
+                    raw_ref = str(sel_node.get("raw_ref") or sel_node.get("profile_id") or sel_node["profile_name"])
                     fresh_prof = _resolve_profile_in_store(
                         store,
                         cat,
-                        str(sel_node["profile_name"]),
+                        raw_ref,
                         subtype_hint=str(sel_node.get("subtype") or ""),
                     )
                     render_profiles_view(
@@ -1513,7 +1432,8 @@ def render_deployment_graph_workspace(
                         register_editor=register_editor,
                         embedded=True,
                         initial_record=fresh_prof,
-                        initial_missing_name=str(sel_node["profile_name"]),
+                        initial_missing_id=str(sel_node.get("profile_id") or ""),
+                        initial_missing_name=("" if is_valid_uuid(raw_ref) else raw_ref),
                         initial_subtype=str(sel_node.get("subtype") or ""),
                         on_profile_saved=lambda saved, sn=sel_node: _handle_embedded_profile_saved(sn, saved),
                     )

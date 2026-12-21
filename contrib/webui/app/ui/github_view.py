@@ -11,10 +11,10 @@ from app.github_sync import (
     collect_all_redis_entities,
     execute_pull_stepwise_async,
     execute_push_stepwise_async,
+    execute_verify_stepwise_async,
     generate_github_commit_message,
     list_push_candidates_for_github_profile,
     normalize_base_path,
-    verify_github_profile_connection,
 )
 from app.store import RedisStore
 from app.ui.theme import (
@@ -170,6 +170,20 @@ def render_github_view(
             _rebuild_content()
         on_data_changed()
 
+    def _bulk_delete_profiles(gids: list[str]) -> None:
+        deleted_set = set(gids)
+        for gid in gids:
+            store.delete_github_profile(gid)
+        if form.get("id") in deleted_set:
+            form["id"] = ""
+            view_mode["open"] = False
+            _ensure_right_pane()
+        ui.notify(f"Deleted {len(gids)} GitHub profile(s) from Redis.", type="info")
+        _rebuild_saved_list()
+        if view_mode["open"]:
+            _rebuild_content()
+        on_data_changed()
+
     def _persist_form_to_store(notify_saved: bool = True) -> bool:
         try:
             is_update = bool(form.get("id"))
@@ -209,51 +223,71 @@ def render_github_view(
     def _save_profile() -> None:
         _persist_form_to_store(notify_saved=True)
 
-    def _verify_connection() -> None:
-        if not _persist_form_to_store(notify_saved=False):
-            return
+    async def _verify_connection() -> None:
+        clean_base = normalize_base_path(str(form.get("base_path") or ""))
+        org_lbl = str(form.get("organization") or "").strip() or "(unset-org)"
+        repo_lbl = str(form.get("repository") or "").strip() or "(unset-repo)"
+        br_lbl = str(form.get("branch") or "main").strip() or "main"
+        repo_target = f"{org_lbl}/{repo_lbl}@{br_lbl}" + (f":/{clean_base}" if clean_base else "")
+
+        verify_modal = _mount_sync_operation_modal(
+            initial_title="Verify Repository & PAT",
+            repo_target=repo_target,
+            working_text="Verifying GitHub repository reachability, PAT permissions, branch, and path...",
+            stage_defs=[
+                ("connecting", "Connecting", "Opening HTTPS connection to GitHub API"),
+                ("authentication", "Authentication", "Validating Personal Access Token and repository permissions"),
+                ("checking_branch", "Checking Branch", "Checking target branch and HEAD commit on GitHub"),
+                (
+                    "checking_path",
+                    "Checking Subdirectory & Layout",
+                    "Inspecting Git tree and optional repository subdirectory",
+                ),
+            ],
+            modal_cls="nd-github-verify-modal",
+            evidence_cls="nd-github-verify-evidence",
+            logs_cls="nd-github-verify-logs",
+            close_btn_cls="nd-github-verify-modal-close-btn",
+            icon_tint_cls="bg-sky-500/15 text-sky-500",
+        )
+
         try:
-            info = verify_github_profile_connection(store, form["id"])
-            vis_txt = "Private" if info.get("private") else "Public"
-            banner_variant = "emerald"
-            if info.get("repo_empty"):
-                sub_part = f" and subdirectory '{info['base_path']}'" if info.get("base_path") else ""
-                msg = (
-                    f"Connected to {info['full_name']} ({vis_txt}). Repository is currently empty — "
-                    f"branch '{info['branch']}'{sub_part} will be created during the first push."
-                )
-            elif not info.get("branch_exists", True):
-                banner_variant = "amber"
-                avail = ", ".join(info.get("existing_branches") or [info.get("default_branch", "main")])
-                msg = (
-                    f"Connected to {info['full_name']} ({vis_txt}), but branch '{info['branch']}' does not exist yet "
-                    f"(available branches: {avail}). Commit & Push will create '{info['branch']}' automatically."
-                )
-            else:
-                sha_short = str(info.get("head_sha") or "")[:8]
-                sha_sfx = f" @ {sha_short}" if sha_short else ""
-                msg = f"Connected to {info['full_name']} ({vis_txt}, branch '{info['branch']}' verified{sha_sfx})"
-                if info.get("base_path"):
-                    if info.get("subdirectory_exists"):
-                        msg = f"{msg} • Subdirectory '{info['base_path']}' exists"
-                    else:
-                        msg = (
-                            f"{msg} • Subdirectory '{info['base_path']}' does not exist yet "
-                            "and will be created during the first push"
-                        )
+            info = await execute_verify_stepwise_async(
+                store,
+                github_profile_id=str(form.get("id") or ""),
+                organization=str(form.get("organization") or ""),
+                repository=str(form.get("repository") or ""),
+                pat=str(form.get("pat") or ""),
+                branch=str(form.get("branch") or "main"),
+                base_path=str(form.get("base_path") or ""),
+                api_base_url=str(form.get("api_base_url") or "https://api.github.com"),
+                on_stage=verify_modal["update_stage"],
+                on_log=verify_modal["append_log"],
+            )
+            msg = str(info["summary"])
+            advisories = list(info.get("warnings") or [])
+            banner_variant = "amber" if advisories else "emerald"
             form["last_action_banner"] = {
                 "variant": banner_variant,
                 "title": "GitHub Connection Verified",
                 "detail": msg,
             }
-            ui.notify(msg, type="positive")
-            _rebuild_saved_list()
+            verify_modal["mark_succeeded"](
+                "GitHub Connection Verified",
+                msg,
+                warnings=advisories or None,
+                warning_heading="Repository Advisory Notes",
+                warning_summary="Review the following repository notes:",
+            )
+            with right_pane:
+                ui.notify(msg, type="positive")
             _rebuild_content()
-            on_data_changed()
         except Exception as exc:
             err_txt = str(exc)
             form["last_action_banner"] = {"variant": "red", "title": "GitHub Connection Failed", "detail": err_txt}
-            ui.notify(err_txt, type="negative")
+            verify_modal["mark_failed"]("GitHub Connection Failed", exc)
+            with right_pane:
+                ui.notify(err_txt, type="negative")
             _rebuild_content()
 
     def _mount_sync_operation_modal(
@@ -404,7 +438,13 @@ def render_github_view(
             log_lines.append(line)
             log_box.value = "\n".join(log_lines)
 
-        def _mark_succeeded(done_title: str, done_summary: str, warnings: list[str] | None = None) -> None:
+        def _mark_succeeded(
+            done_title: str,
+            done_summary: str,
+            warnings: list[str] | None = None,
+            warning_heading: str = "Skipped Files / Validation Warnings",
+            warning_summary: str = "",
+        ) -> None:
             has_warns = bool(warnings)
             modal_title.set_text(done_title)
             modal_status_badge.set_text("Completed with Warnings" if has_warns else "Completed")
@@ -413,8 +453,10 @@ def render_github_view(
             success_detail_lbl.set_text(done_summary)
             success_box.set_visibility(True)
             if has_warns and warnings:
-                error_heading_lbl.set_text("Skipped Files / Validation Warnings")
-                error_summary_lbl.set_text(f"{len(warnings)} file(s) could not be imported into Redis:")
+                error_heading_lbl.set_text(warning_heading)
+                error_summary_lbl.set_text(
+                    warning_summary or f"{len(warnings)} file(s) could not be imported into Redis:"
+                )
                 evidence_pre.set_text("\n".join(warnings))
                 error_box.set_visibility(True)
             working_row.set_visibility(False)
@@ -749,6 +791,7 @@ def render_github_view(
             )
             entries.append(
                 {
+                    "id": item["id"],
                     "title": item["name"],
                     "subtitle": repo_sub,
                     "icon_svg": GITHUB_OCTOCAT_SVG,
@@ -774,6 +817,7 @@ def render_github_view(
             ),
             on_add=_on_add,
             add_tooltip="Add a new GitHub Repository Profile",
+            on_bulk_delete=_bulk_delete_profiles,
         )
 
     def _rebuild_content() -> None:
@@ -894,12 +938,11 @@ def render_github_view(
                 ).props("outlined dense").classes("w-full")
 
                 with ui.row().classes("w-full items-center justify-end gap-2"):
-                    if form.get("id"):
-                        ui.button(
-                            "Verify Repo & PAT",
-                            icon="verified_user",
-                            on_click=_verify_connection,
-                        ).props("outline dense no-caps color=secondary").classes("px-3")
+                    ui.button(
+                        "Verify Repo & PAT",
+                        icon="verified_user",
+                        on_click=_verify_connection,
+                    ).props("outline dense no-caps color=secondary").classes("px-3 nd-verify-github-btn")
                     ui.button(
                         "Update GitHub Profile" if form.get("id") else "Save GitHub Profile",
                         icon="save",

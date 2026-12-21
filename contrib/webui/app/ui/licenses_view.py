@@ -9,7 +9,6 @@ from nicegui import ui
 
 from app.builder import build_and_validate_license
 from app.license_inspector import (
-    build_sample_nginx_license_jwt,
     get_license_record_expiry_status,
     inspect_nginx_license_jwt,
 )
@@ -23,8 +22,6 @@ from app.ui.theme import (
     page_title_bar,
     render_saved_redis_sidebar,
 )
-
-SAMPLE_NGINX_LICENSE_JWT = build_sample_nginx_license_jwt()
 
 
 def _default_license_form() -> dict[str, Any]:
@@ -354,17 +351,20 @@ def render_licenses_view(
             _refresh_preview()
         on_data_changed()
 
-    def _get_license_delete_impact(lic_name: str) -> dict[str, Any] | None:
-        refs = store.find_compositions_using_license(lic_name)
-        if not refs:
-            return None
-        return {
-            "warning_message": (
-                f"This NGINX License is referenced by {len(refs)} Full Composer(s). "
-                "If removed, all listed Full Composers will become invalid:"
-            ),
-            "dependents": [{"badge": "Full", "name": str(c.get("name") or c["id"])} for c in refs],
-        }
+    def _bulk_delete_records(lids: list[str]) -> None:
+        deleted_set = set(lids)
+        for lid in lids:
+            store.delete_license(lid)
+        if form.get("id") in deleted_set:
+            form["id"] = ""
+            view_mode["open"] = False
+            _ensure_right_pane()
+        ui.notify(f"Deleted {len(lids)} NGINX License(s) from Redis.", type="info")
+        _rebuild_saved_list()
+        if view_mode["open"]:
+            _rebuild_form_area()
+            _refresh_preview()
+        on_data_changed()
 
     def _rebuild_saved_list() -> None:
         try:
@@ -417,6 +417,7 @@ def render_licenses_view(
             parts_sub = [p for p in (ep_host, exp_note, desc_txt) if p]
             entries.append(
                 {
+                    "id": lid,
                     "title": lname,
                     "subtitle": " · ".join(parts_sub),
                     "type_badge": "JWT" if ldata.get("token") else "Endpoint",
@@ -428,7 +429,6 @@ def render_licenses_view(
                     "clone_tooltip": "Clone NGINX License",
                     "copy_endpoint": f"/api/v1/licenses/{lid}/declaration",
                     "delete_kind_label": "NGINX License",
-                    "get_delete_impact": lambda nm=lname: _get_license_delete_impact(nm),
                     "on_delete": lambda item_id=lid: _delete_record(item_id),
                 }
             )
@@ -440,6 +440,7 @@ def render_licenses_view(
             empty_message="No NGINX Licenses in Redis yet. Click Add above to configure an NGINX Plus JWT license.",
             on_add=_on_add,
             add_tooltip="Add a new NGINX License",
+            on_bulk_delete=_bulk_delete_records,
         )
 
     def _rebuild_form_area() -> None:
@@ -454,7 +455,7 @@ def render_licenses_view(
                 ui.icon("lock", size="16px").classes("text-emerald-500 shrink-0")
                 nd_badge("Redis Only · Never Pushed to GitHub", variant="emerald", extra_classes="text-[11px]")
                 ui.label(
-                    "NGINX Plus JWT licenses strictly reside in local Redis. Full Composers reference licenses by name only."
+                    "NGINX Plus JWT licenses strictly reside in local Redis. Full Composers reference licenses by UUID only."
                 ).classes("text-xs nd-muted")
 
             with ui.card().classes("nd-card w-full p-5 gap-4"):
@@ -474,7 +475,7 @@ def render_licenses_view(
                         value=form["name"],
                         on_change=lambda e: form.update({"name": e.value}),
                     ).props("outlined dense").classes("flex-1 min-w-[220px]").tooltip(
-                        "Unique descriptive name for this NGINX License (referenced by name in Saved & Full Composer)."
+                        "Unique descriptive name for this NGINX License (referenced by UUID in Saved & Full Composer)."
                     )
                     ui.input(
                         "Description",
@@ -487,21 +488,9 @@ def render_licenses_view(
 
                 # JWT Token + Live Expiration Inspector
                 with ui.column().classes("w-full nd-subcard p-4 gap-3"):
-                    with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
-                        ui.label("NGINX Plus JWT License Token (.output.license.token)").classes(
-                            "text-xs font-bold uppercase tracking-wider text-emerald-500"
-                        )
-                        ui.button(
-                            "Load Sample JWT",
-                            icon="auto_fix_high",
-                            on_click=lambda: (
-                                form.update({"token": SAMPLE_NGINX_LICENSE_JWT}),
-                                _rebuild_form_area(),
-                                _refresh_preview(),
-                            ),
-                        ).props("flat dense no-caps size=xs color=primary").tooltip(
-                            "Populate a sample NGINX Plus R33+ JWT token to preview live claim & expiration decoding."
-                        )
+                    ui.label("NGINX Plus JWT License Token (.output.license.token)").classes(
+                        "text-xs font-bold uppercase tracking-wider text-emerald-500"
+                    )
 
                     ui.textarea(
                         "JWT License Token",

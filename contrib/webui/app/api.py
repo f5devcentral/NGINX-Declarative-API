@@ -89,7 +89,10 @@ class NjsCheckRequest(BaseModel):
     source_type: Literal["inline", "url"] = "inline"
     content: str = Field(..., description="Raw JavaScript source code, Base64 string, or HTTP(S) URL")
     profile_name: str = Field(default="module", description="Module name used in diagnostic output")
-    server_auth_profile: str = Field(default="", description="Optional Upstream/SoT authentication profile name for remote URLs")
+    server_auth_profile: str = Field(
+        default="",
+        description="Optional Upstream/SoT authentication profile UUID (or name) for remote URLs",
+    )
     disassemble: bool = Field(default=False, description="Pass '-d' to njs CLI to dump disassembled bytecode")
     expression: str = Field(default="", description="Optional JavaScript expression evaluated against default export 'mod'")
 
@@ -110,11 +113,15 @@ class DeploymentUpsert(BaseModel):
 
 
 class PublishToDapiRequest(BaseModel):
-    output_id: str = Field(..., description="Unique ID of the saved Output Profile")
-    deployment_id: str = Field(..., description="Unique ID of the saved Deployment")
+    output_id: str = Field(..., description="UUID of the saved Output Profile")
+    deployment_id: str = Field(..., description="UUID of the saved Deployment")
+    license_id: Optional[str] = Field(
+        default=None,
+        description="Optional NGINX License UUID from Redis to inject into .output.license",
+    )
     license_name: Optional[str] = Field(
         default=None,
-        description="Optional NGINX License profile name from Redis to inject into .output.license",
+        description="Optional legacy NGINX License profile name fallback",
     )
     dapi_url: Optional[str] = Field(default=None, description="Optional override URL for NGINX Declarative API")
     config_uid: Optional[str] = Field(default=None, description="Optional existing configUid to PATCH instead of POST")
@@ -138,11 +145,15 @@ class CompositionUpsert(BaseModel):
     id: Optional[str] = Field(default=None, description="Optional custom unique ID (defaults to UUID4)")
     name: str = Field(..., min_length=1, description="Display name of the saved Composer configuration")
     description: str = Field(default="", description="Optional notes")
-    output_id: str = Field(..., min_length=1, description="Unique ID of the saved Output Profile")
-    deployment_id: str = Field(..., min_length=1, description="Unique ID of the saved Deployment")
-    license_name: str = Field(
+    output_id: str = Field(..., min_length=1, description="UUID of the saved Output Profile")
+    deployment_id: str = Field(..., min_length=1, description="UUID of the saved Deployment")
+    license_id: str = Field(
         default="",
-        description="Optional NGINX License profile name (referenced by name so raw JWT tokens never leave Redis)",
+        description="Optional NGINX License UUID (referenced by UUID so raw JWT tokens never leave Redis)",
+    )
+    license_name: Optional[str] = Field(
+        default=None,
+        description="Optional legacy NGINX License profile name fallback (resolved to license_id UUID)",
     )
     dapi_url: str = Field(default="", description="Optional Declarative API target URL")
     config_uid: str = Field(default="", description="Optional existing configUid for PATCH updates")
@@ -262,7 +273,8 @@ def api_check_saved_njs_profile(
         raise HTTPException(status_code=404, detail=f"Profile '{profile_id}' not found in 'njs'.")
     file_d = (rec.get("data") or {}).get("file") or {}
     raw_content = str(file_d.get("content") or "")
-    sauth = (
+    ui_meta = rec.get("ui_meta") or {}
+    sauth = str(ui_meta.get("server_auth_id") or "").strip() or (
         file_d["authentication"][0].get("profile", "")
         if file_d.get("authentication")
         else ""
@@ -338,10 +350,10 @@ def update_output_profile(
 
 @router.delete("/outputs/{output_id}", summary="Delete an Output Profile by unique ID")
 def delete_output_profile(output_id: str, store: RedisStore = Depends(get_store)) -> dict[str, Any]:
-    deleted = _guard_redis(store.delete_output, output_id)
-    if not deleted:
+    rec = _guard_redis(store.get_output, output_id)
+    if not rec or not _guard_redis(store.delete_output, rec["id"]):
         raise HTTPException(status_code=404, detail=f"Output profile '{output_id}' not found.")
-    return {"deleted": True, "id": output_id}
+    return {"deleted": True, "id": rec["id"]}
 
 
 @router.get(
@@ -446,10 +458,10 @@ def update_license_profile(
 
 @router.delete("/licenses/{license_id}", summary="Delete an NGINX License profile from Redis")
 def delete_license_profile(license_id: str, store: RedisStore = Depends(get_store)) -> dict[str, Any]:
-    deleted = _guard_redis(store.delete_license, license_id)
-    if not deleted:
+    rec = _guard_redis(store.get_license, license_id)
+    if not rec or not _guard_redis(store.delete_license, rec["id"]):
         raise HTTPException(status_code=404, detail=f"NGINX License '{license_id}' not found.")
-    return {"deleted": True, "id": license_id}
+    return {"deleted": True, "id": rec["id"]}
 
 
 # ---------------- Reusable Profiles ----------------
@@ -545,10 +557,10 @@ def delete_category_profile(
 ) -> dict[str, Any]:
     if category not in PROFILE_CATEGORIES:
         raise HTTPException(status_code=400, detail=f"Invalid category '{category}'.")
-    deleted = _guard_redis(store.delete_profile, category, profile_id)
-    if not deleted:
+    rec = _guard_redis(store.get_profile, category, profile_id)
+    if not rec or not _guard_redis(store.delete_profile, category, rec["id"]):
         raise HTTPException(status_code=404, detail=f"Profile '{profile_id}' not found in '{category}'.")
-    return {"deleted": True, "category": category, "id": profile_id}
+    return {"deleted": True, "category": category, "id": rec["id"]}
 
 
 # ---------------- Deployments & Declarative JSON Generation ----------------
@@ -629,10 +641,10 @@ def update_deployment(
 
 @router.delete("/deployments/{deployment_id}", summary="Delete a Deployment by unique ID")
 def delete_deployment(deployment_id: str, store: RedisStore = Depends(get_store)) -> dict[str, Any]:
-    deleted = _guard_redis(store.delete_deployment, deployment_id)
-    if not deleted:
+    rec = _guard_redis(store.get_deployment, deployment_id)
+    if not rec or not _guard_redis(store.delete_deployment, rec["id"]):
         raise HTTPException(status_code=404, detail=f"Deployment '{deployment_id}' not found.")
-    return {"deleted": True, "id": deployment_id}
+    return {"deleted": True, "id": rec["id"]}
 
 
 @router.get(
@@ -658,6 +670,7 @@ def _assemble_full_declaration(
     output_id: str,
     deployment_id: str,
     store: RedisStore,
+    license_id: str = "",
     license_name: str = "",
 ) -> dict[str, Any]:
     out_rec = _guard_redis(store.get_output, output_id)
@@ -668,9 +681,18 @@ def _assemble_full_declaration(
         raise HTTPException(status_code=404, detail=f"Deployment '{deployment_id}' not found.")
 
     lic_data: dict[str, Any] | None = None
+    clean_lic_id = (license_id or "").strip()
     clean_lic_name = (license_name or "").strip()
-    if clean_lic_name:
-        lic_rec = _guard_redis(store.find_license_by_name, clean_lic_name)
+    if clean_lic_id:
+        lic_rec = _guard_redis(store.resolve_license, clean_lic_id)
+        if not lic_rec:
+            raise HTTPException(
+                status_code=422,
+                detail=f"NGINX License '{clean_lic_id}' not found in Redis.",
+            )
+        lic_data = lic_rec.get("data") or {}
+    elif clean_lic_name:
+        lic_rec = _guard_redis(store.resolve_license, clean_lic_name)
         if not lic_rec:
             raise HTTPException(
                 status_code=422,
@@ -688,18 +710,20 @@ def _assemble_full_declaration(
 
 @router.get(
     "/declarations/full",
-    summary="Retrieve a full-blown v5.7 declarative JSON (.output + .declaration) given output_id, deployment_id, and optional license_name",
+    summary="Retrieve a full-blown v5.7 declarative JSON (.output + .declaration) given output_id, deployment_id, and optional license_id",
 )
 def get_full_declaration_query(
-    output_id: str = Query(..., description="Unique ID of the saved Output Profile"),
-    deployment_id: str = Query(..., description="Unique ID of the saved Deployment"),
-    license_name: str = Query(default="", description="Optional NGINX License profile name from Redis"),
+    output_id: str = Query(..., description="UUID of the saved Output Profile"),
+    deployment_id: str = Query(..., description="UUID of the saved Deployment"),
+    license_id: str = Query(default="", description="Optional NGINX License UUID from Redis"),
+    license_name: str = Query(default="", description="Optional legacy NGINX License profile name fallback"),
     store: RedisStore = Depends(get_store),
 ) -> dict[str, Any]:
     return _assemble_full_declaration(
         output_id=output_id,
         deployment_id=deployment_id,
         store=store,
+        license_id=license_id,
         license_name=license_name,
     )
 
@@ -728,6 +752,7 @@ def publish_full_declaration_to_dapi(
         output_id=req.output_id,
         deployment_id=req.deployment_id,
         store=store,
+        license_id=req.license_id or "",
         license_name=req.license_name or "",
     )
     out_rec = _guard_redis(store.get_output, req.output_id)
@@ -782,7 +807,8 @@ def create_composition(
         output_id=body.output_id,
         deployment_id=body.deployment_id,
         store=store,
-        license_name=body.license_name,
+        license_id=body.license_id,
+        license_name=body.license_name or "",
     )
     return _guard_redis(
         store.save_composition,
@@ -792,6 +818,7 @@ def create_composition(
         description=body.description,
         dapi_url=body.dapi_url,
         config_uid=body.config_uid,
+        license_id=body.license_id if body.license_id else (None if body.license_name else ""),
         license_name=body.license_name,
         composition_id=body.id,
     )
@@ -817,16 +844,17 @@ def get_composition_full_declaration(composition_id: str, store: RedisStore = De
         output_id=rec["output_id"],
         deployment_id=rec["deployment_id"],
         store=store,
+        license_id=str(rec.get("license_id") or ""),
         license_name=str(rec.get("license_name") or ""),
     )
 
 
 @router.delete("/compositions/{composition_id}", summary="Delete a saved Composer record by unique ID")
 def delete_composition(composition_id: str, store: RedisStore = Depends(get_store)) -> dict[str, Any]:
-    deleted = _guard_redis(store.delete_composition, composition_id)
-    if not deleted:
+    rec = _guard_redis(store.get_composition, composition_id)
+    if not rec or not _guard_redis(store.delete_composition, rec["id"]):
         raise HTTPException(status_code=404, detail=f"Composition '{composition_id}' not found.")
-    return {"deleted": True, "id": composition_id}
+    return {"deleted": True, "id": rec["id"]}
 
 
 @router.put("/compositions/{composition_id}", summary="Update an existing Composer configuration in Redis")
@@ -835,13 +863,15 @@ def update_composition(
     body: CompositionUpsert,
     store: RedisStore = Depends(get_store),
 ) -> dict[str, Any]:
-    if not _guard_redis(store.get_composition, composition_id):
+    existing = _guard_redis(store.get_composition, composition_id)
+    if not existing:
         raise HTTPException(status_code=404, detail=f"Composition '{composition_id}' not found.")
     _assemble_full_declaration(
         output_id=body.output_id,
         deployment_id=body.deployment_id,
         store=store,
-        license_name=body.license_name,
+        license_id=body.license_id,
+        license_name=body.license_name or "",
     )
     return _guard_redis(
         store.save_composition,
@@ -851,8 +881,9 @@ def update_composition(
         description=body.description,
         dapi_url=body.dapi_url,
         config_uid=body.config_uid,
+        license_id=body.license_id if body.license_id else (None if body.license_name else ""),
         license_name=body.license_name,
-        composition_id=composition_id,
+        composition_id=existing["id"],
     )
 
 
@@ -925,10 +956,10 @@ def update_github_profile(
 
 @router.delete("/github/profiles/{profile_id}", summary="Delete a GitHub Source-of-Truth profile by unique ID")
 def delete_github_profile(profile_id: str, store: RedisStore = Depends(get_store)) -> dict[str, Any]:
-    deleted = _guard_redis(store.delete_github_profile, profile_id)
-    if not deleted:
+    rec = _guard_redis(store.get_github_profile, profile_id, mask_secrets=True)
+    if not rec or not _guard_redis(store.delete_github_profile, rec["id"]):
         raise HTTPException(status_code=404, detail=f"GitHub profile '{profile_id}' not found.")
-    return {"deleted": True, "id": profile_id}
+    return {"deleted": True, "id": rec["id"]}
 
 
 @router.post("/github/profiles/{profile_id}/verify", summary="Verify repository reachability and PAT credentials")
@@ -960,7 +991,7 @@ def api_list_github_profile_changes(profile_id: str, store: RedisStore = Depends
     gh_prof = _guard_redis(store.get_github_profile, profile_id, mask_secrets=True)
     if not gh_prof:
         raise HTTPException(status_code=404, detail=f"GitHub profile '{profile_id}' not found.")
-    candidates = _guard_redis(list_push_candidates_for_github_profile, store, profile_id)
+    candidates = _guard_redis(list_push_candidates_for_github_profile, store, gh_prof["id"])
 
     def _slim(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return [
@@ -982,7 +1013,7 @@ def api_list_github_profile_changes(profile_id: str, store: RedisStore = Depends
         ]
 
     return {
-        "github_profile_id": profile_id,
+        "github_profile_id": gh_prof["id"],
         "updated": _slim(candidates["updated"]),
         "other_local": _slim(candidates["other_local"]),
         "commit_message": generate_github_commit_message(

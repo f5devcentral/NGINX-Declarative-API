@@ -25,6 +25,7 @@ from app.store import (
     PROFILE_CATEGORIES,
     RedisStore,
     build_entity_git_baseline,
+    is_masked_token,
     utc_now_iso,
 )
 
@@ -136,7 +137,7 @@ def serialize_entity_for_github(
         clean_ui = {
             k: v
             for k, v in copy.deepcopy(rec.get("ui_state") or {}).items()
-            if k not in ("deployment_id",)
+            if k not in ("deployment_id", "deployment_name", "deployment_description")
         }
         return {
             "kind": "deployment",
@@ -149,20 +150,16 @@ def serialize_entity_for_github(
             "ui_state": clean_ui,
         }
 
-    # composition / full composer (references NGINX License strictly by name, never embeds JWT token)
-    out_rec = store.get_output(str(rec.get("output_id") or ""))
-    dep_rec = store.get_deployment(str(rec.get("deployment_id") or ""))
+    # composition / full composer (references Output, Deployment, and NGINX License strictly by UUID; never embeds JWT token)
     payload: dict[str, Any] = {
         "kind": "full_composer",
         "api_version": "v5.7",
         "id": rec["id"],
         "name": rec["name"],
         "description": rec.get("description", ""),
-        "output_id": rec.get("output_id", ""),
-        "output_name": out_rec["name"] if out_rec else rec.get("output_name", ""),
-        "deployment_id": rec.get("deployment_id", ""),
-        "deployment_name": dep_rec["name"] if dep_rec else rec.get("deployment_name", ""),
-        "license_name": str(rec.get("license_name") or ""),
+        "output_id": str(rec.get("output_id") or ""),
+        "deployment_id": str(rec.get("deployment_id") or ""),
+        "license_id": str(rec.get("license_id") or ""),
         "dapi_url": rec.get("dapi_url", ""),
         "config_uid": rec.get("config_uid", ""),
     }
@@ -564,6 +561,62 @@ class GitHubRestClient:
             elif p.startswith(f"{clean_base}/"):
                 subdir_exists = True
         return subdir_exists, tree_items
+
+    def stage_verify_branch(
+        self,
+        repo_info: dict[str, Any],
+        branch: str = "",
+    ) -> dict[str, Any]:
+        """Stage 3 of Verify (Checking Branch): Inspect target branch and HEAD commit on GitHub."""
+        try:
+            with self._client() as client:
+                return self._resolve_branch_state(client, branch, repo_info)
+        except GitHubSyncError as exc:
+            exc.stage = "checking_branch"
+            raise
+        except Exception as exc:
+            raise GitHubSyncError(str(exc), stage="checking_branch") from exc
+
+    def stage_verify_path(
+        self,
+        br_state: dict[str, Any],
+        base_path: str = "",
+    ) -> tuple[bool, int]:
+        """Stage 4 of Verify (Checking Subdirectory & Layout): Inspect Git tree and optional subdirectory."""
+        clean_base = normalize_base_path(base_path)
+        if not br_state.get("exists"):
+            return (not bool(clean_base)), 0
+        try:
+            with self._client() as client:
+                subdir_exists, tree_items = self._inspect_tree_subdirectory(
+                    client,
+                    str(br_state.get("tree_sha") or br_state.get("commit_sha") or ""),
+                    clean_base,
+                    str(br_state.get("branch") or "main"),
+                )
+        except GitHubSyncError as exc:
+            exc.stage = "checking_path"
+            raise
+        except Exception as exc:
+            raise GitHubSyncError(str(exc), stage="checking_path") from exc
+
+        if clean_base and not subdir_exists:
+            return False, 0
+
+        json_count = 0
+        for entry in tree_items:
+            if entry.get("type") != "blob":
+                continue
+            full_path = str(entry.get("path") or "")
+            if not full_path.lower().endswith(".json"):
+                continue
+            rel_path = _strip_base_path(full_path, clean_base)
+            if not rel_path:
+                continue
+            top_seg = rel_path.split("/", 1)[0].lower()
+            if top_seg in ("outputs", "profiles", "deployments", "composers", "compositions"):
+                json_count += 1
+        return subdir_exists, json_count
 
     def verify_repository(self, branch: str = "", base_path: str = "") -> dict[str, Any]:
         """Verify repository reachability, PAT permissions, target branch status, and optional subdirectory state."""
@@ -1443,16 +1496,20 @@ def _import_composer_doc(
 
     dapi_url = str(doc.get("dapi_url") or "").strip()
     config_uid = str(doc.get("config_uid") or "").strip()
-    license_name = str(doc.get("license_name") or "").strip()
+    license_id_in = str(doc.get("license_id") or "").strip()
+    license_name_in = str(doc.get("license_name") or "").strip()
+    resolved_lic_id = license_id_in
+    if not resolved_lic_id and license_name_in:
+        lic_match = store.resolve_license(license_name_in)
+        if lic_match:
+            resolved_lic_id = lic_match["id"]
 
     preview_rec = {
         "name": name,
         "description": desc,
-        "output_id": out_id,
-        "output_name": resolved_out["name"] if resolved_out else out_name,
-        "deployment_id": dep_id,
-        "deployment_name": resolved_dep["name"] if resolved_dep else dep_name,
-        "license_name": license_name,
+        "output_id": resolved_out["id"] if resolved_out else out_id,
+        "deployment_id": resolved_dep["id"] if resolved_dep else dep_id,
+        "license_id": resolved_lic_id,
         "dapi_url": dapi_url,
         "config_uid": config_uid,
     }
@@ -1464,7 +1521,8 @@ def _import_composer_doc(
         description=desc,
         dapi_url=dapi_url,
         config_uid=config_uid,
-        license_name=license_name,
+        license_id=resolved_lic_id if resolved_lic_id else (None if license_name_in else ""),
+        license_name=license_name_in or None,
         composition_id=target_id,
         git_sync=gs,
     )
@@ -1492,6 +1550,264 @@ def verify_github_profile_connection(store: RedisStore, github_profile_id: str) 
         branch=gh_prof.get("branch", "main"),
         base_path=gh_prof.get("base_path", ""),
     )
+
+
+def _clean_github_org_and_repo(raw_org: str, raw_repo: str) -> tuple[str, str]:
+    clean_org = (raw_org or "").strip().strip("/")
+    for gh_prefix in ("https://github.com/", "http://github.com/", "github.com/"):
+        if clean_org.lower().startswith(gh_prefix):
+            clean_org = clean_org[len(gh_prefix) :].strip("/")
+    clean_repo = (raw_repo or "").strip().strip("/")
+    for gh_prefix in ("https://github.com/", "http://github.com/", "github.com/"):
+        if clean_repo.lower().startswith(gh_prefix):
+            clean_repo = clean_repo[len(gh_prefix) :].strip("/")
+    if "/" in clean_repo and clean_org and clean_repo.lower().startswith(f"{clean_org.lower()}/"):
+        clean_repo = clean_repo[len(clean_org) + 1 :].strip("/")
+    if clean_repo.endswith(".git"):
+        clean_repo = clean_repo[:-4]
+    return clean_org, clean_repo
+
+
+async def execute_verify_stepwise_async(
+    store: RedisStore,
+    *,
+    github_profile_id: str = "",
+    organization: str = "",
+    repository: str = "",
+    pat: str = "",
+    branch: str = "main",
+    base_path: str = "",
+    api_base_url: str = "https://api.github.com",
+    on_stage: Callable[[str, str, str], None] | None = None,
+    on_log: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Run the 4-stage GitHub Verify Repo & PAT workflow (Connecting -> Authentication -> Checking Branch -> Checking Subdirectory & Layout),
+    reporting live step transitions and timestamped execution logs on the main asyncio loop."""
+
+    def _ts() -> str:
+        return datetime.now(timezone.utc).strftime("%H:%M:%S")
+
+    def _emit_log(tag: str, text: str) -> None:
+        if callable(on_log):
+            on_log(f"[{_ts()}] [{tag}] {text}")
+
+    def _emit_stage(stage_key: str, status: str, detail: str) -> None:
+        if callable(on_stage):
+            on_stage(stage_key, status, detail)
+
+    active_stage = "connecting"
+    try:
+        existing = (
+            store.get_github_profile(github_profile_id, mask_secrets=False)
+            if (github_profile_id or "").strip()
+            else None
+        )
+        raw_org = organization if organization != "" else str((existing or {}).get("organization") or "")
+        raw_repo = repository if repository != "" else str((existing or {}).get("repository") or "")
+        clean_org, clean_repo = _clean_github_org_and_repo(raw_org, raw_repo)
+
+        raw_pat = (pat or "").strip()
+        if existing and (not raw_pat or is_masked_token(raw_pat)):
+            resolved_pat = str(existing.get("pat") or "").strip()
+        else:
+            resolved_pat = raw_pat
+
+        target_branch = (
+            normalize_git_branch(str(branch or (existing or {}).get("branch") or "main")) or "main"
+        )
+        clean_base = normalize_base_path(
+            str(base_path if base_path != "" else ((existing or {}).get("base_path") or ""))
+        )
+        api_base = (
+            str(api_base_url or (existing or {}).get("api_base_url") or "https://api.github.com")
+            .strip()
+            .rstrip("/")
+        )
+        repo_slug = f"{clean_org}/{clean_repo}" if (clean_org and clean_repo) else "(unspecified repository)"
+
+        # Stage 1: Connecting
+        active_stage = "connecting"
+        _emit_stage("connecting", "running", f"Connecting to {api_base} ({repo_slug})...")
+        await asyncio.sleep(0)
+        if not clean_org or not clean_repo:
+            raise GitHubSyncError(
+                "GitHub Organization/Owner and Repository Name are required before verifying.",
+                stage="connecting",
+            )
+        client = GitHubRestClient(
+            organization=clean_org,
+            repository=clean_repo,
+            pat=resolved_pat,
+            api_base_url=api_base,
+        )
+        _emit_log("CONNECT", f"Opening HTTPS connection to {api_base}/repos/{repo_slug}")
+        conn_probe = await asyncio.to_thread(client.stage_connect)
+        _emit_log(
+            "CONNECT",
+            f"Endpoint reachable — GET {conn_probe['target_url']} responded HTTP {conn_probe['status_code']}",
+        )
+        _emit_stage("connecting", "done", f"Connected to {api_base} (HTTP {conn_probe['status_code']})")
+
+        # Stage 2: Authentication
+        active_stage = "authentication"
+        _emit_stage(
+            "authentication",
+            "running",
+            f"Validating Personal Access Token and repository permissions on {repo_slug}...",
+        )
+        _emit_log("AUTH", f"Verifying Personal Access Token against {repo_slug}")
+        await asyncio.sleep(0)
+        if not resolved_pat:
+            raise GitHubSyncError(
+                "Personal Access Token (PAT) is required to authenticate and verify repository access.",
+                stage="authentication",
+            )
+        if int(conn_probe["status_code"]) >= 400:
+            client._raise_for_github_error(
+                conn_probe["response"],
+                f"authenticating against {repo_slug}",
+                stage="authentication",
+            )
+        parsed = conn_probe.get("parsed") or {}
+        repo_info = {
+            "full_name": parsed.get("full_name") or repo_slug,
+            "default_branch": normalize_git_branch(str(parsed.get("default_branch") or "main")) or "main",
+            "private": bool(parsed.get("private", False)),
+            "html_url": parsed.get("html_url") or f"https://github.com/{repo_slug}",
+            "permissions": parsed.get("permissions") or {},
+        }
+        vis_txt = "Private" if repo_info["private"] else "Public"
+        perms = repo_info["permissions"] if isinstance(repo_info["permissions"], dict) else {}
+        perm_list = [p for p in ("pull", "push", "admin") if perms.get(p)]
+        perm_sfx = f" · permissions: {', '.join(perm_list)}" if perm_list else ""
+        auth_summary = f"Authenticated · {repo_info['full_name']} ({vis_txt}{perm_sfx})"
+        _emit_log("AUTH", auth_summary)
+        _emit_stage("authentication", "done", auth_summary)
+
+        # Stage 3: Checking Branch
+        active_stage = "checking_branch"
+        _emit_stage(
+            "checking_branch",
+            "running",
+            f"Checking target branch '{target_branch}' and HEAD commit...",
+        )
+        _emit_log("CHECK", f"Resolving branch '{target_branch}' on {repo_info['full_name']}")
+        await asyncio.sleep(0)
+        br_state = await asyncio.to_thread(client.stage_verify_branch, repo_info, target_branch)
+        resolved_branch = str(br_state["branch"])
+        advisories: list[str] = []
+        if "push" in perms and not bool(perms.get("push")):
+            warn_ro = (
+                "Personal Access Token has read access ('pull') without write access ('permissions.push' is false). "
+                "Pull will work, but Commit & Push requires 'Contents: Read and write'."
+            )
+            advisories.append(warn_ro)
+            _emit_log("WARN", warn_ro)
+
+        if br_state["repo_empty"]:
+            br_detail = f"Repository is empty (0 commits) — branch '{resolved_branch}' will be initialized on first push"
+            _emit_log("CHECK", br_detail)
+        elif br_state["exists"]:
+            head_short = str(br_state["commit_sha"] or "")[:8]
+            br_detail = (
+                f"Branch '{resolved_branch}' verified (@ {head_short})"
+                if head_short
+                else f"Branch '{resolved_branch}' verified"
+            )
+            _emit_log("CHECK", f"Branch '{resolved_branch}' exists · HEAD={head_short or 'n/a'}")
+        else:
+            avail = ", ".join(br_state.get("existing_branches") or [repo_info["default_branch"]])
+            br_detail = (
+                f"Branch '{resolved_branch}' does not exist yet (available: {avail}) — Commit & Push will create it"
+            )
+            advisories.append(
+                f"Target branch '{resolved_branch}' does not exist yet on {repo_info['full_name']} "
+                f"(available branches: {avail}). Commit & Push will create '{resolved_branch}' automatically."
+            )
+            _emit_log("WARN", br_detail)
+        _emit_stage("checking_branch", "done", br_detail)
+
+        # Stage 4: Checking Subdirectory & Layout
+        active_stage = "checking_path"
+        scope_path_lbl = f"/{clean_base}" if clean_base else "/ (repository root)"
+        _emit_stage(
+            "checking_path",
+            "running",
+            f"Checking repository tree and path '{scope_path_lbl}'...",
+        )
+        _emit_log("CHECK", f"Inspecting Git tree at '{scope_path_lbl}'")
+        await asyncio.sleep(0)
+        subdir_exists, json_count = await asyncio.to_thread(client.stage_verify_path, br_state, clean_base)
+        if not br_state["exists"]:
+            path_detail = (
+                f"Subdirectory '/{clean_base}' will be created during the first push"
+                if clean_base
+                else "Repository root ready for initial push"
+            )
+        elif clean_base and not subdir_exists:
+            path_detail = f"Subdirectory '/{clean_base}' does not exist yet — will be created during the first push"
+        elif clean_base:
+            path_detail = f"Subdirectory '/{clean_base}' verified ({json_count} Studio JSON file(s) found)"
+        else:
+            path_detail = f"Repository root verified ({json_count} Studio JSON file(s) found)"
+        _emit_log("CHECK", path_detail)
+        _emit_stage("checking_path", "done", path_detail)
+
+        if br_state["repo_empty"]:
+            sub_part = f" and subdirectory '{clean_base}'" if clean_base else ""
+            summary_msg = (
+                f"Connected to {repo_info['full_name']} ({vis_txt}). Repository is currently empty — "
+                f"branch '{resolved_branch}'{sub_part} will be created during the first push."
+            )
+        elif not br_state["exists"]:
+            avail = ", ".join(br_state.get("existing_branches") or [repo_info["default_branch"]])
+            summary_msg = (
+                f"Connected to {repo_info['full_name']} ({vis_txt}), but branch '{resolved_branch}' does not exist yet "
+                f"(available branches: {avail}). Commit & Push will create '{resolved_branch}' automatically."
+            )
+        else:
+            sha_short = str(br_state.get("commit_sha") or "")[:8]
+            sha_sfx = f" @ {sha_short}" if sha_short else ""
+            summary_msg = f"Connected to {repo_info['full_name']} ({vis_txt}, branch '{resolved_branch}' verified{sha_sfx})"
+            if clean_base:
+                if subdir_exists:
+                    summary_msg = f"{summary_msg} • Subdirectory '{clean_base}' exists ({json_count} Studio JSON file(s))"
+                else:
+                    summary_msg = (
+                        f"{summary_msg} • Subdirectory '{clean_base}' does not exist yet "
+                        "and will be created during the first push"
+                    )
+            else:
+                summary_msg = f"{summary_msg} • {json_count} Studio JSON file(s) in repository"
+
+        _emit_log("DONE", summary_msg)
+        return {
+            "full_name": repo_info["full_name"],
+            "default_branch": repo_info["default_branch"],
+            "private": repo_info["private"],
+            "html_url": repo_info["html_url"],
+            "permissions": repo_info["permissions"],
+            "branch": resolved_branch,
+            "branch_exists": br_state["exists"],
+            "repo_empty": br_state["repo_empty"],
+            "head_sha": br_state["commit_sha"],
+            "existing_branches": br_state["existing_branches"],
+            "base_path": clean_base,
+            "subdirectory_exists": subdir_exists,
+            "studio_json_count": json_count,
+            "warnings": advisories,
+            "summary": summary_msg,
+        }
+
+    except Exception as exc:
+        err_stage = getattr(exc, "stage", "") or active_stage
+        _emit_stage(err_stage, "error", str(exc))
+        _emit_log("ERROR", str(exc))
+        if isinstance(exc, GitHubSyncError):
+            for ev_line in exc.format_evidence().splitlines():
+                _emit_log("EVIDENCE", ev_line)
+            raise
+        raise GitHubSyncError(str(exc), stage=err_stage) from exc
 
 
 def _import_pulled_files_into_redis(
@@ -2107,7 +2423,7 @@ def _finalize_redis_after_push(
                 description=rec.get("description", ""),
                 dapi_url=rec.get("dapi_url", ""),
                 config_uid=rec.get("config_uid", ""),
-                license_name=rec.get("license_name", ""),
+                license_id=str(rec.get("license_id") or ""),
                 composition_id=rec["id"],
                 git_sync=gs_clean,
             )

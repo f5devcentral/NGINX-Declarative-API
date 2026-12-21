@@ -9,20 +9,18 @@ from nicegui import ui
 
 from app.builder import build_reverse_proxy_declaration
 from app.github_sync import resync_entity_from_github
-from app.store import RedisStore
-from app.ui.deployment_graph import (
-    collect_deployment_invalid_details,
-    render_deployment_graph_workspace,
-)
+from app.store import RedisStore, normalize_deployment_ui_state_to_uuids
+from app.ui.deployment_graph import render_deployment_graph_workspace
 from app.ui.theme import (
     LiveJsonPanel,
+    build_uuid_multiselect_options,
+    build_uuid_select_options,
     format_ui_error,
     get_clone_counters,
     nd_badge,
     next_clone_name,
     page_title_bar,
     render_git_origin_banner,
-    render_invalid_diagnostics_banner,
     render_njs_hooks_editor,
     render_saved_redis_sidebar,
     render_tls_listener_fields,
@@ -152,6 +150,7 @@ def render_rplb_view(
     if initial_deployment and initial_deployment.get("use_case") == "reverse_proxy":
         saved_ui = copy.deepcopy(initial_deployment.get("ui_state") or {})
         if saved_ui:
+            normalize_deployment_ui_state_to_uuids(saved_ui, store)
             for k, v in saved_ui.items():
                 if k not in ("layer4_upstreams", "layer4_servers"):
                     state[k] = v
@@ -300,6 +299,8 @@ def render_rplb_view(
         state.clear()
         state.update(default_rplb_state())
         saved_ui = copy.deepcopy(fresh.get("ui_state") or {})
+        if saved_ui:
+            normalize_deployment_ui_state_to_uuids(saved_ui, store)
         for k, v in saved_ui.items():
             if k not in ("layer4_upstreams", "layer4_servers"):
                 state[k] = v
@@ -329,6 +330,8 @@ def render_rplb_view(
         state.clear()
         state.update(default_rplb_state())
         saved_ui = copy.deepcopy(fresh.get("ui_state") or {})
+        if saved_ui:
+            normalize_deployment_ui_state_to_uuids(saved_ui, store)
         for k, v in saved_ui.items():
             if k not in ("layer4_upstreams", "layer4_servers"):
                 state[k] = v
@@ -354,6 +357,22 @@ def render_rplb_view(
             view_mode.update({"open": False, "graph": False})
             _ensure_right_pane()
         ui.notify("Reverse Proxy / LB deployment deleted from Redis.", type="info")
+        _rebuild_saved_list()
+        if view_mode["open"] and not view_mode.get("graph"):
+            _rebuild_actions()
+            _rebuild_form()
+            _refresh_preview()
+        on_data_changed()
+
+    def _bulk_delete_deployments(dids: list[str]) -> None:
+        deleted_set = set(dids)
+        for did in dids:
+            store.delete_deployment(did)
+        if state.get("deployment_id") in deleted_set:
+            state["deployment_id"] = ""
+            view_mode.update({"open": False, "graph": False})
+            _ensure_right_pane()
+        ui.notify(f"Deleted {len(dids)} Reverse Proxy / LB deployment(s) from Redis.", type="info")
         _rebuild_saved_list()
         if view_mode["open"] and not view_mode.get("graph"):
             _rebuild_actions()
@@ -423,21 +442,8 @@ def render_rplb_view(
                 error_message=str(exc),
                 on_add=_on_add,
                 add_tooltip="Add a new Reverse Proxy / LB Deployment",
-                show_validity_filter=True,
             )
             return
-
-        def _deployment_delete_impact(rec: dict[str, Any]) -> dict[str, Any] | None:
-            comps = store.find_compositions_using_deployment(rec["id"])
-            if not comps:
-                return None
-            return {
-                "warning_message": (
-                    f"Deployment '{rec['name']}' is referenced by {len(comps)} Full Composer entry/entries. "
-                    "If this deployment is removed, all referencing Full Composer entries below will become invalid:"
-                ),
-                "dependents": [{"name": c["name"], "badge": "Full"} for c in comps],
-            }
 
         gh_configured = store.has_github_profiles()
         gh_enabled = store.is_github_enabled()
@@ -447,13 +453,12 @@ def render_rplb_view(
             has_remote_baseline = bool(gs and not gs.get("pending_push") and (gs.get("path") or gs.get("baseline")))
             entries.append(
                 {
+                    "id": item["id"],
                     "title": item["name"],
                     "subtitle": item.get("description") or "",
                     "type_badge": "LB / RP",
                     "type_variant": "sky",
                     "is_selected": view_mode["open"] and item["id"] == state.get("deployment_id"),
-                    "is_invalid": bool(item.get("invalid")),
-                    "invalid_reasons": list(item.get("invalid_reasons") or []),
                     "is_git_updated": bool(gs and gs.get("updated")),
                     "is_git_pending_push": bool(gs and gs.get("pending_push")),
                     "git_repo_label": f"{gs.get('repo_full_name', 'GitHub')}@{gs.get('branch', 'main')}" if gs else "",
@@ -468,7 +473,6 @@ def render_rplb_view(
                     "copy_endpoint": f"/api/v1/deployments/{item['id']}/declaration",
                     "delete_kind_label": "Reverse Proxy / LB deployment",
                     "on_delete": lambda did=item["id"]: _delete_saved_deployment(did),
-                    "get_delete_impact": lambda r=item: _deployment_delete_impact(r),
                 }
             )
 
@@ -479,7 +483,7 @@ def render_rplb_view(
             empty_message="No Reverse Proxy / LB deployments stored in Redis yet. Click Add above to create one.",
             on_add=_on_add,
             add_tooltip="Add a new Reverse Proxy / LB Deployment",
-            show_validity_filter=True,
+            on_bulk_delete=_bulk_delete_deployments,
         )
 
     def _refresh_preview() -> None:
@@ -538,28 +542,26 @@ def render_rplb_view(
 
         try:
             all_auth = store.list_profiles("authentication")
-            client_auth_names = [p["name"] for p in all_auth if p.get("subtype") == "client"]
-            mtls_auth_names = [
-                p["name"] for p in all_auth if p.get("subtype") == "client" and (p.get("data") or {}).get("type") == "mtls"
+            client_auth_recs = [p for p in all_auth if p.get("subtype") == "client"]
+            mtls_auth_recs = [
+                p for p in all_auth if p.get("subtype") == "client" and (p.get("data") or {}).get("type") == "mtls"
             ]
-            server_auth_names = [p["name"] for p in all_auth if p.get("subtype") == "server"]
-            authz_names = [p["name"] for p in store.list_profiles("authorization")]
-            rl_names = [p["name"] for p in store.list_profiles("rate_limit")]
-            resolver_names = [p["name"] for p in store.list_profiles("resolvers")]
+            server_auth_recs = [p for p in all_auth if p.get("subtype") == "server"]
+            authz_recs = store.list_profiles("authorization")
+            rl_recs = store.list_profiles("rate_limit")
+            resolver_recs = store.list_profiles("resolvers")
             all_waf = store.list_profiles("waf")
-            waf_policy_names = [p["name"] for p in all_waf if p.get("subtype") == "policy"]
+            waf_policy_recs = [p for p in all_waf if p.get("subtype") == "policy"]
             all_certs = store.list_profiles("certificates")
-            cert_names = [p["name"] for p in all_certs if p.get("subtype") == "certificate"]
-            key_names = [p["name"] for p in all_certs if p.get("subtype") == "key"]
-            cache_names = [p["name"] for p in store.list_profiles("cache")]
-            http_log_names = [p["name"] for p in store.list_profiles("logging") if p.get("subtype") != "stream"]
-            njs_names = [p["name"] for p in store.list_profiles("njs")]
+            cert_recs = [p for p in all_certs if p.get("subtype") == "certificate"]
+            key_recs = [p for p in all_certs if p.get("subtype") == "key"]
+            cache_recs = store.list_profiles("cache")
+            http_log_recs = [p for p in store.list_profiles("logging") if p.get("subtype") != "stream"]
+            njs_recs = store.list_profiles("njs")
         except Exception:
-            client_auth_names = mtls_auth_names = server_auth_names = authz_names = rl_names = []
-            resolver_names = waf_policy_names = cert_names = key_names = cache_names = http_log_names = njs_names = []
+            client_auth_recs = mtls_auth_recs = server_auth_recs = authz_recs = rl_recs = []
+            resolver_recs = waf_policy_recs = cert_recs = key_recs = cache_recs = http_log_recs = njs_recs = []
 
-        res_opts = {"": "(None)"} | {r: r for r in resolver_names}
-        log_opts = {"": "(None)"} | {lp: lp for lp in http_log_names}
         http_pool_names = [u.get("name", "") for u in state["http_upstreams"] if u.get("name")]
         upstream_url_opts = (
             [f"http://{n}" for n in http_pool_names] + [f"https://{n}" for n in http_pool_names]
@@ -576,11 +578,6 @@ def render_rplb_view(
                     cur_dep_rec.get("name", ""),
                     lambda did=cur_dep_rec["id"]: _resync_saved_deployment(did),
                     can_resync=store.is_github_enabled(),
-                )
-            if cur_dep_rec and cur_dep_rec.get("invalid"):
-                render_invalid_diagnostics_banner(
-                    "Reverse Proxy / LB Deployment",
-                    collect_deployment_invalid_details(cur_dep_rec, state, "reverse_proxy", store),
                 )
             # Metadata Bar
             with ui.card().classes("nd-card w-full p-5 gap-3"):
@@ -653,10 +650,14 @@ def render_rplb_view(
                                 ).props("outlined dense").classes("w-56").tooltip(
                                     "Unique NGINX HTTP upstream block name referenced by locations as http://<name> or https://<name> (e.g. app_backend_pool)."
                                 )
+                                up_res_opts, up_res_val = build_uuid_select_options(
+                                    resolver_recs, up.get("resolver", ""), empty_label="(None)"
+                                )
+                                up["resolver"] = up_res_val or ""
                                 ui.select(
-                                    options=res_opts,
+                                    options=up_res_opts,
                                     label="DNS Resolver Profile (Redis)",
-                                    value=up.get("resolver", "") if up.get("resolver", "") in res_opts else "",
+                                    value=up_res_val or "",
                                     on_change=lambda e, u=up: (u.update({"resolver": e.value or ""}), _refresh_preview()),
                                 ).props("outlined dense").classes("flex-1").tooltip(
                                     "Required when origin servers use FQDNs instead of static IP addresses so NGINX Plus re-resolves DNS dynamically."
@@ -806,10 +807,14 @@ def render_rplb_view(
                                 ).props("outlined dense").classes("flex-1").tooltip(
                                     "Comma-separated domain names matched against the HTTP Host header (e.g. app.example.com, www.example.com)."
                                 )
+                                srv_res_opts, srv_res_val = build_uuid_select_options(
+                                    resolver_recs, srv.get("resolver", ""), empty_label="(None)"
+                                )
+                                srv["resolver"] = srv_res_val or ""
                                 ui.select(
-                                    options=res_opts,
+                                    options=srv_res_opts,
                                     label="DNS Resolver",
-                                    value=srv.get("resolver", "") if srv.get("resolver", "") in res_opts else "",
+                                    value=srv_res_val or "",
                                     on_change=lambda e, s=srv: (s.update({"resolver": e.value or ""}), _refresh_preview()),
                                 ).props("outlined dense").classes("w-44").tooltip(
                                     "Optional DNS Resolver profile from Redis attached to this virtual server."
@@ -834,9 +839,9 @@ def render_rplb_view(
                                     with holder:
                                         render_tls_listener_fields(
                                             listen_dict=s_obj["listen"],
-                                            cert_names=cert_names,
-                                            key_names=key_names,
-                                            mtls_names=mtls_auth_names,
+                                            cert_names=cert_recs,
+                                            key_names=key_recs,
+                                            mtls_names=mtls_auth_recs,
                                             on_change=_refresh_preview,
                                         )
 
@@ -869,11 +874,17 @@ def render_rplb_view(
                                         _refresh_preview(),
                                     ),
                                 ).tooltip("Enable HTTPS TLS termination (Certificate, Private Key, TLS Protocols & Ciphers).")
-                                waf_opts = {"": "(Disabled)"} | {w: w for w in waf_policy_names}
+                                waf_opts, waf_val = build_uuid_select_options(
+                                    waf_policy_recs,
+                                    srv["waf"].get("policy", "") if srv["waf"].get("enabled") else "",
+                                    empty_label="(Disabled)",
+                                )
+                                if srv["waf"].get("enabled"):
+                                    srv["waf"]["policy"] = waf_val or ""
                                 ui.select(
                                     options=waf_opts,
                                     label="Server WAF Policy (Redis)",
-                                    value=srv["waf"]["policy"] if srv["waf"].get("enabled") and srv["waf"]["policy"] in waf_opts else "",
+                                    value=waf_val or "",
                                     on_change=lambda e, s=srv: (
                                         s["waf"].update({"enabled": bool(e.value), "policy": e.value or ""}),
                                         _refresh_preview(),
@@ -881,10 +892,14 @@ def render_rplb_view(
                                 ).props("outlined dense").classes("flex-1 min-w-[160px]").tooltip(
                                     "Optional server-wide F5 WAF Policy from Redis protecting all locations in this server."
                                 )
+                                srv_log_opts, srv_log_val = build_uuid_select_options(
+                                    http_log_recs, srv.get("log_profile", ""), empty_label="(None)"
+                                )
+                                srv["log_profile"] = srv_log_val or ""
                                 ui.select(
-                                    options=log_opts,
+                                    options=srv_log_opts,
                                     label="Server Log Profile (Redis)",
-                                    value=srv.get("log_profile", "") if srv.get("log_profile", "") in log_opts else "",
+                                    value=srv_log_val or "",
                                     on_change=lambda e, s=srv: (
                                         s.update({"log_profile": e.value or ""}),
                                         _refresh_preview(),
@@ -904,7 +919,7 @@ def render_rplb_view(
                                     render_njs_hooks_editor(
                                         hooks_list=srv.setdefault("njs", []),
                                         scope="server",
-                                        njs_profile_names=njs_names,
+                                        njs_profile_names=njs_recs,
                                         on_change=_refresh_preview,
                                         heading="Server-Level njs Hooks (servers[].njs)",
                                         add_label="Add Server Hook",
@@ -993,18 +1008,45 @@ def render_rplb_view(
                                                 ),
                                             ).props("flat dense round size=sm color=negative")
 
-                                    # Attach Redis Profiles per Location
-                                    rl_opts = {"": "(None)"} | {n: n for n in rl_names}
-                                    az_opts = {"": "(None)"} | {n: n for n in authz_names}
-                                    sa_opts = {"": "(None)"} | {n: n for n in server_auth_names}
-                                    wf_opts = {"": "(None)"} | {n: n for n in waf_policy_names}
-                                    ca_opts = {"": "(None)"} | {n: n for n in cache_names}
+                                    # Attach Redis Profiles per Location (by UUID)
+                                    cauth_opts_map, cauth_vals = build_uuid_multiselect_options(
+                                        client_auth_recs, loc.get("client_auth_profiles", [])
+                                    )
+                                    loc["client_auth_profiles"] = cauth_vals
+                                    az_opts, az_val = build_uuid_select_options(
+                                        authz_recs, loc.get("authorization_profile", ""), empty_label="(None)"
+                                    )
+                                    loc["authorization_profile"] = az_val or ""
+                                    rl_opts, rl_val = build_uuid_select_options(
+                                        rl_recs, loc.get("rate_limit_profile", ""), empty_label="(None)"
+                                    )
+                                    loc["rate_limit_profile"] = rl_val or ""
+                                    wf_opts, wf_val = build_uuid_select_options(
+                                        waf_policy_recs,
+                                        loc.get("waf", {}).get("policy", "") if loc.get("waf", {}).get("enabled") else "",
+                                        empty_label="(None)",
+                                    )
+                                    if loc.get("waf", {}).get("enabled"):
+                                        loc["waf"]["policy"] = wf_val or ""
+                                    sa_opts, sa_val = build_uuid_select_options(
+                                        server_auth_recs, loc.get("server_auth_profile", ""), empty_label="(None)"
+                                    )
+                                    loc["server_auth_profile"] = sa_val or ""
+                                    ca_opts, ca_val = build_uuid_select_options(
+                                        cache_recs, loc.get("cache_profile", ""), empty_label="(None)"
+                                    )
+                                    loc["cache_profile"] = ca_val or ""
+                                    loc_log_opts, loc_log_val = build_uuid_select_options(
+                                        http_log_recs, loc.get("log_profile", ""), empty_label="(None)"
+                                    )
+                                    loc["log_profile"] = loc_log_val or ""
+
                                     with ui.row().classes("w-full gap-2 flex-wrap"):
                                         ui.select(
-                                            options=client_auth_names,
+                                            options=cauth_opts_map,
                                             label="Client Auth (Redis)",
                                             multiple=True,
-                                            value=[p for p in loc.get("client_auth_profiles", []) if p in client_auth_names],
+                                            value=cauth_vals,
                                             on_change=lambda e, lc=loc: (
                                                 lc.update({"client_auth_profiles": list(e.value or [])}),
                                                 _refresh_preview(),
@@ -1015,7 +1057,7 @@ def render_rplb_view(
                                         ui.select(
                                             options=az_opts,
                                             label="Authorization (Redis)",
-                                            value=loc.get("authorization_profile", "") if loc.get("authorization_profile", "") in az_opts else "",
+                                            value=az_val or "",
                                             on_change=lambda e, lc=loc: (
                                                 lc.update({"authorization_profile": e.value or ""}),
                                                 _refresh_preview(),
@@ -1026,7 +1068,7 @@ def render_rplb_view(
                                         ui.select(
                                             options=rl_opts,
                                             label="Rate Limit (Redis)",
-                                            value=loc.get("rate_limit_profile", "") if loc.get("rate_limit_profile", "") in rl_opts else "",
+                                            value=rl_val or "",
                                             on_change=lambda e, lc=loc: (
                                                 lc.update({"rate_limit_profile": e.value or ""}),
                                                 _refresh_preview(),
@@ -1037,11 +1079,7 @@ def render_rplb_view(
                                         ui.select(
                                             options=wf_opts,
                                             label="Location WAF (Redis)",
-                                            value=(
-                                                loc["waf"].get("policy", "")
-                                                if loc.get("waf", {}).get("enabled") and loc["waf"].get("policy", "") in wf_opts
-                                                else ""
-                                            ),
+                                            value=wf_val or "",
                                             on_change=lambda e, lc=loc: (
                                                 lc["waf"].update({"enabled": bool(e.value), "policy": e.value or ""}),
                                                 _refresh_preview(),
@@ -1086,7 +1124,7 @@ def render_rplb_view(
                                                 ui.select(
                                                     options=sa_opts,
                                                     label="Upstream Server Auth",
-                                                    value=loc.get("server_auth_profile", "") if loc.get("server_auth_profile", "") in sa_opts else "",
+                                                    value=sa_val or "",
                                                     on_change=lambda e, lc=loc: (
                                                         lc.update({"server_auth_profile": e.value or ""}),
                                                         _refresh_preview(),
@@ -1097,18 +1135,18 @@ def render_rplb_view(
                                                 ui.select(
                                                     options=ca_opts,
                                                     label="Cache Zone",
-                                                    value=loc.get("cache_profile", "") if loc.get("cache_profile", "") in ca_opts else "",
+                                                    value=ca_val or "",
                                                     on_change=lambda e, lc=loc: (
                                                         lc.update({"cache_profile": e.value or ""}),
                                                         _refresh_preview(),
                                                     ),
                                                 ).props("outlined dense").classes("w-40").tooltip(
-                                                    "Optional Cache Profile from Redis enabling proxy_cache on this location (e.g. edge_response_cache)."
+                                                    "Optional Cache Profile from Redis enabling proxy_cache on this location."
                                                 )
                                                 ui.select(
-                                                    options=log_opts,
+                                                    options=loc_log_opts,
                                                     label="Location Log Profile",
-                                                    value=loc.get("log_profile", "") if loc.get("log_profile", "") in log_opts else "",
+                                                    value=loc_log_val or "",
                                                     on_change=lambda e, lc=loc: (
                                                         lc.update({"log_profile": e.value or ""}),
                                                         _refresh_preview(),
@@ -1204,7 +1242,7 @@ def render_rplb_view(
                                             render_njs_hooks_editor(
                                                 hooks_list=loc.setdefault("njs", []),
                                                 scope="location",
-                                                njs_profile_names=njs_names,
+                                                njs_profile_names=njs_recs,
                                                 on_change=_refresh_preview,
                                                 heading="Location NGINX JavaScript (njs) Hooks (locations[].njs)",
                                                 add_label="Add Location Hook",
@@ -1218,7 +1256,7 @@ def render_rplb_view(
                     render_njs_hooks_editor(
                         hooks_list=state.setdefault("http_njs", []),
                         scope="http",
-                        njs_profile_names=njs_names,
+                        njs_profile_names=njs_recs,
                         on_change=_refresh_preview,
                         heading="HTTP Context Hooks (http.njs — js_set, js_preload_object)",
                         add_label="Add HTTP Hook",

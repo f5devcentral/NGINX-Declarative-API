@@ -232,6 +232,21 @@ def render_output_profiles_view(
             _refresh_preview()
         on_data_changed()
 
+    def _bulk_delete_records(oids: list[str]) -> None:
+        deleted_set = set(oids)
+        for oid in oids:
+            store.delete_output(oid)
+        if form.get("id") in deleted_set:
+            form["id"] = ""
+            view_mode["open"] = False
+            _ensure_right_pane()
+        ui.notify(f"Deleted {len(oids)} output profile(s) from Redis.", type="info")
+        _rebuild_saved_list()
+        if view_mode["open"]:
+            _rebuild_form_area()
+            _refresh_preview()
+        on_data_changed()
+
     def _resync_record(oid: str) -> None:
         try:
             restored = resync_entity_from_github(store, entity_type="output", entity_id=oid)
@@ -257,18 +272,6 @@ def render_output_profiles_view(
             )
             return
 
-        def _output_delete_impact(rec: dict[str, Any]) -> dict[str, Any] | None:
-            comps = store.find_compositions_using_output(rec["id"])
-            if not comps:
-                return None
-            return {
-                "warning_message": (
-                    f"Output Profile '{rec['name']}' is referenced by {len(comps)} Full Composer entry/entries. "
-                    "If this Output Profile is removed, all referencing Full Composer entries below will become invalid:"
-                ),
-                "dependents": [{"name": c["name"], "badge": "Full"} for c in comps],
-            }
-
         gh_configured = store.has_github_profiles()
         gh_enabled = store.is_github_enabled()
         entries: list[dict[str, Any]] = []
@@ -283,6 +286,7 @@ def render_output_profiles_view(
             has_remote_baseline = bool(gs and not gs.get("pending_push") and (gs.get("path") or gs.get("baseline")))
             entries.append(
                 {
+                    "id": item["id"],
                     "title": item["name"],
                     "subtitle": target_label,
                     "type_badge": "NIM" if out_type == "nms" else "NGINX One",
@@ -300,7 +304,6 @@ def render_output_profiles_view(
                     "copy_endpoint": f"/api/v1/outputs/{item['id']}/declaration",
                     "delete_kind_label": "Output Profile",
                     "on_delete": lambda oid=item["id"]: _delete_record(oid),
-                    "get_delete_impact": lambda r=item: _output_delete_impact(r),
                 }
             )
 
@@ -311,6 +314,7 @@ def render_output_profiles_view(
             empty_message="No output profiles saved yet. Click Add above to create one.",
             on_add=_on_add,
             add_tooltip="Add a new Output Profile",
+            on_bulk_delete=_bulk_delete_records,
         )
 
     def _rebuild_form_area() -> None:

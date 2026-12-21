@@ -177,7 +177,6 @@ def mount_spa_page(store: RedisStore) -> None:
         active_editors: list[Any] = []
         nav_buttons: dict[str, ui.button] = {}
         nav_badges: dict[str, ui.badge] = {}
-        nav_invalid_badges: dict[str, ui.badge] = {}
         nav_updated_badges: dict[str, ui.badge] = {}
         tls_nav_icons: dict[str, Any] = {"expired": None, "expiring": None}
         license_nav_icons: dict[str, Any] = {"expired": None, "expiring": None}
@@ -349,18 +348,6 @@ def mount_spa_page(store: RedisStore) -> None:
                 set_nd_badge_variant(upd_bdg, "indigo")
                 upd_bdg.set_visibility(upd_val > 0)
 
-            invalid_badge_counts = {
-                "apigw": counts.get("deployments_api_gateway_invalid", 0),
-                "rplb": counts.get("deployments_reverse_proxy_invalid", 0),
-                "stream": counts.get("deployments_stream_invalid", 0),
-                "deployments": counts.get("compositions_invalid", 0),
-            }
-            for nav_key, inv_bdg in nav_invalid_badges.items():
-                inv_val = int(invalid_badge_counts.get(nav_key, 0))
-                inv_bdg.set_text(str(inv_val))
-                set_nd_badge_variant(inv_bdg, "amber")
-                inv_bdg.set_visibility(inv_val > 0)
-
             exp_cnt = int(counts.get("certificates_expired", 0))
             soon_cnt = int(counts.get("certificates_expiring_soon", 0))
             if tls_nav_icons.get("expired") is not None:
@@ -441,15 +428,6 @@ def mount_spa_page(store: RedisStore) -> None:
                                     )
                                     upd_bdg.set_visibility(False)
                                     nav_updated_badges[k] = upd_bdg
-                                if k in ("apigw", "rplb", "stream", "deployments"):
-                                    inv_bdg = nd_badge(
-                                        "0",
-                                        variant="amber",
-                                        extra_classes="nd-nav-badge-pill nd-nav-invalid-badge font-mono",
-                                    )
-                                    inv_bdg.tooltip("Invalid entries requiring attention")
-                                    inv_bdg.set_visibility(False)
-                                    nav_invalid_badges[k] = inv_bdg
                                 nav_badges[k] = nd_badge("0", variant="neutral", extra_classes="nd-nav-badge font-mono")
                         if item.get("tooltip"):
                             btn.tooltip(item["tooltip"])

@@ -182,22 +182,22 @@ body {
   padding-bottom: 0 !important;
 }
 
-.nd-entries-validity-filter .q-field__control,
-.nd-entries-validity-filter .q-field__marginal,
-.nd-entries-validity-filter .q-field__native {
+.nd-entries-filter-select .q-field__control,
+.nd-entries-filter-select .q-field__marginal,
+.nd-entries-filter-select .q-field__native {
   height: 30px !important;
   min-height: 30px !important;
   padding-top: 0 !important;
   padding-bottom: 0 !important;
 }
 
-.nd-entries-validity-filter .q-field__native {
+.nd-entries-filter-select .q-field__native {
   font-size: 0.71rem !important;
   font-weight: 600 !important;
   line-height: 30px !important;
 }
 
-.nd-entries-validity-filter .q-field__append {
+.nd-entries-filter-select .q-field__append {
   padding-left: 2px !important;
 }
 
@@ -210,6 +210,11 @@ body {
 
 .nd-saved-item:hover {
   border-color: var(--nd-accent) !important;
+}
+
+.nd-saved-item-checked {
+  border-color: rgba(14, 165, 233, 0.65) !important;
+  background: rgba(14, 165, 233, 0.08) !important;
 }
 
 .nd-saved-item-active {
@@ -1028,6 +1033,79 @@ def select_opts_with_value(options: list[str] | None, current_value: str | None)
     return clean_opts, val
 
 
+def _coerce_uuid_map(source: Any) -> tuple[dict[str, str], dict[str, str]]:
+    """Convert a ``{uuid: name}`` dict, list of profile records, or list of strings into ``(id_to_label, name_to_id)``."""
+    id_to_label: dict[str, str] = {}
+    name_to_id: dict[str, str] = {}
+    if isinstance(source, dict):
+        for k, v in source.items():
+            ks = str(k or "").strip()
+            vs = str(v or ks).strip()
+            if ks:
+                id_to_label[ks] = vs
+                name_to_id[vs] = ks
+    elif isinstance(source, Iterable) and not isinstance(source, (str, bytes)):
+        for item in source:
+            if isinstance(item, dict):
+                rid = str(item.get("id") or "").strip()
+                rname = str(item.get("name") or rid).strip()
+                if rid:
+                    id_to_label[rid] = rname
+                    name_to_id[rname] = rid
+            else:
+                sval = str(item or "").strip()
+                if sval:
+                    id_to_label[sval] = sval
+                    name_to_id[sval] = sval
+    return id_to_label, name_to_id
+
+
+def build_uuid_select_options(
+    records: Any,
+    current_value: str | None = "",
+    empty_label: str | None = "(None)",
+) -> tuple[dict[str, str], str | None]:
+    """Build a ``{uuid: name}`` options mapping for ``ui.select`` and resolve *current_value* safely."""
+    base_map, name_to_id = _coerce_uuid_map(records)
+    opts: dict[str, str] = {}
+    if empty_label is not None:
+        opts[""] = empty_label
+    opts.update(base_map)
+
+    cur = str(current_value or "").strip()
+    if not cur:
+        return opts, ("" if empty_label is not None else None)
+    if cur in opts:
+        return opts, cur
+    if cur in name_to_id:
+        return opts, name_to_id[cur]
+    short_missing = f"{cur[:8]}…" if len(cur) >= 32 else cur
+    opts[cur] = f"(Missing: {short_missing})"
+    return opts, cur
+
+
+def build_uuid_multiselect_options(
+    records: Any,
+    current_values: Iterable[str] | None = None,
+) -> tuple[dict[str, str], list[str]]:
+    """Build a ``{uuid: name}`` mapping and normalized UUID value list for ``ui.select(multiple=True)``."""
+    opts, name_to_id = _coerce_uuid_map(records)
+    resolved: list[str] = []
+    for raw in current_values or []:
+        val = str(raw or "").strip()
+        if not val:
+            continue
+        if val in opts:
+            resolved.append(val)
+        elif val in name_to_id:
+            resolved.append(name_to_id[val])
+        else:
+            short_missing = f"{val[:8]}…" if len(val) >= 32 else val
+            opts[val] = f"(Missing: {short_missing})"
+            resolved.append(val)
+    return opts, list(dict.fromkeys(resolved))
+
+
 def format_ui_error(exc: Exception) -> str:
     """Format validation vs. Redis connectivity errors clearly without misleading prefixes."""
     if isinstance(exc, redis.exceptions.RedisError):
@@ -1041,33 +1119,34 @@ def format_ui_error(exc: Exception) -> str:
 
 def render_tls_listener_fields(
     listen_dict: dict[str, Any],
-    cert_names: list[str],
-    key_names: list[str],
-    mtls_names: list[str],
+    cert_names: Any,
+    key_names: Any,
+    mtls_names: Any,
     on_change: Callable[[], None],
 ) -> None:
-    """Render a crash-proof TLS termination sub-panel (Cert, Key, Protocols, Ciphers, Client mTLS)."""
-    cur_cert = str(listen_dict.get("certificate") or "").strip()
-    cur_key = str(listen_dict.get("key") or "").strip()
-    cur_mtls = str(listen_dict.get("mtls_profile") or "").strip()
+    """Render a crash-proof TLS termination sub-panel bound to TLS & mTLS Profile UUIDs."""
     cur_ciphers = str(listen_dict.get("ciphers") or "")
     raw_protos = listen_dict.get("protocols")
     cur_protos = list(raw_protos) if isinstance(raw_protos, list) else ["TLSv1.2", "TLSv1.3"]
     listen_dict["protocols"] = cur_protos
 
-    cert_opts: dict[str, str] = {"": "(Select TLS Certificate *)"} | {c: c for c in cert_names if c}
-    if cur_cert and cur_cert not in cert_opts:
-        cert_opts[cur_cert] = cur_cert
+    cert_opts, cur_cert = build_uuid_select_options(
+        cert_names, listen_dict.get("certificate"), empty_label="(Select TLS Certificate *)"
+    )
+    listen_dict["certificate"] = cur_cert or ""
 
-    key_opts: dict[str, str] = {"": "(Select TLS Private Key *)"} | {k: k for k in key_names if k}
-    if cur_key and cur_key not in key_opts:
-        key_opts[cur_key] = cur_key
+    key_opts, cur_key = build_uuid_select_options(
+        key_names, listen_dict.get("key"), empty_label="(Select TLS Private Key *)"
+    )
+    listen_dict["key"] = cur_key or ""
 
-    mtls_opts: dict[str, str] = {"": "(None)"} | {m: m for m in mtls_names if m}
-    if cur_mtls not in mtls_opts:
-        cur_mtls = ""
-        listen_dict["mtls_profile"] = ""
+    mtls_opts, cur_mtls = build_uuid_select_options(
+        mtls_names, listen_dict.get("mtls_profile"), empty_label="(None)"
+    )
+    listen_dict["mtls_profile"] = cur_mtls or ""
 
+    has_certs = len([k for k in cert_opts if k and not cert_opts[k].startswith("(Missing:")]) > 0
+    has_keys = len([k for k in key_opts if k and not key_opts[k].startswith("(Missing:")]) > 0
     proto_choices = list(dict.fromkeys(["TLSv1", "TLSv1.1", "TLSv1.2", "TLSv1.3", *cur_protos]))
 
     with ui.column().classes("w-full nd-subcard p-3.5 gap-3"):
@@ -1075,7 +1154,7 @@ def render_tls_listener_fields(
             ui.label("TLS Termination Settings (Certificate, Key, Protocols & Ciphers)").classes(
                 "text-xs font-bold uppercase tracking-wider text-emerald-500"
             )
-            if not cert_names or not key_names:
+            if not has_certs or not has_keys:
                 ui.label("Create certificates & private keys under Profiles → TLS to select them below").classes(
                     "text-[11px] nd-muted"
                 )
@@ -1084,18 +1163,18 @@ def render_tls_listener_fields(
             ui.select(
                 options=cert_opts,
                 label="TLS Certificate Name *",
-                value=cur_cert,
+                value=cur_cert or "",
                 on_change=lambda e: (listen_dict.update({"certificate": e.value or ""}), on_change()),
             ).props("outlined dense").classes("flex-1 min-w-[200px]").tooltip(
-                "Select a TLS Certificate profile configured under Profiles -> TLS (e.g. edge_tls_cert)."
+                "Select a TLS Certificate profile configured under Profiles -> TLS (referenced by UUID)."
             )
             ui.select(
                 options=key_opts,
                 label="TLS Private Key Name *",
-                value=cur_key,
+                value=cur_key or "",
                 on_change=lambda e: (listen_dict.update({"key": e.value or ""}), on_change()),
             ).props("outlined dense").classes("flex-1 min-w-[200px]").tooltip(
-                "Select the matching TLS Private Key profile configured under Profiles -> TLS (e.g. edge_tls_key)."
+                "Select the matching TLS Private Key profile configured under Profiles -> TLS (referenced by UUID)."
             )
 
         with ui.row().classes("w-full gap-3 flex-wrap items-center"):
@@ -1119,7 +1198,7 @@ def render_tls_listener_fields(
             ui.select(
                 options=mtls_opts,
                 label="Client mTLS Profile (optional)",
-                value=cur_mtls,
+                value=cur_mtls or "",
                 on_change=lambda e: (listen_dict.update({"mtls_profile": e.value or ""}), on_change()),
             ).props("outlined dense").classes("w-56").tooltip(
                 "Optional Client mTLS Authentication profile from Redis verifying client certificates on TLS handshake."
@@ -1129,12 +1208,12 @@ def render_tls_listener_fields(
 def render_njs_hooks_editor(
     hooks_list: list[dict[str, Any]],
     scope: str,
-    njs_profile_names: list[str],
+    njs_profile_names: Any,
     on_change: Callable[[], None],
     heading: str | None = None,
     add_label: str = "Add njs Hook",
 ) -> None:
-    """Render an inline, non-flickering NGINX JavaScript (njs) hooks editor for 'http', 'server', or 'location' scope."""
+    """Render an inline, non-flickering NGINX JavaScript (njs) hooks editor bound to njs Profile UUIDs."""
     is_loc = scope == "location"
     hook_type_opts: dict[str, str] = (
         {
@@ -1155,13 +1234,15 @@ def render_njs_hooks_editor(
     default_fn = "njsSetContent" if is_loc else "njsSetVariable"
     default_var = "$locVarSetByNjs" if is_loc else f"${scope}VarSetByNjs"
     resolved_heading = heading or f"NGINX JavaScript (njs) Hooks ({scope.upper()} Scope)"
+    njs_id_map, _ = _coerce_uuid_map(njs_profile_names)
+    first_njs_id = next(iter(njs_id_map.keys()), "")
 
     outer = ui.column().classes("w-full gap-2")
 
     def _default_hook_entry() -> dict[str, Any]:
         return {
             "type": default_type,
-            "profile": njs_profile_names[0] if njs_profile_names else "",
+            "profile": first_njs_id,
             "function": default_fn,
             "variable": default_var,
             "preload_file": "",
@@ -1192,7 +1273,7 @@ def render_njs_hooks_editor(
             with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
                 ui.label(resolved_heading).classes("text-xs font-semibold")
                 with ui.row().classes("items-center gap-2"):
-                    if not njs_profile_names:
+                    if not njs_id_map:
                         ui.label("Create an njs module under Profiles → NGINX JavaScript first").classes(
                             "text-[11px] nd-muted"
                         )
@@ -1211,8 +1292,10 @@ def render_njs_hooks_editor(
             for idx, hook_item in enumerate(hooks_list):
                 _normalize_hook(hook_item)
                 htype = str(hook_item.get("type") or default_type)
-                prof_opts_list, prof_val = select_opts_with_value(njs_profile_names, hook_item.get("profile", ""))
-                prof_opts = {"": "(Select njs Profile *)"} | {p: p for p in prof_opts_list}
+                prof_opts, prof_val = build_uuid_select_options(
+                    njs_id_map, hook_item.get("profile", ""), empty_label="(Select njs Profile *)"
+                )
+                hook_item["profile"] = prof_val or ""
 
                 with ui.column().classes("w-full border border-slate-500/20 rounded-lg p-2.5 gap-2"):
                     with ui.row().classes("w-full items-center gap-2 flex-wrap"):
@@ -1345,13 +1428,9 @@ def confirm_delete_dialog(
     kind_label: str,
     item_name: str,
     on_confirm: Callable[[], Any],
-    impact: dict[str, Any] | None = None,
 ) -> None:
     """Open a modal confirmation popup before deleting a persisted object from Redis."""
-    dependents: list[dict[str, str]] = list((impact or {}).get("dependents") or [])
-    warning_msg = str((impact or {}).get("warning_message") or "").strip()
-    card_width = "w-[480px]" if dependents else "w-[420px]"
-    with ui.dialog() as dialog, ui.card().classes(f"nd-card {card_width} max-w-[92vw] p-5 gap-3"):
+    with ui.dialog() as dialog, ui.card().classes("nd-card w-[420px] max-w-[92vw] p-5 gap-3"):
         with ui.row().classes("w-full items-center gap-2.5"):
             with ui.element("div").classes(
                 "w-9 h-9 rounded-lg flex items-center justify-center bg-red-500/15 text-red-500"
@@ -1365,25 +1444,6 @@ def confirm_delete_dialog(
             "text-sm py-1 break-words"
         )
 
-        if dependents:
-            with ui.column().classes(
-                "w-full rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 gap-2 nd-delete-impact-box"
-            ):
-                with ui.row().classes("w-full items-start gap-2 no-wrap"):
-                    ui.icon("warning_amber", size="18px").classes("text-amber-500 shrink-0 mt-0.5")
-                    ui.label(
-                        warning_msg
-                        or "Removing this entry will mark all referencing items below as invalid:"
-                    ).classes("text-xs font-medium text-amber-600 dark:text-amber-400 leading-relaxed")
-                with ui.column().classes("w-full max-h-44 overflow-y-auto gap-1 pl-1"):
-                    for dep_info in dependents:
-                        dep_badge = str(dep_info.get("badge") or "").strip()
-                        dep_name = str(dep_info.get("name") or "").strip()
-                        with ui.row().classes("w-full items-center gap-2 no-wrap py-0.5"):
-                            if dep_badge:
-                                nd_badge(dep_badge, variant="amber", extra_classes="nd-type-pill shrink-0")
-                            ui.label(dep_name).classes("text-xs font-semibold truncate")
-
         def _confirm() -> None:
             dialog.close()
             on_confirm()
@@ -1395,6 +1455,56 @@ def confirm_delete_dialog(
                 icon="delete_forever",
                 on_click=_confirm,
             ).props("unelevated dense no-caps color=negative").classes("px-3")
+
+    dialog.open()
+
+
+def confirm_mass_delete_dialog(
+    entries_to_delete: list[dict[str, Any]],
+    on_confirm: Callable[[], Any],
+) -> None:
+    """Open a modal confirmation popup before deleting multiple selected entries from Redis."""
+    count = len(entries_to_delete)
+    noun = "entry" if count == 1 else "entries"
+    with ui.dialog().classes("nd-mass-delete-modal") as dialog, ui.card().classes(
+        "nd-card w-[460px] max-w-[92vw] p-5 gap-3"
+    ):
+        with ui.row().classes("w-full items-center gap-2.5"):
+            with ui.element("div").classes(
+                "w-9 h-9 rounded-lg flex items-center justify-center bg-red-500/15 text-red-500"
+            ):
+                ui.icon("delete_sweep", size="20px")
+            with ui.column().classes("gap-0"):
+                ui.label("Confirm Mass Deletion").classes("text-base font-bold")
+                ui.label("This permanently removes the selected objects from Redis.").classes("text-xs nd-muted")
+
+        ui.label(f"Are you sure you want to delete {count} selected {noun}?").classes(
+            "text-sm py-0.5 break-words"
+        )
+
+        with ui.column().classes("w-full max-h-48 overflow-y-auto nd-subcard px-3 py-2 gap-1"):
+            for entry in entries_to_delete:
+                badge_txt = str(entry.get("type_badge") or "").strip()
+                badge_var = str(entry.get("type_variant") or "sky")
+                title_txt = str(entry.get("title") or "").strip()
+                with ui.row().classes("w-full items-center gap-2 no-wrap py-0.5"):
+                    if badge_txt:
+                        nd_badge(badge_txt, variant=badge_var, extra_classes="nd-type-pill shrink-0")
+                    ui.label(title_txt).classes("text-xs font-semibold truncate")
+
+        def _confirm_bulk() -> None:
+            dialog.close()
+            on_confirm()
+
+        with ui.row().classes("w-full items-center justify-end gap-2 pt-1"):
+            ui.button("Cancel", on_click=dialog.close).props("outline dense no-caps").classes(
+                "px-3 nd-cancel-mass-delete-btn"
+            )
+            ui.button(
+                f"Delete Selected ({count})",
+                icon="delete_forever",
+                on_click=_confirm_bulk,
+            ).props("unelevated dense no-caps color=negative").classes("px-3 nd-confirm-mass-delete-btn")
 
     dialog.open()
 
@@ -1539,23 +1649,21 @@ def render_saved_redis_sidebar(
     error_message: str | None = None,
     on_add: Callable[[], Any] | None = None,
     add_tooltip: str = "Add new entry",
-    show_validity_filter: bool = False,
     filter_options: dict[str, str] | None = None,
     filter_tooltip: str = "",
+    on_bulk_delete: Callable[[list[str]], Any] | None = None,
 ) -> None:
     """Populate the compact vertical 'Available Entries' column immediately right of the navigation menu."""
     items = entries or []
     resolved_filter_options: dict[str, str] | None = filter_options
-    if resolved_filter_options is None and show_validity_filter:
-        resolved_filter_options = {
-            "all": "All entries",
-            "valid": "Only valid",
-            "invalid": "Only invalid",
-        }
-    resolved_filter_tooltip = filter_tooltip or (
-        "Select whether search runs across all entries, only valid entries, or only invalid entries."
-    )
+    resolved_filter_tooltip = filter_tooltip or "Filter available entries by type."
     allowed_filters = set(resolved_filter_options.keys()) if resolved_filter_options else {"all"}
+
+    def _entry_key(entry: dict[str, Any], idx: int) -> str:
+        return str(entry.get("id") or entry.get("copy_endpoint") or entry.get("title") or idx)
+
+    all_key_list = [_entry_key(e, idx) for idx, e in enumerate(items)]
+    valid_key_set = set(all_key_list)
 
     has_existing_children = bool(getattr(container, "default_slot", None) and container.default_slot.children)
     prev_section = getattr(container, "_nd_search_section", None)
@@ -1568,13 +1676,20 @@ def render_saved_redis_sidebar(
     )
     if initial_filter not in allowed_filters:
         initial_filter = "all"
+    selected_ids: set[str] = (
+        {k for k in (getattr(container, "_nd_selected_ids", set()) or set()) if k in valid_key_set}
+        if same_section
+        else set()
+    )
     container._nd_search_section = section_subtitle
     container._nd_search_query = initial_query
     container._nd_search_filter = initial_filter
+    container._nd_selected_ids = selected_ids
 
     container.clear()
     count_badge: ui.badge | None = None
     clear_btn: ui.button | None = None
+    current_matched_holder: dict[str, list[tuple[str, dict[str, Any]]]] = {"items": []}
 
     def _on_search_change(e: Any) -> None:
         raw_query = str(e.value if e.value is not None else "")
@@ -1655,31 +1770,120 @@ def render_saved_redis_sidebar(
                         value=initial_filter,
                         on_change=_on_filter_change,
                     ).props("borderless dense options-dense").classes(
-                        "shrink-0 nd-entries-validity-filter"
+                        "shrink-0 nd-entries-filter-select"
                     ).tooltip(resolved_filter_tooltip)
+
+            mass_bar_container = ui.row().classes(
+                "w-full items-center justify-between no-wrap gap-1.5 pt-0.5 nd-mass-select-bar"
+            )
 
         entries_list_col = ui.column().classes("w-full p-2.5 gap-1.5 flex-1")
 
+    def _open_mass_delete() -> None:
+        chosen = [entry for idx, entry in enumerate(items) if _entry_key(entry, idx) in selected_ids]
+        if not chosen:
+            return
+
+        def _execute_mass_delete() -> None:
+            ids_to_del = [str(e.get("id") or "") for e in chosen if str(e.get("id") or "")]
+            selected_ids.clear()
+            container._nd_selected_ids = set()
+            if callable(on_bulk_delete) and len(ids_to_del) == len(chosen):
+                on_bulk_delete(ids_to_del)
+            else:
+                for e in chosen:
+                    cb = e.get("on_delete")
+                    if callable(cb):
+                        cb()
+
+        confirm_mass_delete_dialog(chosen, _execute_mass_delete)
+
+    def _clear_selection() -> None:
+        selected_ids.clear()
+        container._nd_selected_ids = set()
+        _render_entries(container._nd_search_query, container._nd_search_filter)
+
+    def _on_toggle_select_all(e: Any) -> None:
+        matched_keys = [ek for ek, _ in current_matched_holder["items"]]
+        if bool(e.value):
+            selected_ids.update(matched_keys)
+        else:
+            selected_ids.difference_update(matched_keys)
+        container._nd_selected_ids = set(selected_ids)
+        _render_entries(container._nd_search_query, container._nd_search_filter)
+
+    def _render_mass_bar() -> None:
+        matched_pairs = current_matched_holder["items"]
+        mass_bar_container.clear()
+        if error_message or not items or (not matched_pairs and not selected_ids):
+            mass_bar_container.set_visibility(False)
+            return
+        mass_bar_container.set_visibility(True)
+        matched_keys = [ek for ek, _ in matched_pairs]
+        all_matched_selected = bool(matched_keys) and all(ek in selected_ids for ek in matched_keys)
+        sel_cnt = len(selected_ids)
+        with mass_bar_container:
+            with ui.row().classes("items-center gap-1.5 no-wrap min-w-0"):
+                if matched_keys:
+                    ui.checkbox(
+                        value=all_matched_selected,
+                        on_change=_on_toggle_select_all,
+                    ).props("dense size=xs").classes("shrink-0 nd-select-all-checkbox").tooltip(
+                        "Select or deselect all visible entries"
+                    )
+                if sel_cnt > 0:
+                    ui.label(f"{sel_cnt} selected").classes(
+                        "text-[11px] font-semibold text-sky-600 dark:text-sky-400 truncate"
+                    )
+                else:
+                    ui.label("Select entries").classes("text-[11px] nd-muted truncate")
+
+            if sel_cnt > 0:
+                with ui.row().classes("items-center gap-1 no-wrap shrink-0"):
+                    ui.button(
+                        icon="close",
+                        on_click=_clear_selection,
+                    ).props("flat dense round size=xs").classes(
+                        "nd-saved-action-btn nd-muted nd-clear-selection-btn"
+                    ).tooltip("Clear selection")
+                    ui.button(
+                        f"Delete Selected ({sel_cnt})",
+                        icon="delete_sweep",
+                        on_click=_open_mass_delete,
+                    ).props("unelevated dense no-caps size=xs color=negative").classes(
+                        "px-2 shrink-0 nd-mass-delete-btn"
+                    ).tooltip(
+                        f"Delete {sel_cnt} selected {'entry' if sel_cnt == 1 else 'entries'} from Redis"
+                    )
+
+    def _on_toggle_entry(ekey: str, checked: bool, row_el: Any) -> None:
+        if checked:
+            selected_ids.add(ekey)
+            row_el.classes(add="nd-saved-item-checked")
+        else:
+            selected_ids.discard(ekey)
+            row_el.classes(remove="nd-saved-item-checked")
+        container._nd_selected_ids = set(selected_ids)
+        _render_mass_bar()
+
     def _render_entries(raw_query: str, filter_mode: str = "all") -> None:
         needle = raw_query.lower()
-        matched: list[dict[str, Any]] = []
-        for entry in items:
-            entry_invalid = bool(entry.get("is_invalid"))
-            if filter_mode == "valid" and entry_invalid:
-                continue
-            if filter_mode == "invalid" and not entry_invalid:
-                continue
-            if filter_mode not in ("all", "valid", "invalid") and str(entry.get("filter_tag") or "") != filter_mode:
+        matched_pairs: list[tuple[str, dict[str, Any]]] = []
+        for idx, entry in enumerate(items):
+            if filter_mode != "all" and str(entry.get("filter_tag") or "") != filter_mode:
                 continue
             if needle and needle not in str(entry.get("title") or "").lower():
                 continue
-            matched.append(entry)
+            matched_pairs.append((_entry_key(entry, idx), entry))
+
+        current_matched_holder["items"] = matched_pairs
+        _render_mass_bar()
 
         if needle or filter_mode != "all":
-            count_label.set_text(f"Available Entries ({len(matched)}/{len(items)})")
+            count_label.set_text(f"Available Entries ({len(matched_pairs)}/{len(items)})")
             if count_badge is not None:
-                count_badge.set_text(f"{len(matched)}/{len(items)}")
-                set_nd_badge_variant(count_badge, "emerald" if len(matched) > 0 else "neutral")
+                count_badge.set_text(f"{len(matched_pairs)}/{len(items)}")
+                set_nd_badge_variant(count_badge, "emerald" if len(matched_pairs) > 0 else "neutral")
         else:
             count_label.set_text(f"Available Entries ({len(items)})")
             if count_badge is not None:
@@ -1700,13 +1904,9 @@ def render_saved_redis_sidebar(
                     ui.label(empty_message).classes("text-xs nd-muted leading-relaxed")
                 return
 
-            if not matched:
+            if not matched_pairs:
                 if filter_mode != "all" and needle:
                     no_match_msg = f"No {filter_mode} entries matching '{raw_query}'."
-                elif filter_mode == "invalid":
-                    no_match_msg = "No invalid entries found."
-                elif filter_mode == "valid":
-                    no_match_msg = "No valid entries found."
                 elif filter_mode != "all":
                     no_match_msg = f"No {filter_mode} entries found."
                 else:
@@ -1716,9 +1916,12 @@ def render_saved_redis_sidebar(
                     ui.label(no_match_msg).classes("text-xs nd-muted leading-relaxed break-all")
                 return
 
-            for entry in matched:
+            for ekey, entry in matched_pairs:
                 is_sel = bool(entry.get("is_selected"))
+                is_checked = ekey in selected_ids
                 card_cls = "nd-saved-item nd-saved-item-active" if is_sel else "nd-saved-item"
+                if is_checked:
+                    card_cls = f"{card_cls} nd-saved-item-checked"
                 title = str(entry.get("title") or "")
                 subtitle = str(entry.get("subtitle") or "")
                 badges: list[tuple[str, str]] = list(entry.get("badges") or [])
@@ -1734,8 +1937,6 @@ def render_saved_redis_sidebar(
                 copy_ep = str(entry.get("copy_endpoint") or "")
                 on_delete = entry.get("on_delete")
                 del_kind = str(entry.get("delete_kind_label") or "item")
-                is_invalid = bool(entry.get("is_invalid"))
-                invalid_reasons = [str(r) for r in (entry.get("invalid_reasons") or []) if str(r)]
                 status_icon = entry.get("status_icon") if isinstance(entry.get("status_icon"), dict) else None
                 icon_svg = str(entry.get("icon_svg") or "")
                 is_git_updated = bool(entry.get("is_git_updated"))
@@ -1746,11 +1947,17 @@ def render_saved_redis_sidebar(
                     entry.get("resync_tooltip")
                     or f"Resync from GitHub ({git_repo_label}) — discard local changes and restore Git copy"
                 )
-                impact_cb = entry.get("get_delete_impact")
 
                 with ui.row().classes(
                     f"w-full items-center justify-between no-wrap px-2.5 py-1.5 gap-1.5 {card_cls}"
-                ):
+                ) as item_row_el:
+                    ui.checkbox(
+                        value=is_checked,
+                        on_change=lambda e, k=ekey, r_el=item_row_el: _on_toggle_entry(k, bool(e.value), r_el),
+                    ).props("dense size=xs").classes("shrink-0 nd-entry-select-checkbox").tooltip(
+                        f"Select '{title}' for mass deletion"
+                    )
+
                     click_row = ui.row().classes("items-center gap-1.5 no-wrap flex-1 min-w-0 cursor-pointer")
                     if callable(on_select):
                         click_row.on("click", lambda _, cb=on_select: cb())
@@ -1761,16 +1968,7 @@ def render_saved_redis_sidebar(
                             )
                         if type_badge:
                             nd_badge(type_badge, variant=type_variant, extra_classes="nd-type-pill shrink-0")
-                        if is_invalid:
-                            warn_tip = (
-                                "Invalid: " + "; ".join(invalid_reasons)
-                                if invalid_reasons
-                                else "Invalid entry: a referenced object was removed."
-                            )
-                            ui.icon("warning_amber", size="15px").classes(
-                                "text-amber-500 shrink-0 nd-entry-invalid-icon"
-                            ).tooltip(warn_tip)
-                        elif status_icon and status_icon.get("icon"):
+                        if status_icon and status_icon.get("icon"):
                             s_ic = ui.icon(str(status_icon["icon"]), size="15px").classes(
                                 str(status_icon.get("classes") or "shrink-0")
                             )
@@ -1837,48 +2035,16 @@ def render_saved_redis_sidebar(
                         if callable(on_delete):
                             ui.button(
                                 icon="delete_outline",
-                                on_click=lambda _, dk=del_kind, nm=title, cb=on_delete, icb=impact_cb: confirm_delete_dialog(
+                                on_click=lambda _, dk=del_kind, nm=title, cb=on_delete: confirm_delete_dialog(
                                     dk,
                                     nm,
                                     cb,
-                                    impact=icb() if callable(icb) else None,
                                 ),
                             ).props("flat dense round size=xs color=negative").classes("nd-saved-action-btn").tooltip(
                                 "Delete from Redis"
                             )
 
     _render_entries(initial_query, initial_filter)
-
-
-def render_invalid_diagnostics_banner(
-    kind_label: str,
-    reasons: list[str] | None = None,
-) -> ui.expansion:
-    """Render a clickable amber warning banner that expands to list all missing references / invalidation reasons."""
-    clean_reasons = [str(r).strip() for r in (reasons or []) if str(r).strip()]
-    if not clean_reasons:
-        clean_reasons = [f"One or more objects referenced by this {kind_label} were deleted from Redis."]
-    count = len(clean_reasons)
-    noun = "issue" if count == 1 else "issues"
-    header_text = f"Invalid {kind_label} ({count} {noun}) — click to view missing dependencies"
-    exp = (
-        ui.expansion(header_text, icon="warning_amber", value=False)
-        .classes(
-            "w-full rounded-xl border border-amber-500/50 bg-amber-500/10 text-amber-700 "
-            "dark:text-amber-300 text-xs font-semibold nd-invalid-diagnostics-banner"
-        )
-        .tooltip("Click to expand or collapse the list of missing references making this entry invalid.")
-    )
-    with exp:
-        with ui.column().classes("w-full px-3 pb-3 pt-1 gap-1.5 font-normal"):
-            ui.label(
-                f"This {kind_label} is flagged as invalid because the following referenced items are missing or broken:"
-            ).classes("text-xs nd-muted")
-            for item_reason in clean_reasons:
-                with ui.row().classes("w-full items-start gap-2 no-wrap"):
-                    ui.icon("error_outline", size="15px").classes("text-amber-500 shrink-0 mt-0.5")
-                    ui.label(item_reason).classes("text-xs text-amber-800 dark:text-amber-200 leading-relaxed break-words")
-    return exp
 
 
 def page_title_bar(
